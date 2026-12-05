@@ -1,4 +1,32 @@
-use std::collections::BTreeMap;
+//! Linux Landlock + `seccomp-bpf` + user/mount-namespace sandbox enforcement for `vask-runner`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::CString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, OwnedFd};
+
+static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Sandbox filesystem profile matching `docs/SPEC-IPC.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecSandboxProfile {
+    ReadOnly,
+    WorkspaceWrite,
+    UnrestrictedHost,
+}
+
+/// Network egress policy matching `docs/SPEC-IPC.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecNetworkMode {
+    Deny,
+    LocalhostOnly,
+    ProxyAllowlist,
+    Allow,
+}
 
 /// Runtime sandbox capability detection result returned by [`probe_sandbox`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,9 +35,10 @@ pub struct SandboxCapabilities {
     pub landlock_abi: i32,
     /// True if kernel seccomp-bpf filtering is available and BPF compilation succeeds.
     pub seccomp: bool,
-    /// True if unprivileged user/network namespace isolation is enabled (deferred to v0.2).
+    /// True if isolated `CLONE_NEWNET` network namespaces are active (deferred to v0.2).
     pub net_namespace: bool,
-    /// True if Landlock can enforce read-only `.git` protection.
+    /// True ONLY when `exec.run` can actually enforce read-only `.git` inside a writable
+    /// workspace (requires Landlock + unprivileged user/mount namespace RO bind mount).
     pub git_read_only_protected: bool,
 }
 
@@ -36,13 +65,153 @@ impl SandboxProbe {
     }
 }
 
-/// Probes host kernel support for Linux Landlock and seccomp-bpf without mutating
-/// the long-lived `vask-runner` process state.
+/// Configuration for preparing a per-`exec.run` kernel sandbox BEFORE `fork()`.
+#[derive(Debug, Clone)]
+pub struct ExecSandboxConfig {
+    pub workspace_root: PathBuf,
+    pub scratch_dir: PathBuf,
+    pub profile: ExecSandboxProfile,
+    pub network_mode: ExecNetworkMode,
+    pub allow_git_write: bool,
+    pub allow_degraded_sandbox: bool,
+    pub requested_env: BTreeMap<String, String>,
+}
+
+/// Failure when preparing a sandbox before `fork()`.
+#[derive(Debug, Clone)]
+pub enum SandboxPrepareError {
+    Unavailable {
+        mechanism: &'static str,
+        reason: String,
+    },
+    Setup(String),
+}
+
+impl std::fmt::Display for SandboxPrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable { reason, .. } => write!(f, "{reason}"),
+            Self::Setup(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// Pre-built kernel sandbox artifacts ready for async-signal-safe application in `pre_exec`.
+pub struct PreparedSandbox {
+    #[cfg(target_os = "linux")]
+    landlock_fd: Option<OwnedFd>,
+    #[cfg(target_os = "linux")]
+    bpf_program: Option<seccompiler::BpfProgram>,
+    #[cfg(target_os = "linux")]
+    clone3_enosys_bpf: Option<seccompiler::BpfProgram>,
+    #[cfg(target_os = "linux")]
+    git_ro_bind_mount: Option<CString>,
+    #[cfg(target_os = "linux")]
+    git_remount_flags: libc::c_ulong,
+    #[cfg(target_os = "linux")]
+    uid_map_line: CString,
+    #[cfg(target_os = "linux")]
+    gid_map_line: CString,
+    pub sanitized_env: Vec<(String, String)>,
+}
+
+impl PreparedSandbox {
+    /// Applies process-group isolation, optional `.git` RO bind mount, `PR_SET_NO_NEW_PRIVS`,
+    /// Landlock ruleset, and `seccomp-bpf` filters using strictly async-signal-safe syscalls.
+    ///
+    /// # Safety
+    /// Must only be called in the child process between `fork()` and `execve()` (via
+    /// `CommandExt::pre_exec`). Performs zero heap allocations, locks, or stdio operations.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn apply_in_pre_exec(&self) -> io::Result<()> {
+        // 1. Place child in its own process group so exec.cancel / timeout kills the entire tree.
+        // SAFETY: `setpgid(0, 0)` is async-signal-safe per POSIX.1-2008.
+        if unsafe { libc::setpgid(0, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        // 2. If user+mount namespace `.git` read-only bind mount is enabled, apply it before Landlock.
+        if let Some(git_cstr) = &self.git_ro_bind_mount {
+            // SAFETY: Uses only raw syscalls (`unshare`, `open`, `write`, `close`, `mount`).
+            unsafe {
+                apply_git_ro_bind_mount(
+                    git_cstr,
+                    self.git_remount_flags,
+                    &self.uid_map_line,
+                    &self.gid_map_line,
+                )?;
+            }
+        }
+
+        // 3. Disable privilege escalation (required for both Landlock and unprivileged seccomp).
+        // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS, 1, ...)` takes only integer arguments.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        // 4. Enforce pre-built Landlock ruleset.
+        if let Some(fd) = &self.landlock_fd {
+            // SAFETY: `SYS_landlock_restrict_self` is async-signal-safe and takes a valid ruleset FD.
+            let rc =
+                unsafe { libc::syscall(libc::SYS_landlock_restrict_self, fd.as_raw_fd(), 0u32) };
+            if rc != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+
+        // 5. Enforce pre-compiled seccomp-bpf filters immediately before execve.
+        if let Some(bpf) = &self.bpf_program {
+            // SAFETY: `bpf` is an immutable pre-allocated BpfProgram validated <= u16::MAX.
+            unsafe { install_bpf_raw(bpf)? };
+        }
+        if let Some(clone3_bpf) = &self.clone3_enosys_bpf {
+            // SAFETY: `clone3_bpf` is an immutable pre-allocated BpfProgram validated <= u16::MAX.
+            unsafe { install_bpf_raw(clone3_bpf)? };
+        }
+
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub unsafe fn apply_in_pre_exec(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn install_bpf_raw(bpf: &seccompiler::BpfProgram) -> io::Result<()> {
+    #[repr(C)]
+    struct SockFprog {
+        len: libc::c_ushort,
+        filter: *const seccompiler::sock_filter,
+    }
+    let prog = SockFprog {
+        len: bpf.len() as libc::c_ushort,
+        filter: bpf.as_ptr(),
+    };
+    // SAFETY: `prog` points to immutable pre-allocated `BpfProgram` words valid across fork.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0usize,
+            std::ptr::addr_of!(prog),
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Probes host kernel support for Linux Landlock, seccomp-bpf, and unprivileged user+mount
+/// namespaces without mutating the long-lived `vask-runner` process state.
 pub fn probe_sandbox() -> SandboxProbe {
     #[cfg(target_os = "linux")]
     {
         let (landlock_abi, landlock_err) = probe_landlock_abi();
         let (seccomp, seccomp_err) = probe_seccomp_bpf();
+        let user_mount_ns = probe_user_mount_namespace();
 
         let mut reasons = Vec::new();
         if landlock_abi <= 0 {
@@ -63,7 +232,9 @@ pub fn probe_sandbox() -> SandboxProbe {
                 landlock_abi: landlock_abi.max(0),
                 seccomp,
                 net_namespace: false,
-                git_read_only_protected: landlock_abi > 0,
+                // Honest reporting: Landlock alone cannot carve a RO .git inside a RW parent;
+                // requires both Landlock and unprivileged user+mount namespace RO bind mount.
+                git_read_only_protected: landlock_abi > 0 && user_mount_ns,
             },
             degraded_reason,
         }
@@ -85,6 +256,526 @@ pub fn probe_sandbox() -> SandboxProbe {
     }
 }
 
+/// Prepares the Landlock ruleset FD, compiled `seccomp-bpf` filters, `.git` RO mount spec,
+/// and sanitized environment variables BEFORE `fork()`.
+pub fn prepare_sandbox(
+    config: &ExecSandboxConfig,
+    probe: &SandboxProbe,
+) -> Result<PreparedSandbox, SandboxPrepareError> {
+    let sanitized_env = build_sanitized_env(&config.scratch_dir, &config.requested_env);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !config.allow_degraded_sandbox {
+            return Err(SandboxPrepareError::Unavailable {
+                mechanism: "landlock",
+                reason: "Linux sandbox is only supported on Linux".to_string(),
+            });
+        }
+        return Ok(PreparedSandbox { sanitized_env });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let need_landlock = config.profile != ExecSandboxProfile::UnrestrictedHost;
+        let landlock_fd = if need_landlock {
+            if probe.capabilities.landlock_abi <= 0 {
+                if !config.allow_degraded_sandbox {
+                    return Err(SandboxPrepareError::Unavailable {
+                        mechanism: "landlock",
+                        reason: probe
+                            .degraded_reason
+                            .clone()
+                            .unwrap_or_else(|| "landlock unavailable".to_string()),
+                    });
+                }
+                None
+            } else {
+                Some(
+                    build_landlock_ruleset_fd(
+                        probe.capabilities.landlock_abi,
+                        &config.workspace_root,
+                        &config.scratch_dir,
+                        config.profile,
+                        config.network_mode,
+                    )
+                    .map_err(SandboxPrepareError::Setup)?,
+                )
+            }
+        } else {
+            None
+        };
+
+        if matches!(
+            config.network_mode,
+            ExecNetworkMode::LocalhostOnly | ExecNetworkMode::ProxyAllowlist
+        ) && !config.allow_degraded_sandbox
+        {
+            return Err(SandboxPrepareError::Unavailable {
+                mechanism: "egress",
+                reason: format!(
+                    "networkMode {:?} is not supported without dedicated network namespace/proxy",
+                    config.network_mode
+                ),
+            });
+        }
+
+        // Fail closed on network egress if LocalhostOnly/ProxyAllowlist is run under degraded mode.
+        let deny_network = config.network_mode != ExecNetworkMode::Allow;
+        let need_seccomp = config.profile != ExecSandboxProfile::UnrestrictedHost || deny_network;
+        let (bpf_program, clone3_enosys_bpf) = if need_seccomp {
+            if !probe.capabilities.seccomp {
+                if !config.allow_degraded_sandbox {
+                    return Err(SandboxPrepareError::Unavailable {
+                        mechanism: "seccomp",
+                        reason: probe
+                            .degraded_reason
+                            .clone()
+                            .unwrap_or_else(|| "seccomp-bpf unavailable".to_string()),
+                    });
+                }
+                (None, None)
+            } else {
+                let main_bpf =
+                    build_exec_seccomp_bpf(deny_network).map_err(SandboxPrepareError::Setup)?;
+                let c3_bpf = build_clone3_enosys_bpf().map_err(SandboxPrepareError::Setup)?;
+                if main_bpf.len() > u16::MAX as usize || c3_bpf.len() > u16::MAX as usize {
+                    return Err(SandboxPrepareError::Setup(
+                        "compiled seccomp BPF program exceeds u16::MAX instructions".to_string(),
+                    ));
+                }
+                (Some(main_bpf), Some(c3_bpf))
+            }
+        } else {
+            (None, None)
+        };
+
+        let mut git_remount_flags: libc::c_ulong = 0;
+        let git_ro_bind_mount = if config.profile == ExecSandboxProfile::WorkspaceWrite
+            && !config.allow_git_write
+            && probe.capabilities.git_read_only_protected
+        {
+            let git_path = config.workspace_root.join(".git");
+            match std::fs::symlink_metadata(&git_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(SandboxPrepareError::Setup(
+                            "refusing .git RO bind mount over symlink".to_string(),
+                        ));
+                    }
+                    git_remount_flags = statvfs_preserved_mount_flags(&git_path);
+                    use std::os::unix::ffi::OsStrExt;
+                    let cstr = CString::new(git_path.as_os_str().as_bytes())
+                        .map_err(|_| SandboxPrepareError::Setup("NUL in .git path".to_string()))?;
+                    Some(cstr)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(SandboxPrepareError::Setup(format!(
+                        "cannot stat .git before mount: {e}"
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+
+        // SAFETY: `geteuid()` and `getegid()` are always safe integer queries.
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        let uid_map_line = CString::new(format!("{uid} {uid} 1\n"))
+            .map_err(|e| SandboxPrepareError::Setup(e.to_string()))?;
+        let gid_map_line = CString::new(format!("{gid} {gid} 1\n"))
+            .map_err(|e| SandboxPrepareError::Setup(e.to_string()))?;
+
+        Ok(PreparedSandbox {
+            landlock_fd,
+            bpf_program,
+            clone3_enosys_bpf,
+            git_ro_bind_mount,
+            git_remount_flags,
+            uid_map_line,
+            gid_map_line,
+            sanitized_env,
+        })
+    }
+}
+
+/// Builds the minimal sanitized environment list for a sandboxed child process.
+/// Uses an explicit allowlist of non-secret variables and isolates `HOME`/`TMPDIR`.
+pub fn build_sanitized_env(
+    scratch_dir: &Path,
+    requested_env: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut env = BTreeMap::new();
+    let default_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    let sanitized_path = std::env::var("PATH")
+        .ok()
+        .map(|p| sanitize_path_env(&p))
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| default_path.to_string());
+
+    env.insert("PATH".to_string(), sanitized_path);
+    env.insert("LANG".to_string(), "C.UTF-8".to_string());
+    env.insert("LC_ALL".to_string(), "C.UTF-8".to_string());
+    let scratch_str = scratch_dir.to_string_lossy().into_owned();
+    env.insert("HOME".to_string(), scratch_str.clone());
+    env.insert("TMPDIR".to_string(), scratch_str);
+
+    for (k, v) in requested_env {
+        if is_allowed_child_env_key(k) && !v.contains('\0') {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+
+    env.into_iter().collect()
+}
+
+fn sanitize_path_env(raw: &str) -> String {
+    raw.split(':')
+        .filter(|seg| !seg.is_empty() && seg.starts_with('/') && !seg.contains('\0'))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn is_allowed_child_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "TERM"
+            | "COLORTERM"
+            | "NO_COLOR"
+            | "CLICOLOR"
+            | "CLICOLOR_FORCE"
+            | "FORCE_COLOR"
+            | "TZ"
+            | "CI"
+            | "CGO_ENABLED"
+            | "GOOS"
+            | "GOARCH"
+            | "GOARM"
+            | "GOMAXPROCS"
+            | "GOWORK"
+            | "RUST_BACKTRACE"
+            | "RUST_LOG"
+            | "CARGO_TERM_COLOR"
+            | "CARGO_INCREMENTAL"
+            | "MAKEFLAGS"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn statvfs_preserved_mount_flags(path: &Path) -> libc::c_ulong {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return 0;
+    };
+    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is NUL-terminated and `vfs` is a valid mutable `libc::statvfs`.
+    if unsafe { libc::statvfs(c_path.as_ptr(), std::ptr::addr_of_mut!(vfs)) } != 0 {
+        return 0;
+    }
+    let f = vfs.f_flag;
+    let mut flags: libc::c_ulong = 0;
+    if (f & libc::ST_NOSUID) != 0 {
+        flags |= libc::MS_NOSUID;
+    }
+    if (f & libc::ST_NODEV) != 0 {
+        flags |= libc::MS_NODEV;
+    }
+    if (f & libc::ST_NOEXEC) != 0 {
+        flags |= libc::MS_NOEXEC;
+    }
+    if (f & libc::ST_NOATIME) != 0 {
+        flags |= libc::MS_NOATIME;
+    }
+    if (f & libc::ST_NODIRATIME) != 0 {
+        flags |= libc::MS_NODIRATIME;
+    }
+    if (f & libc::ST_RELATIME) != 0 {
+        flags |= libc::MS_RELATIME;
+    }
+    flags
+}
+
+#[cfg(target_os = "linux")]
+fn build_landlock_ruleset_fd(
+    kernel_abi: i32,
+    workspace_root: &Path,
+    scratch_dir: &Path,
+    profile: ExecSandboxProfile,
+    network_mode: ExecNetworkMode,
+) -> Result<OwnedFd, String> {
+    use landlock::{
+        Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
+        RulesetCreatedAttr,
+    };
+
+    let abi = landlock_crate_abi(kernel_abi);
+    let access_all = AccessFs::from_all(abi);
+    let access_dir_ro = AccessFs::from_read(abi);
+    let access_file_all = AccessFs::from_file(abi) & !AccessFs::Execute;
+    let access_file_ro = AccessFs::from_read(abi) & AccessFs::from_file(abi);
+
+    let mut created = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(access_all)
+        .map_err(|e| format!("landlock handle_access: {e}"))?
+        .create()
+        .map_err(|e| format!("landlock create ruleset: {e}"))?;
+
+    let mut seen = HashSet::new();
+
+    // Grant read-only access to required system paths (never $HOME or general /tmp).
+    let ro_paths = [
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/bin",
+        "/sbin",
+        "/etc/alternatives",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+        "/etc/nsswitch.conf",
+        "/etc/localtime",
+        "/dev/urandom",
+        "/dev/random",
+        "/dev/zero",
+    ];
+
+    for raw in ro_paths {
+        created = add_path_rule_if_exists(
+            created,
+            Path::new(raw),
+            access_dir_ro,
+            access_file_ro,
+            &mut seen,
+        )?;
+    }
+
+    if network_mode != ExecNetworkMode::Deny {
+        for raw in ["/etc/resolv.conf", "/etc/hosts"] {
+            created = add_path_rule_if_exists(
+                created,
+                Path::new(raw),
+                access_dir_ro,
+                access_file_ro,
+                &mut seen,
+            )?;
+        }
+    }
+
+    // Allow read/write to /dev/null (common shell redirection target).
+    created = add_path_rule_if_exists(
+        created,
+        Path::new("/dev/null"),
+        access_dir_ro,
+        access_file_all,
+        &mut seen,
+    )?;
+
+    // Grant dedicated per-run scratch directory full RW access.
+    created = created
+        .add_rule(PathBeneath::new(
+            PathFd::new(scratch_dir).map_err(|e| format!("open scratch dir: {e}"))?,
+            access_all,
+        ))
+        .map_err(|e| format!("add scratch Landlock rule: {e}"))?;
+
+    // Grant workspaceRoot RO or RW according to profile.
+    let ws_access = match profile {
+        ExecSandboxProfile::ReadOnly => access_dir_ro,
+        ExecSandboxProfile::WorkspaceWrite | ExecSandboxProfile::UnrestrictedHost => access_all,
+    };
+    created = created
+        .add_rule(PathBeneath::new(
+            PathFd::new(workspace_root).map_err(|e| format!("open workspaceRoot: {e}"))?,
+            ws_access,
+        ))
+        .map_err(|e| format!("add workspace Landlock rule: {e}"))?;
+
+    let fd: Option<OwnedFd> = created.into();
+    fd.ok_or_else(|| "landlock ruleset unexpectedly produced no file descriptor".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn add_path_rule_if_exists(
+    created: landlock::RulesetCreated,
+    path: &Path,
+    dir_access: landlock::BitFlags<landlock::AccessFs>,
+    file_access: landlock::BitFlags<landlock::AccessFs>,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<landlock::RulesetCreated, String> {
+    use landlock::{PathBeneath, PathFd, RulesetCreatedAttr};
+
+    let Ok(canon) = std::fs::canonicalize(path) else {
+        return Ok(created);
+    };
+    if !seen.insert(canon.clone()) {
+        return Ok(created);
+    }
+    let Ok(meta) = std::fs::metadata(&canon) else {
+        return Ok(created);
+    };
+    let rights = if meta.is_dir() {
+        dir_access
+    } else {
+        file_access
+    };
+    let fd = PathFd::new(&canon).map_err(|e| format!("PathFd({}): {e}", canon.display()))?;
+    created
+        .add_rule(PathBeneath::new(fd, rights))
+        .map_err(|e| format!("add Landlock rule for {}: {e}", canon.display()))
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn apply_git_ro_bind_mount(
+    git_cstr: &CString,
+    preserved_flags: libc::c_ulong,
+    uid_map_line: &CString,
+    gid_map_line: &CString,
+) -> io::Result<()> {
+    // SAFETY: All calls here are raw syscalls in the child between fork() and execve().
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        write_proc_file_raw(c"/proc/self/setgroups".as_ptr(), b"deny\n")?;
+        write_proc_file_raw(c"/proc/self/uid_map".as_ptr(), uid_map_line.as_bytes())?;
+        write_proc_file_raw(c"/proc/self/gid_map".as_ptr(), gid_map_line.as_bytes())?;
+
+        // Ensure mount propagation is private so remount does not leak.
+        let _ = libc::mount(
+            c"".as_ptr(),
+            c"/".as_ptr(),
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        );
+
+        if libc::mount(
+            git_cstr.as_ptr(),
+            git_cstr.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REC,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        if libc::mount(
+            std::ptr::null(),
+            git_cstr.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_REC | preserved_flags,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> io::Result<()> {
+    // SAFETY: `open`, `write`, and `close` are async-signal-safe syscalls. Zero heap allocation.
+    unsafe {
+        let fd = libc::open(path, libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let written = libc::write(fd, data.as_ptr().cast::<libc::c_void>(), data.len());
+        let saved_err = if written < 0 {
+            Some(io::Error::last_os_error())
+        } else if (written as usize) != data.len() {
+            Some(io::Error::from_raw_os_error(libc::EIO))
+        } else {
+            None
+        };
+        libc::close(fd);
+        if let Some(err) = saved_err {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn probe_user_mount_namespace() -> bool {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut probe_dir = None;
+    for _ in 0..8 {
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let candidate = std::env::temp_dir().join(format!(
+            "vask-ns-probe-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        if std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&candidate)
+            .is_ok()
+        {
+            probe_dir = Some(candidate);
+            break;
+        }
+    }
+    let Some(probe_dir) = probe_dir else {
+        return false;
+    };
+
+    let preserved_flags = statvfs_preserved_mount_flags(&probe_dir);
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(dir_cstr) = CString::new(probe_dir.as_os_str().as_bytes()) else {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return false;
+    };
+
+    // SAFETY: `geteuid()`/`getegid()` are safe integer queries.
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let Ok(uid_line) = CString::new(format!("{uid} {uid} 1\n")) else {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return false;
+    };
+    let Ok(gid_line) = CString::new(format!("{gid} {gid} 1\n")) else {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return false;
+    };
+
+    // SAFETY: `fork()` in a probe child that performs only raw syscalls and `_exit`.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return false;
+    }
+    if pid == 0 {
+        // SAFETY: Child performs only raw syscalls then `_exit`.
+        let ok = unsafe {
+            apply_git_ro_bind_mount(&dir_cstr, preserved_flags, &uid_line, &gid_line).is_ok()
+        };
+        unsafe {
+            libc::_exit(if ok { 0 } else { 1 });
+        }
+    }
+
+    let mut status: libc::c_int = 0;
+    // SAFETY: Reaps the probe child PID just spawned above.
+    let waited = unsafe { libc::waitpid(pid, std::ptr::addr_of_mut!(status), 0) };
+    let _ = std::fs::remove_dir_all(&probe_dir);
+    waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
+}
+
 #[cfg(target_os = "linux")]
 fn probe_landlock_abi() -> (i32, Option<String>) {
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
@@ -103,7 +794,6 @@ fn probe_landlock_abi() -> (i32, Option<String>) {
 
     if rc >= 1 {
         let abi = i32::try_from(rc).unwrap_or(i32::MAX);
-        // Also ensure the `landlock` crate recognizes a valid ABI mapping.
         let _crate_abi = landlock_crate_abi(abi);
         (abi, None)
     } else {
@@ -160,55 +850,149 @@ fn probe_seccomp_bpf() -> (bool, Option<String>) {
         );
     }
 
-    // Verify pure-Rust seccompiler BPF generation works for the host architecture.
-    if let Err(err) = build_test_deny_egress_bpf() {
+    if let Err(err) = build_exec_seccomp_bpf(true) {
         return (
             false,
             Some(format!("seccompiler BPF compile failed: {err}")),
+        );
+    }
+    if let Err(err) = build_clone3_enosys_bpf() {
+        return (
+            false,
+            Some(format!("seccompiler clone3 BPF compile failed: {err}")),
         );
     }
 
     (true, None)
 }
 
-/// Compiles a baseline seccomp-bpf program using pure-Rust `seccompiler` to verify
-/// architecture support without installing it on the parent runner process.
+/// Compiles the `seccomp-bpf` filter used by `exec.run` children.
+/// Blocks all non-Unix socket creation with `EPERM` when `deny_network` is true, and blocks
+/// privilege, mount, namespace, and kernel observability/keyring syscalls with `EPERM`.
 #[cfg(target_os = "linux")]
-pub fn build_test_deny_egress_bpf() -> Result<seccompiler::BpfProgram, String> {
-    let arch = host_target_arch()?;
-    let mut rules: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
-    // Block AF_INET (2) and AF_INET6 (10) socket creation with EACCES.
-    let deny_inet = seccompiler::SeccompRule::new(vec![
-        seccompiler::SeccompCondition::new(
-            0,
-            seccompiler::SeccompCmpArgLen::Dword,
-            seccompiler::SeccompCmpOp::Eq,
-            libc::AF_INET as u64,
-        )
-        .map_err(|e| e.to_string())?,
-    ])
-    .map_err(|e| e.to_string())?;
-    let deny_inet6 = seccompiler::SeccompRule::new(vec![
-        seccompiler::SeccompCondition::new(
-            0,
-            seccompiler::SeccompCmpArgLen::Dword,
-            seccompiler::SeccompCmpOp::Eq,
-            libc::AF_INET6 as u64,
-        )
-        .map_err(|e| e.to_string())?,
-    ])
-    .map_err(|e| e.to_string())?;
-    rules.insert(libc::SYS_socket, vec![deny_inet, deny_inet6]);
+pub fn build_exec_seccomp_bpf(deny_network: bool) -> Result<seccompiler::BpfProgram, String> {
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule,
+    };
 
-    let filter = seccompiler::SeccompFilter::new(
+    let arch = host_target_arch()?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+
+    if deny_network {
+        // Allowlist AF_UNIX only; reject AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, etc. with EPERM.
+        let non_unix_rule = vec![
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Ne,
+                    libc::AF_UNIX as u64,
+                )
+                .map_err(|e| e.to_string())?,
+            ])
+            .map_err(|e| e.to_string())?,
+        ];
+        rules.insert(libc::SYS_socket, non_unix_rule.clone());
+        rules.insert(libc::SYS_socketpair, non_unix_rule);
+    }
+
+    // Block privilege escalation, mount/namespace manipulation, kernel/observability/keyring syscalls.
+    let blocked_syscalls = [
+        libc::SYS_ptrace,
+        libc::SYS_kexec_load,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_reboot,
+        libc::SYS_swapon,
+        libc::SYS_swapoff,
+        libc::SYS_setuid,
+        libc::SYS_setgid,
+        libc::SYS_setresuid,
+        libc::SYS_setresgid,
+        libc::SYS_setreuid,
+        libc::SYS_setregid,
+        libc::SYS_capset,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+    ];
+    for nr in blocked_syscalls {
+        rules.insert(nr, vec![]);
+    }
+
+    // Block clone(2) when creating new namespaces.
+    let ns_flags = [
+        libc::CLONE_NEWNS as u64,
+        libc::CLONE_NEWUTS as u64,
+        libc::CLONE_NEWIPC as u64,
+        libc::CLONE_NEWUSER as u64,
+        libc::CLONE_NEWPID as u64,
+        libc::CLONE_NEWNET as u64,
+        libc::CLONE_NEWCGROUP as u64,
+    ];
+    let mut clone_rules = Vec::with_capacity(ns_flags.len());
+    for flag in ns_flags {
+        clone_rules.push(
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Qword,
+                    SeccompCmpOp::MaskedEq(flag),
+                    flag,
+                )
+                .map_err(|e| e.to_string())?,
+            ])
+            .map_err(|e| e.to_string())?,
+        );
+    }
+    rules.insert(libc::SYS_clone, clone_rules);
+
+    let filter = SeccompFilter::new(
         rules,
-        seccompiler::SeccompAction::Allow,
-        seccompiler::SeccompAction::Errno(libc::EACCES as u32),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
         arch,
     )
     .map_err(|e| e.to_string())?;
 
-    seccompiler::BpfProgram::try_from(filter).map_err(|e| e.to_string())
+    BpfProgram::try_from(filter).map_err(|e| e.to_string())
+}
+
+/// Returns ENOSYS for `clone3(2)` so glibc `pthread_create` falls back cleanly to `clone(2)`
+/// (whose namespace flags are inspected by `build_exec_seccomp_bpf`), closing the pointer-based
+/// `clone3` namespace bypass.
+#[cfg(target_os = "linux")]
+fn build_clone3_enosys_bpf() -> Result<seccompiler::BpfProgram, String> {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, SeccompRule};
+
+    let arch = host_target_arch()?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(libc::SYS_clone3, vec![]);
+
+    let filter = SeccompFilter::new(
+        rules,
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::ENOSYS as u32),
+        arch,
+    )
+    .map_err(|e| e.to_string())?;
+
+    BpfProgram::try_from(filter).map_err(|e| e.to_string())
+}
+
+/// Compiles a baseline deny-egress seccomp-bpf program to verify architecture support.
+#[cfg(target_os = "linux")]
+pub fn build_test_deny_egress_bpf() -> Result<seccompiler::BpfProgram, String> {
+    build_exec_seccomp_bpf(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -240,12 +1024,54 @@ mod tests {
         );
         assert!(probe.is_fully_available());
         assert!(probe.degraded_reason.is_none());
-        assert!(probe.capabilities.git_read_only_protected);
+        assert!(!probe.capabilities.net_namespace);
     }
 
     #[test]
     fn seccompiler_builds_egress_bpf_program() {
         let prog = build_test_deny_egress_bpf().expect("compile BPF");
         assert!(!prog.is_empty());
+    }
+
+    #[test]
+    fn sanitized_env_uses_strict_allowlist_and_isolates_home() {
+        let mut req = BTreeMap::new();
+        req.insert("GEMINI_API_KEY".to_string(), "secret".to_string());
+        req.insert("AWS_SECRET_ACCESS_KEY".to_string(), "secret2".to_string());
+        req.insert("VASK_VAULT_PASSPHRASE".to_string(), "secret3".to_string());
+        req.insert("LD_PRELOAD".to_string(), "/evil.so".to_string());
+        req.insert("LD_DEBUG".to_string(), "all".to_string());
+        req.insert("PYTHONPATH".to_string(), "/evil/py".to_string());
+        req.insert("NODE_OPTIONS".to_string(), "--require /evil.js".to_string());
+        req.insert("GIT_SSH_COMMAND".to_string(), "evil".to_string());
+        req.insert("HOME".to_string(), "/real/home".to_string());
+        req.insert("CGO_ENABLED".to_string(), "0".to_string());
+        req.insert("TERM".to_string(), "dumb".to_string());
+
+        let scratch = Path::new("/tmp/vask-scratch-test");
+        let out: BTreeMap<String, String> =
+            build_sanitized_env(scratch, &req).into_iter().collect();
+        assert_eq!(
+            out.get("HOME").map(String::as_str),
+            Some("/tmp/vask-scratch-test")
+        );
+        assert_eq!(
+            out.get("TMPDIR").map(String::as_str),
+            Some("/tmp/vask-scratch-test")
+        );
+        assert_eq!(out.get("CGO_ENABLED").map(String::as_str), Some("0"));
+        assert_eq!(out.get("TERM").map(String::as_str), Some("dumb"));
+        for blocked in [
+            "GEMINI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "VASK_VAULT_PASSPHRASE",
+            "LD_PRELOAD",
+            "LD_DEBUG",
+            "PYTHONPATH",
+            "NODE_OPTIONS",
+            "GIT_SSH_COMMAND",
+        ] {
+            assert!(!out.contains_key(blocked), "{blocked} must be stripped");
+        }
     }
 }
