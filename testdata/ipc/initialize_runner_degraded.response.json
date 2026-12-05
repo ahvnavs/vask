@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "1.0",
+    "runnerVersion": "0.1.0",
+    "platform": "linux-x86_64",
+    "degradedSandbox": true,
+    "degradedReason": "landlock_create_ruleset returned ENOSYS; running seccomp-bpf only",
+    "capabilities": {
+      "landlockAbi": 0,
+      "seccomp": true,
+      "netNamespace": false,
+      "gitReadOnlyProtected": false
+    }
+  }
+}

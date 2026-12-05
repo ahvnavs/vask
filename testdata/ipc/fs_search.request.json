@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "fs.search",
+  "params": {
+    "query": "parseConfig",
+    "mode": "regex",
+    "glob": "*.go",
+    "caseSensitive": true,
+    "maxResults": 100,
+    "includeHidden": false
+  }
+}

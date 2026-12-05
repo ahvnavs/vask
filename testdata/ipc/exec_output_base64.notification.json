@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "exec.output",
+  "params": {
+    "callId": "call_01J000000000000000000002",
+    "seq": 2,
+    "stream": "stderr",
+    "encoding": "base64",
+    "data": "/+7dzQr/"
+  }
+}

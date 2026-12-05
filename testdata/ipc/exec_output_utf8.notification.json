@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "exec.output",
+  "params": {
+    "callId": "call_01J000000000000000000002",
+    "seq": 1,
+    "stream": "stdout",
+    "encoding": "utf8",
+    "data": "ok  \tvask/internal/config\t0.012s\n"
+  }
+}

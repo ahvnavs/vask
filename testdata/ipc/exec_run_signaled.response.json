@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "result": {
+    "callId": "call_01J000000000000000000003",
+    "exitCode": null,
+    "signal": "SIGKILL",
+    "timedOut": false,
+    "cancelled": true,
+    "outputTruncated": false,
+    "durationMs": 2015
+  }
+}

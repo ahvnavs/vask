@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "1.0",
+    "runnerVersion": "0.1.0",
+    "platform": "linux-x86_64",
+    "degradedSandbox": false,
+    "degradedReason": null,
+    "capabilities": {
+      "landlockAbi": 5,
+      "seccomp": true,
+      "netNamespace": false,
+      "gitReadOnlyProtected": true
+    }
+  }
+}

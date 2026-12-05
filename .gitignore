@@ -1,0 +1,57 @@
+# Build artifacts & binaries
+/bin/
+/dist/
+/out/
+vask
+vaskd
+vask-runner
+
+# Go artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+go.work
+go.work.sum
+
+# Rust artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# SQLite databases & WAL/SHM runtime state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Local state, sockets, and encrypted/plaintext secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.enc
+.vask/
+*.sock
+*.pid
+
+# Logs & temporary files
+*.log
+/tmp/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

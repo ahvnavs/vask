@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": "req-cancel-1",
+  "result": {
+    "callId": "call_01J000000000000000000003",
+    "cancelling": true
+  }
+}

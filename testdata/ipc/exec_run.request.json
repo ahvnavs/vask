@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "exec.run",
+  "params": {
+    "callId": "call_01J000000000000000000002",
+    "argv": [
+      "go",
+      "test",
+      "./..."
+    ],
+    "cwd": "go",
+    "sandboxProfile": "workspace_write",
+    "networkMode": "deny",
+    "allowGitWrite": false,
+    "env": {
+      "CGO_ENABLED": "0",
+      "TERM": "dumb"
+    },
+    "timeoutMs": 120000,
+    "maxOutputBytes": 1048576
+  }
+}

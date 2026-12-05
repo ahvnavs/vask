@@ -1,0 +1,40 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "fs.patch",
+  "params": {
+    "callId": "call_01J000000000000000000001",
+    "dryRun": false,
+    "operations": [
+      {
+        "op": "replace",
+        "path": "go/internal/config/parser.go",
+        "expectedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "hunks": [
+          {
+            "oldStart": 3,
+            "oldLines": 3,
+            "oldText": "func parseConfig(raw []byte) error {\n\treturn nil\n}",
+            "newText": "func parseConfig(raw []byte) error {\n\treturn validate(raw)\n}"
+          }
+        ]
+      },
+      {
+        "op": "create",
+        "path": "go/internal/config/validator.go",
+        "content": "package config\n\nfunc validate(raw []byte) error {\n\treturn nil\n}\n"
+      },
+      {
+        "op": "rename",
+        "path": "go/internal/config/legacy.go",
+        "newPath": "go/internal/config/legacy_compat.go",
+        "expectedSha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+      },
+      {
+        "op": "delete",
+        "path": "go/internal/config/unused.go",
+        "expectedSha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
+      }
+    ]
+  }
+}

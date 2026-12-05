@@ -1,0 +1,366 @@
+# IPC Protocol Specification (`vask`) — JSON-RPC 2.0
+
+All cross-process communication in **vask** uses **JSON-RPC 2.0** encoded as **UTF-8 Newline-Delimited JSON (NDJSON)**: one compact JSON object per line terminated by `\n` (`0x0A`), with no embedded unescaped newlines.
+
+Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types are the implementation layer, verified continuously against the shared golden fixtures in [`testdata/ipc/`](../testdata/ipc/).
+
+---
+
+## 1. Transport, Framing, and Versioning
+
+| Link | Transport | Directionality | Max Frame Size | Auth / Trust Check |
+| :--- | :--- | :--- | :--- | :--- |
+| **Client <-> Daemon** (`vask` / Web / Desktop <-> `vaskd`) | Unix Domain Socket (`$XDG_RUNTIME_DIR/vask/vaskd.sock`, mode `0600`) | Bidirectional (requests from Client, event notifications from Daemon) | 16 MiB | `SO_PEERCRED` UID == daemon UID |
+| **Daemon <-> Runner** (`vaskd` <-> `vask-runner`) | `stdin` / `stdout` pipes (primary, long-lived per workspace) | Bidirectional (requests from Daemon, output/telemetry notifications from Runner) | 16 MiB (`exec.output` chunks <= 64 KiB) | Parent-child pipe / sanitized `env_clear` |
+
+### Protocol Versioning Rules
+- Every connection **must** begin with `initialize` before invoking domain methods (except `daemon.ping` / `runner.ping`).
+- Protocol versions follow `MAJOR.MINOR` (current: `"1.0"`).
+- **Major version mismatch** rejects `initialize` with `-32001` (`ERR_PROTOCOL_MISMATCH`).
+- **Additive minor fields** must be ignored by older peers (`ignoreUnknown` semantics).
+- `vask-runner` reserves `stderr` exclusively for fatal pre-IPC bootstrap errors; all runtime diagnostics use JSON-RPC notifications or responses.
+
+---
+
+## 2. Client <-> Daemon Protocol (`vask` <-> `vaskd`)
+
+### 2.1 Handshake & Daemon Management
+
+#### `initialize` (Request: Client -> Daemon)
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "1.0",
+    "client": {
+      "name": "vask-tui",
+      "version": "0.1.0",
+      "capabilities": {
+        "streamingDeltas": true,
+        "interactiveApprovals": true
+      }
+    }
+  }
+}
+```
+**Result:**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "1.0",
+    "daemonVersion": "0.1.0",
+    "vaultUnlocked": true,
+    "vaultMode": "keyfile",
+    "runnerReady": true,
+    "capabilities": {
+      "providers": ["openai_compat", "gemini"],
+      "mcp": false,
+      "acp": false
+    }
+  }
+}
+```
+
+#### `auth.status` / `auth.lock` / `auth.unlock` / `secret.set` (Requests: Client -> Daemon)
+- `auth.status`: Params `{}`. Returns `{ "locked": boolean, "mode": "keyfile" | "passphrase", "configuredProviders": string[] }`.
+- `auth.lock`: Params `{ "passphrase"?: string }`. Converts keyfile vault to Argon2id passphrase mode (when `passphrase` is provided) and/or clears in-memory decrypted key material. Returns `{ "locked": true, "mode": "passphrase" | "keyfile" }`.
+- `auth.unlock`: Params `{ "passphrase": string }`. Returns `{ "unlocked": true }`.
+- `secret.set`: Params `{ "key": string, "value": string }`. Returns `{ "stored": true }`. **Secret values are never returned in any RPC response or event.**
+
+---
+
+### 2.2 Session & Op Lifecycle
+
+#### `session.create` (Request: Client -> Daemon)
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "session.create",
+  "params": {
+    "workspaceRoot": "/home/user/repo",
+    "providerProfile": "coding",
+    "model": "qwen2.5-coder:32b",
+    "approvalPolicy": "tiered-default",
+    "title": "Implement IPC tests"
+  }
+}
+```
+**Result:** `{ "sessionId": "ses_01J...", "status": "idle", "lastSeq": 1 }`
+
+#### `session.attach` (Request: Client -> Daemon)
+Attaches the client to a session for replay + live streaming.
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "session.attach",
+  "params": {
+    "sessionId": "ses_01J...",
+    "afterSeq": 0,
+    "subscribe": true
+  }
+}
+```
+**Result:**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "sessionId": "ses_01J...",
+    "status": "running",
+    "lastSeq": 42,
+    "pendingApprovals": []
+  }
+}
+```
+Following `session.attach` with `subscribe: true`, `vaskd` emits `event.emitted` notifications for all stored events with `seq > afterSeq`, then streams live events seamlessly.
+
+#### `session.detach` / `session.list` (Requests: Client -> Daemon)
+- `session.detach`: Params `{ "sessionId": string }`. Unsubscribes this client connection **without interrupting the running turn**.
+- `session.list`: Params `{ "limit"?: number, "status"?: string }`. Returns `{ "sessions": [{ "sessionId", "title", "workspaceRoot", "status", "lastSeq", "updatedAt" }] }`.
+
+#### `turn.submit` (Request: Client -> Daemon)
+Enqueues a user `Op` onto the session's actor queue.
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "turn.submit",
+  "params": {
+    "sessionId": "ses_01J...",
+    "opId": "op_01J...",
+    "prompt": "Add unit tests for the config parser",
+    "attachments": [
+      { "type": "file_ref", "path": "go/internal/config/parser.go" }
+    ],
+    "modelOverride": null
+  }
+}
+```
+**Result:** `{ "accepted": true, "opId": "op_01J...", "turnId": "trn_01J...", "queuedDepth": 1 }`
+
+#### `turn.interrupt` (Request: Client -> Daemon)
+Requests cooperative cancellation of the active turn (and any active `vask-runner` child process via `exec.cancel`).
+- Params: `{ "sessionId": string, "turnId"?: string, "reason"?: string }`
+- Result: `{ "interrupting": true, "turnId": string }`
+
+#### `approval.respond` (Request: Client -> Daemon)
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "approval.respond",
+  "params": {
+    "sessionId": "ses_01J...",
+    "approvalId": "apr_01J...",
+    "decision": "allow_once",
+    "note": "Approved running unit tests"
+  }
+}
+```
+Valid `decision` values: `"allow_once"`, `"allow_session"`, `"deny"`.
+**Result:** `{ "accepted": true, "approvalId": "apr_01J..." }`
+
+---
+
+### 2.3 Event Stream Notifications (Daemon -> Client)
+
+#### `event.emitted` (Notification)
+Every session state transition uses one canonical envelope:
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "event.emitted",
+  "params": {
+    "sessionId": "ses_01J...",
+    "seq": 43,
+    "turnId": "trn_01J...",
+    "opId": "op_01J...",
+    "tsUnixMs": 1796502702123,
+    "type": "tool.output_delta",
+    "payload": {
+      "callId": "call_01J...",
+      "stream": "stdout",
+      "chunk": "ok  \tvask/internal/config\t0.012s\n"
+    }
+  }
+}
+```
+
+#### Canonical Event `type` Catalog
+
+| Event `type` | `payload` Fields | Meaning |
+| :--- | :--- | :--- |
+| `session.state_changed` | `{ "from", "to", "reason"? }` | Session transitioned (`idle`, `running`, `awaiting_approval`, `failed`) |
+| `turn.started` | `{ "provider", "model", "promptPreview" }` | Turn execution began |
+| `assistant.delta` | `{ "channel": "text" \| "reasoning", "delta": string }` | Streaming LLM output token chunk |
+| `assistant.message` | `{ "text": string, "stopReason": string }` | Completed assistant message for this step |
+| `tool.proposed` | `{ "callId", "tool", "tier": 0 \| 1 \| 2, "args" }` | Model requested a tool execution |
+| `approval.requested` | `{ "approvalId", "callId", "tier": 1 \| 2, "summary", "command"?, "paths"? }` | Turn paused pending client approval |
+| `approval.resolved` | `{ "approvalId", "decision", "resolvedBy" }` | Approval granted or denied |
+| `tool.started` | `{ "callId", "tool", "sandboxProfile" }` | Dispatching tool to `vask-runner` or MCP |
+| `tool.output_delta` | `{ "callId", "stream": "stdout" \| "stderr", "chunk": string }` | Live output chunk from runner |
+| `tool.completed` | `{ "callId", "ok": bool, "exitCode"?: int, "durationMs": int, "summary" }` | Tool finished |
+| `turn.usage` | `{ "inputTokens", "outputTokens", "cachedTokens", "provider", "model" }` | Token usage accounting |
+| `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly |
+| `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted |
+| `security.warning` | `{ "code", "message", "degradedCapabilities": string[] }` | Emitted when `--allow-degraded-sandbox` is active or a sandbox feature degrades |
+
+#### `daemon.heartbeat` (Notification: Daemon -> Client)
+Sent every `15s` on idle streams: `{ "tsUnixMs": number, "activeSessions": number }`.
+
+---
+
+## 3. Daemon <-> Runner Protocol (`vaskd` <-> `vask-runner`)
+
+`vask-runner` runs as a **long-lived per-workspace process** for low-latency `fs.read`, `fs.search`, and `fs.patch`, while spawning a **fresh sandboxed child process per `exec.run`**. It holds **zero LLM credentials**.
+
+### 3.1 Handshake & Health
+
+#### `initialize` (Request: Daemon -> Runner)
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "1.0",
+    "workspaceRoot": "/home/user/repo",
+    "allowDegradedSandbox": false
+  }
+}
+```
+**Result:**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "1.0",
+    "runnerVersion": "0.1.0",
+    "platform": "linux-x86_64",
+    "degradedSandbox": false,
+    "degradedReason": null,
+    "capabilities": {
+      "landlockAbi": 5,
+      "seccomp": true,
+      "netNamespace": false,
+      "gitReadOnlyProtected": true
+    }
+  }
+}
+```
+When `allowDegradedSandbox: false` (default) and Landlock or `seccomp` cannot be enforced (probed via `landlock_create_ruleset(..., LANDLOCK_CREATE_RULESET_VERSION)`), `vask-runner` returns `-32020` (`ERR_SANDBOX_UNAVAILABLE`). When `allowDegradedSandbox: true` and Landlock is missing, `vask-runner` returns `degradedSandbox: true` with `degradedReason`, and `vaskd` emits a `security.warning` event.
+
+#### `runner.ping` (Request: Daemon -> Runner)
+Params `{}`. Result `{ "ok": true, "uptimeMs": number }`.
+
+---
+
+### 3.2 Filesystem, Search, and Patch Operations
+
+All path parameters are **workspace-relative** (verified against `workspaceRoot` after symlink canonicalization). Any traversal outside `workspaceRoot` or attempt to write `.git/**` without explicit Tier 2 override fails with `-32021` (`ERR_SANDBOX_PATH_DENIED`).
+
+#### `fs.read` (Request: Daemon -> Runner)
+- **Params**: `{ "path": string, "startLine"?: number, "endLine"?: number, "maxBytes"?: number }`
+- **Result**: `{ "path": string, "sha256": string, "content": string, "truncated": bool, "totalLines": number }`
+
+#### `fs.search` (Request: Daemon -> Runner)
+Fast parallel code search (ripgrep-class matcher + `.gitignore` awareness).
+- **Params**: `{ "query": string, "mode": "regex" | "literal", "glob"?: string, "caseSensitive": bool, "maxResults": number, "includeHidden": bool }`
+- **Result**: `{ "matches": [{ "path": string, "line": number, "column": number, "lineText": string }], "truncated": bool, "durationMs": number }`
+
+#### `fs.patch` (Request: Daemon -> Runner)
+Applies structured hunks atomically with optimistic concurrency (`expectedSha256`) to prevent silent drift.
+- **Params**:
+  - `callId`: string
+  - `dryRun`: bool
+  - `operations`: array of `{ "op": "create" | "replace" | "delete" | "rename", "path": string, "newPath"?: string, "expectedSha256"?: string, "content"?: string, "hunks"?: [{ "oldStart": number, "oldLines": number, "oldText": string, "newText": string }] }`
+- **Result**: `{ "applied": bool, "files": [{ "path": string, "newSha256": string | null, "bytesDelta": int }] }`
+- On hash or context mismatch, returns `-32022` (`ERR_PATCH_CONFLICT`) with zero files modified (all-or-nothing rollback).
+
+---
+
+### 3.3 Sandboxed Command Execution
+
+#### `exec.run` (Request: Daemon -> Runner)
+- **Params**:
+  - `callId`: string
+  - `argv`: string[]
+  - `cwd`: string (workspace-relative)
+  - `sandboxProfile`: `"read_only" | "workspace_write" | "unrestricted_host"`
+  - `networkMode`: `"deny" | "localhost_only" | "proxy_allowlist" | "allow"`
+  - `allowGitWrite`: bool
+  - `env`: object (strictly allowlisted non-secret variables)
+  - `timeoutMs`: number
+  - `maxOutputBytes`: number
+- **Result**: `{ "callId": string, "exitCode": int | null, "signal": string | null, "timedOut": bool, "cancelled": bool, "outputTruncated": bool, "durationMs": number }`
+
+#### `exec.cancel` (Request: Daemon -> Runner)
+Cancels an in-flight `exec.run` child process group cleanly.
+- **Params**: `{ "callId": string, "graceMs": number }`
+- **Result**: `{ "callId": string, "cancelling": bool }`
+
+#### `exec.output` (Notification: Runner -> Daemon)
+Streams incremental stdout/stderr during `exec.run`:
+- **Params**: `{ "callId": string, "seq": number, "stream": "stdout" | "stderr", "encoding": "utf8" | "base64", "data": string }`
+
+#### `sandbox.violation` (Notification: Runner -> Daemon)
+Emitted if Landlock, `seccomp`, or egress rules block an attempted syscall or path access:
+- **Params**: `{ "callId": string, "mechanism": "landlock" | "seccomp" | "egress", "detail": string, "tsUnixMs": number }`
+
+---
+
+## 4. Cancellation, Timeouts, and Backpressure
+
+### Cancellation
+- **Standard RPC cancellation**: Either peer may send `$/cancelRequest` notification `{ "id": string | number }`.
+- **Runner command cancellation**: `vaskd` sends `exec.cancel` `{ "callId": string, "graceMs": 2000 }`:
+  1. `vask-runner` delivers `SIGTERM` to the entire child process group (`-pgid`).
+  2. Waits up to `graceMs` (default `2000ms`).
+  3. Sends `SIGKILL` to `-pgid` if any process remains alive, then resolves `exec.run` with `"cancelled": true`.
+
+### Timeouts & Defaults
+
+| Operation | Default Timeout | Hard Ceiling | Behavior on Expiry |
+| :--- | :--- | :--- | :--- |
+| `initialize` / `ping` | `5s` | `15s` | Close transport & surface startup error |
+| `fs.read` / `fs.search` / `fs.patch` | `10s` | `60s` | Cancel request & return `-32024` (`ERR_TIMEOUT`) |
+| `exec.run` | `120s` | `1800s` | Process-group `SIGTERM` -> `SIGKILL`, return `timedOut: true` |
+| LLM provider stream idle | `60s` between chunks | `300s` | Retry per backoff policy or emit `turn.failed` |
+
+### Backpressure
+- `vask-runner` enforces `maxOutputBytes` per `exec.run` and drops excess output after setting `outputTruncated: true` rather than exhausting daemon RAM.
+- `vaskd` uses bounded per-client outbound queues (`256` events). If a slow GUI/TUI client falls behind, `vaskd` disconnects it cleanly; the client reconnects with `session.attach(afterSeq)` to catch up from SQLite.
+
+---
+
+## 5. JSON-RPC 2.0 Error Code Registry
+
+| Code | Name | Scope | Meaning |
+| :--- | :--- | :--- | :--- |
+| `-32700` | Parse error | Standard | Malformed JSON frame |
+| `-32600` | Invalid request | Standard | Missing `jsonrpc: "2.0"` or `method` |
+| `-32601` | Method not found | Standard | Unknown RPC method |
+| `-32602` | Invalid params | Standard | Schema validation failure |
+| `-32603` | Internal error | Standard | Unexpected peer failure |
+| `-32001` | `ERR_PROTOCOL_MISMATCH` | Shared | Incompatible major `protocolVersion` |
+| `-32002` | `ERR_UNAUTHORIZED_PEER` | Client<->Daemon | Peer UID mismatch or invalid auth |
+| `-32003` | `ERR_VAULT_LOCKED` | Client<->Daemon | Secret vault must be unlocked first |
+| `-32004` | `ERR_SESSION_NOT_FOUND` | Client<->Daemon | Unknown `sessionId` |
+| `-32005` | `ERR_INVALID_CURSOR` | Client<->Daemon | `afterSeq` out of bounds (`< 0` or `> lastSeq`) |
+| `-32006` | `ERR_QUEUE_FULL` | Client<->Daemon | Session `Op` queue saturated |
+| `-32010` | `ERR_PROVIDER_FAILED` | Daemon | Upstream LLM auth, quota, or network error |
+| `-32011` | `ERR_POLICY_DENIED` | Daemon | Tool execution rejected by policy or user |
+| `-32020` | `ERR_SANDBOX_UNAVAILABLE` | Daemon<->Runner | Kernel lacks Landlock/seccomp and `allowDegradedSandbox` is `false` |
+| `-32021` | `ERR_SANDBOX_PATH_DENIED` | Daemon<->Runner | Path escape, symlink breakout, or `.git` write blocked |
+| `-32022` | `ERR_PATCH_CONFLICT` | Daemon<->Runner | `expectedSha256` or hunk context mismatch |
+| `-32023` | `ERR_EXEC_CANCELLED` | Daemon<->Runner | Process cancelled via `exec.cancel` |
+| `-32024` | `ERR_TIMEOUT` | Shared | Request or subprocess exceeded timeout |
+| `-32025` | `ERR_FRAME_TOO_LARGE` | Shared | Message exceeded 16 MiB limit |

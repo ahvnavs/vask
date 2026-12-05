@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "1.0",
+    "workspaceRoot": "/home/user/repo",
+    "allowDegradedSandbox": false
+  }
+}

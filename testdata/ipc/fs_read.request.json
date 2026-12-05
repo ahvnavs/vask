@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "fs.read",
+  "params": {
+    "path": "go/internal/config/parser.go",
+    "startLine": 1,
+    "endLine": 50,
+    "maxBytes": 65536
+  }
+}

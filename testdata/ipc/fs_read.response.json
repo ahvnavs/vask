@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "path": "go/internal/config/parser.go",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "content": "package config\n\nfunc parseConfig(raw []byte) error {\n\treturn nil\n}\n",
+    "truncated": false,
+    "totalLines": 5
+  }
+}

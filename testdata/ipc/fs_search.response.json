@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "matches": [
+      {
+        "path": "go/internal/config/parser.go",
+        "line": 3,
+        "column": 6,
+        "lineText": "func parseConfig(raw []byte) error {"
+      }
+    ],
+    "truncated": false,
+    "durationMs": 4
+  }
+}

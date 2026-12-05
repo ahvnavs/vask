@@ -1,0 +1,29 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "applied": true,
+    "files": [
+      {
+        "path": "go/internal/config/parser.go",
+        "newSha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "bytesDelta": 10
+      },
+      {
+        "path": "go/internal/config/validator.go",
+        "newSha256": "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730",
+        "bytesDelta": 59
+      },
+      {
+        "path": "go/internal/config/legacy_compat.go",
+        "newSha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "bytesDelta": 0
+      },
+      {
+        "path": "go/internal/config/unused.go",
+        "newSha256": null,
+        "bytesDelta": -42
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: unexpected EOF","data":{"errorName":"PARSE_ERROR"}}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request: missing method","data":{"errorName":"INVALID_REQUEST"}}}
+{"jsonrpc":"2.0","id":100,"error":{"code":-32601,"message":"Method not found: fs.unknown","data":{"errorName":"METHOD_NOT_FOUND"}}}
+{"jsonrpc":"2.0","id":101,"error":{"code":-32602,"message":"Invalid params: maxOutputBytes must be positive","data":{"errorName":"INVALID_PARAMS"}}}
+{"jsonrpc":"2.0","id":102,"error":{"code":-32603,"message":"Internal error","data":{"errorName":"INTERNAL_ERROR"}}}
+{"jsonrpc":"2.0","id":103,"error":{"code":-32001,"message":"Incompatible protocol version: expected 1.x, got 2.0","data":{"errorName":"ERR_PROTOCOL_MISMATCH","expected":"1.0","received":"2.0"}}}
+{"jsonrpc":"2.0","id":104,"error":{"code":-32002,"message":"Unauthorized peer UID","data":{"errorName":"ERR_UNAUTHORIZED_PEER"}}}
+{"jsonrpc":"2.0","id":105,"error":{"code":-32003,"message":"Secret vault is locked","data":{"errorName":"ERR_VAULT_LOCKED"}}}
+{"jsonrpc":"2.0","id":106,"error":{"code":-32004,"message":"Session not found","data":{"errorName":"ERR_SESSION_NOT_FOUND","sessionId":"ses_missing"}}}
+{"jsonrpc":"2.0","id":107,"error":{"code":-32005,"message":"Invalid attach cursor afterSeq","data":{"errorName":"ERR_INVALID_CURSOR","afterSeq":999,"lastSeq":42}}}
+{"jsonrpc":"2.0","id":108,"error":{"code":-32006,"message":"Session operation queue full","data":{"errorName":"ERR_QUEUE_FULL","sessionId":"ses_01J"}}}
+{"jsonrpc":"2.0","id":109,"error":{"code":-32010,"message":"Upstream provider request failed (HTTP 429)","data":{"errorName":"ERR_PROVIDER_FAILED","provider":"gemini","retryable":true}}}
+{"jsonrpc":"2.0","id":110,"error":{"code":-32011,"message":"Tool execution denied by policy","data":{"errorName":"ERR_POLICY_DENIED","tier":2,"callId":"call_01J"}}}
+{"jsonrpc":"2.0","id":111,"error":{"code":-32020,"message":"Landlock unavailable on host kernel and allowDegradedSandbox is false","data":{"errorName":"ERR_SANDBOX_UNAVAILABLE","mechanism":"landlock"}}}
+{"jsonrpc":"2.0","id":112,"error":{"code":-32021,"message":"Path escape or read-only .git write denied","data":{"errorName":"ERR_SANDBOX_PATH_DENIED","path":".git/hooks/post-checkout"}}}
+{"jsonrpc":"2.0","id":113,"error":{"code":-32022,"message":"Patch conflict: expectedSha256 mismatch","data":{"errorName":"ERR_PATCH_CONFLICT","path":"go/internal/config/parser.go"}}}
+{"jsonrpc":"2.0","id":114,"error":{"code":-32023,"message":"Command execution cancelled","data":{"errorName":"ERR_EXEC_CANCELLED","callId":"call_01J000000000000000000003"}}}
+{"jsonrpc":"2.0","id":115,"error":{"code":-32024,"message":"Operation timed out after 120000ms","data":{"errorName":"ERR_TIMEOUT","timeoutMs":120000}}}
+{"jsonrpc":"2.0","id":116,"error":{"code":-32025,"message":"IPC frame exceeded 16777216 byte limit","data":{"errorName":"ERR_FRAME_TOO_LARGE","maxBytes":16777216}}}

@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "1.0",
+    "daemonVersion": "0.1.0",
+    "vaultUnlocked": true,
+    "vaultMode": "keyfile",
+    "runnerReady": true,
+    "capabilities": {
+      "providers": [
+        "openai_compat",
+        "gemini"
+      ],
+      "mcp": false,
+      "acp": false
+    }
+  }
+}

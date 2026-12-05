@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": "req-cancel-1",
+  "method": "exec.cancel",
+  "params": {
+    "callId": "call_01J000000000000000000003",
+    "graceMs": 2000
+  }
+}
