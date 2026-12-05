@@ -1,0 +1,395 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vask-ai/vask/internal/vault"
+)
+
+func TestOpenAICompatSSEStreamingAndIncrementalToolCalls(t *testing.T) {
+	var capturedAuth string
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		capturedAuth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &capturedBody)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`data: {"choices":[{"delta":{"reasoning_content":"Checking file..."},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"content":"Let me inspect"},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"content":" foo.go."},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"fs_read","arguments":"{\"path\":"}}]},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"foo.go\"}"}},{"index":1,"id":"call_2","type":"function","function":{"name":"fs_search","arguments":"{\"query\":\"main\"}"}}]},"finish_reason":null}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":42,"completion_tokens":19,"prompt_tokens_details":{"cached_tokens":8}}}`,
+			`data: [DONE]`,
+		}
+		for _, c := range chunks {
+			fmt.Fprintf(w, "%s\n\n", c)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	provider := NewOpenAICompatProvider(OpenAICompatConfig{BaseURL: srv.URL})
+	ch, err := provider.StreamTurn(context.Background(), TurnRequest{
+		Model:           "qwen2.5-coder:32b",
+		ReasoningEffort: "high",
+		APIKey:          "sk-test-key",
+		Messages: []Message{
+			TextMessage(RoleSystem, "You are helpful."),
+			TextMessage(RoleUser, "Read foo.go"),
+		},
+		Tools: []ToolDefinition{
+			{Name: "fs_read", Description: "Read file", Parameters: json.RawMessage(`{"type":"object"}`)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn: %v", err)
+	}
+
+	var reasoning, text string
+	var toolCalls []ToolCall
+	var usage *Usage
+	var stopReason string
+
+	for chunk := range ch {
+		switch chunk.Type {
+		case ChunkReasoningDelta:
+			reasoning += chunk.Delta
+		case ChunkTextDelta:
+			text += chunk.Delta
+		case ChunkToolCall:
+			if chunk.ToolCall != nil {
+				toolCalls = append(toolCalls, *chunk.ToolCall)
+			}
+		case ChunkUsage:
+			usage = chunk.Usage
+		case ChunkDone:
+			stopReason = chunk.StopReason
+		case ChunkError:
+			t.Fatalf("unexpected stream error: %v", chunk.Err)
+		}
+	}
+
+	if capturedAuth != "Bearer sk-test-key" {
+		t.Fatalf("Authorization = %q, want Bearer sk-test-key", capturedAuth)
+	}
+	if capturedBody["reasoning_effort"] != "high" {
+		t.Fatalf("reasoning_effort = %v, want high", capturedBody["reasoning_effort"])
+	}
+	if reasoning != "Checking file..." {
+		t.Fatalf("reasoning = %q", reasoning)
+	}
+	if text != "Let me inspect foo.go." {
+		t.Fatalf("text = %q", text)
+	}
+	if len(toolCalls) != 2 || toolCalls[0].ID != "call_1" || toolCalls[0].Name != "fs_read" || string(toolCalls[0].Arguments) != `{"path":"foo.go"}` {
+		t.Fatalf("unexpected toolCalls[0]: %+v", toolCalls)
+	}
+	if toolCalls[1].ID != "call_2" || toolCalls[1].Name != "fs_search" {
+		t.Fatalf("unexpected toolCalls[1]: %+v", toolCalls[1])
+	}
+	if usage == nil || usage.InputTokens != 42 || usage.OutputTokens != 19 || usage.CachedTokens != 8 {
+		t.Fatalf("unexpected usage: %+v", usage)
+	}
+	if stopReason != "tool_calls" {
+		t.Fatalf("stopReason = %q, want tool_calls", stopReason)
+	}
+}
+
+func TestGeminiThoughtSignatureRoundTripAndFunctionResponse(t *testing.T) {
+	const opaqueThoughtSig = "EqQBCgIYAhABGkB9_opaque-signature-v4-must-not-mutate=="
+
+	var mu sync.Mutex
+	var requests []geminiRequest
+	var capturedAPIKey string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-2.5-pro:streamGenerateContent" || r.URL.Query().Get("alt") != "sse" {
+			http.Error(w, "unexpected URL: "+r.URL.String(), http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("key") != "" {
+			http.Error(w, "API key must not be sent in query string", http.StatusBadRequest)
+			return
+		}
+		capturedAPIKey = r.Header.Get("x-goog-api-key")
+
+		raw, _ := io.ReadAll(r.Body)
+		var reqBody geminiRequest
+		if err := json.Unmarshal(raw, &reqBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		mu.Lock()
+		requests = append(requests, reqBody)
+		turnNum := len(requests)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if turnNum == 1 {
+			fmt.Fprintf(w, "data: %s\n\n", `{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Need to read file","thoughtSignature":"sig-thought-1"},{"functionCall":{"id":"gem_call_1","name":"fs_read","args":{"path":"README.md"}},"thoughtSignature":"`+opaqueThoughtSig+`"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"thoughtsTokenCount":3,"cachedContentTokenCount":2}}`)
+			return
+		}
+
+		// Turn 2: strictly validate that thoughtSignature was preserved verbatim on the functionCall part.
+		foundSig := false
+		foundFuncRespID := false
+		for _, c := range reqBody.Contents {
+			if c.Role == "model" {
+				for _, p := range c.Parts {
+					if p.FunctionCall != nil && p.FunctionCall.ID == "gem_call_1" && p.ThoughtSignature == opaqueThoughtSig {
+						foundSig = true
+					}
+				}
+			}
+			if c.Role == "user" {
+				for _, p := range c.Parts {
+					if p.FunctionResponse != nil && p.FunctionResponse.ID == "gem_call_1" && p.FunctionResponse.Name == "fs_read" {
+						foundFuncRespID = true
+					}
+				}
+			}
+		}
+		if !foundSig || !foundFuncRespID {
+			http.Error(w, fmt.Sprintf("400 INVALID_ARGUMENT: foundSig=%v foundFuncRespID=%v", foundSig, foundFuncRespID), http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, "data: %s\n\n", `{"candidates":[{"content":{"role":"model","parts":[{"text":"Done reading README.md."}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+
+	provider := NewGeminiProvider(GeminiConfig{BaseURL: srv.URL})
+	ctx := context.Background()
+
+	tools := []ToolDefinition{
+		{
+			Name:        "fs_read",
+			Description: "Read workspace file",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		},
+	}
+
+	// Step 1: stream initial turn and capture model parts verbatim.
+	ch1, err := provider.StreamTurn(ctx, TurnRequest{
+		Model:           "gemini-2.5-pro",
+		APIKey:          "AIzaSyDummyGeminiTestKey1234567890",
+		ReasoningEffort: "medium",
+		Messages: []Message{
+			TextMessage(RoleSystem, "Be concise."),
+			TextMessage(RoleUser, "Read README.md"),
+		},
+		Tools: tools,
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn(1): %v", err)
+	}
+
+	var assistantParts []Part
+	var toolCall *ToolCall
+	var usage *Usage
+	for c := range ch1 {
+		switch c.Type {
+		case ChunkReasoningDelta:
+			assistantParts = append(assistantParts, Part{
+				Kind:             PartReasoning,
+				Text:             c.Delta,
+				ThoughtSignature: c.ThoughtSignature,
+			})
+		case ChunkToolCall:
+			toolCall = c.ToolCall
+			assistantParts = append(assistantParts, Part{
+				Kind:             PartToolCall,
+				ToolCall:         c.ToolCall,
+				ThoughtSignature: c.ThoughtSignature,
+			})
+		case ChunkUsage:
+			usage = c.Usage
+		case ChunkError:
+			t.Fatalf("turn 1 stream error: %v", c.Err)
+		}
+	}
+
+	if capturedAPIKey != "AIzaSyDummyGeminiTestKey1234567890" {
+		t.Fatalf("x-goog-api-key = %q", capturedAPIKey)
+	}
+	if toolCall == nil || toolCall.ThoughtSignature != opaqueThoughtSig {
+		t.Fatalf("toolCall.ThoughtSignature = %+v, want %q", toolCall, opaqueThoughtSig)
+	}
+	if usage == nil || usage.InputTokens != 10 || usage.OutputTokens != 8 || usage.CachedTokens != 2 {
+		t.Fatalf("unexpected Gemini usage: %+v", usage)
+	}
+
+	// Step 2: send multi-step tool follow-up with preserved assistantParts + functionResponse.
+	ch2, err := provider.StreamTurn(ctx, TurnRequest{
+		Model:           "gemini-2.5-pro",
+		APIKey:          "AIzaSyDummyGeminiTestKey1234567890",
+		ReasoningEffort: "medium",
+		Messages: []Message{
+			TextMessage(RoleSystem, "Be concise."),
+			TextMessage(RoleUser, "Read README.md"),
+			{Role: RoleAssistant, Parts: assistantParts},
+			{
+				Role: RoleToolResult,
+				Parts: []Part{
+					{
+						Kind: PartToolResult,
+						ToolResult: &ToolResult{
+							CallID:  toolCall.ID,
+							Name:    toolCall.Name,
+							Content: json.RawMessage(`{"content":"# vask"}`),
+						},
+					},
+				},
+			},
+		},
+		Tools: tools,
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn(2): %v", err)
+	}
+
+	var finalText string
+	for c := range ch2 {
+		switch c.Type {
+		case ChunkTextDelta:
+			finalText += c.Delta
+		case ChunkError:
+			t.Fatalf("turn 2 stream error: %v", c.Err)
+		}
+	}
+	if finalText != "Done reading README.md." {
+		t.Fatalf("finalText = %q", finalText)
+	}
+	if len(requests) != 2 || requests[0].GenerationConfig == nil || requests[0].GenerationConfig.ThinkingConfig == nil {
+		t.Fatalf("expected thinkingConfig in Gemini request, got %+v", requests)
+	}
+}
+
+func TestRouterVaultKeyResolutionAndRedactedError(t *testing.T) {
+	red := vault.NewRedactor()
+	v, err := vault.Open(filepath.Join(t.TempDir(), "cfg"), red)
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer v.Close()
+
+	const gemKey = "my-vault-gemini-secret-xyz"
+	if err := v.Set("GEMINI_API_KEY", gemKey); err != nil {
+		t.Fatalf("vault.Set: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "invalid key "+r.Header.Get("x-goog-api-key"), http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	router := NewRouter(RouterConfig{
+		GeminiBaseURL: srv.URL,
+		Vault:         v,
+		Redactor:      red,
+	})
+
+	// local-only profile must block gemini models.
+	if _, _, _, err := router.StreamTurn(context.Background(), "local-only", "gemini-2.5-flash", TurnRequest{
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	}); err == nil {
+		t.Fatal("expected local-only to reject gemini model")
+	}
+
+	_, _, _, err = router.StreamTurn(context.Background(), "fast", "", TurnRequest{
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	if err == nil {
+		t.Fatal("expected 401 error from mock server")
+	}
+	if strings.Contains(err.Error(), gemKey) {
+		t.Fatalf("provider error leaked vault key: %v", err)
+	}
+}
+
+func TestStreamIdleTimeoutAndOpenAIToolIndexReuse(t *testing.T) {
+	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		fmt.Fprintf(w, "data: %s\n\n", `{"choices":[{"delta":{"content":"partial"}}]}`)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer stalledSrv.Close()
+
+	p := NewOpenAICompatProvider(OpenAICompatConfig{
+		BaseURL:           stalledSrv.URL,
+		StreamIdleTimeout: 80 * time.Millisecond,
+	})
+	ch, err := p.StreamTurn(context.Background(), TurnRequest{
+		Model:    "test-model",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn: %v", err)
+	}
+	var gotErr error
+	for c := range ch {
+		if c.Type == ChunkError {
+			gotErr = c.Err
+		}
+	}
+	var pErr *ProviderError
+	if !errors.As(gotErr, &pErr) || !pErr.Retryable {
+		t.Fatalf("expected retryable ProviderError on stream idle timeout, got %v", gotErr)
+	}
+
+	// Verify distinct tool_call IDs reusing index 0 are never concatenated.
+	reuseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"fs_read","arguments":"{\"path\":\"a.txt\"}"}}]}}]}`)
+		fmt.Fprintf(w, "data: %s\n\n", `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_b","type":"function","function":{"name":"fs_read","arguments":"{\"path\":\"b.txt\"}"}}]}}]}`)
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+	}))
+	defer reuseSrv.Close()
+
+	p2 := NewOpenAICompatProvider(OpenAICompatConfig{BaseURL: reuseSrv.URL})
+	ch2, err := p2.StreamTurn(context.Background(), TurnRequest{
+		Model:    "test-model",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn(reuse): %v", err)
+	}
+	var calls []ToolCall
+	for c := range ch2 {
+		if c.Type == ChunkToolCall && c.ToolCall != nil {
+			calls = append(calls, *c.ToolCall)
+		}
+	}
+	if len(calls) != 2 || calls[0].ID != "call_a" || calls[1].ID != "call_b" {
+		t.Fatalf("expected 2 distinct tool calls on index reuse, got %+v", calls)
+	}
+}

@@ -1,0 +1,148 @@
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/vask-ai/vask/internal/vault"
+)
+
+const (
+	maxSSELineBytes          = 16 * 1024 * 1024
+	DefaultStreamIdleTimeout = 60 * time.Second
+	DefaultStreamMaxDuration = 300 * time.Second
+)
+
+var (
+	errStreamIdleTimeout = errors.New("llm stream idle timeout")
+	errStreamMaxDuration = errors.New("llm stream exceeded maximum duration")
+)
+
+func readSSEEvents(ctx context.Context, r io.Reader, idleTimeout time.Duration, cancelStream func(error), handle func(data []byte) error) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var dataLines [][]byte
+
+	var idleTimer *time.Timer
+	if idleTimeout > 0 && cancelStream != nil {
+		idleTimer = time.AfterFunc(idleTimeout, func() {
+			cancelStream(errStreamIdleTimeout)
+		})
+		defer idleTimer.Stop()
+	}
+
+	resetIdle := func() {
+		if idleTimer != nil {
+			idleTimer.Reset(idleTimeout)
+		}
+	}
+
+	flush := func() error {
+		if len(dataLines) == 0 {
+			return nil
+		}
+		joined := bytes.Join(dataLines, []byte("\n"))
+		dataLines = dataLines[:0]
+		return handle(joined)
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
+			return err
+		}
+		line, err := readBoundedLine(br, maxSSELineBytes)
+		if err != nil && !errors.Is(err, io.EOF) {
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
+			return err
+		}
+		resetIdle()
+
+		if line != nil {
+			trimmed := bytes.TrimRight(line, "\r\n")
+			if len(trimmed) == 0 {
+				if herr := flush(); herr != nil {
+					return herr
+				}
+			} else if trimmed[0] != ':' {
+				if bytes.HasPrefix(trimmed, []byte("data:")) {
+					payload := bytes.TrimPrefix(trimmed, []byte("data:"))
+					if len(payload) > 0 && payload[0] == ' ' {
+						payload = payload[1:]
+					}
+					cp := make([]byte, len(payload))
+					copy(cp, payload)
+					dataLines = append(dataLines, cp)
+				}
+			}
+		}
+
+		if errors.Is(err, io.EOF) {
+			return flush()
+		}
+	}
+}
+
+func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			return nil, errors.New("sse line exceeds maximum size")
+		}
+		buf = append(buf, frag...)
+		if err == nil || errors.Is(err, io.EOF) {
+			return buf, err
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+	}
+}
+
+func readHTTPError(provider ProviderKind, resp *http.Response, redactor *vault.Redactor) *ProviderError {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	msg := strings.TrimSpace(string(body))
+	if msg == "" {
+		msg = resp.Status
+	}
+	if redactor != nil {
+		msg = redactor.Redact(msg)
+	}
+	retryable := resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusRequestTimeout ||
+		resp.StatusCode >= 500
+	return &ProviderError{
+		Provider:   provider,
+		StatusCode: resp.StatusCode,
+		Retryable:  retryable,
+		Message:    msg,
+	}
+}
+
+func withStreamTimeouts(ctx context.Context, idleTimeout, maxDuration time.Duration) (context.Context, func(error), context.CancelFunc) {
+	if idleTimeout <= 0 {
+		idleTimeout = DefaultStreamIdleTimeout
+	}
+	if maxDuration <= 0 {
+		maxDuration = DefaultStreamMaxDuration
+	}
+	baseCtx, cancelCause := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(maxDuration, func() {
+		cancelCause(errStreamMaxDuration)
+	})
+	cleanup := func() {
+		timer.Stop()
+		cancelCause(nil)
+	}
+	return baseCtx, cancelCause, cleanup
+}

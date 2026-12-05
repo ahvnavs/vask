@@ -1,0 +1,471 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/vask-ai/vask/internal/vault"
+)
+
+// OpenAICompatConfig configures the OpenAI-compatible /v1/chat/completions adapter.
+type OpenAICompatConfig struct {
+	BaseURL           string
+	HTTPClient        *http.Client
+	Redactor          *vault.Redactor
+	StreamIdleTimeout time.Duration
+	StreamMaxDuration time.Duration
+}
+
+// OpenAICompatProvider implements Provider for Ollama, vLLM, LM Studio, and OpenAI-compatible APIs.
+type OpenAICompatProvider struct {
+	baseURL     string
+	client      *http.Client
+	redactor    *vault.Redactor
+	idleTimeout time.Duration
+	maxDuration time.Duration
+}
+
+// NewOpenAICompatProvider creates an OpenAI-compatible Provider.
+func NewOpenAICompatProvider(cfg OpenAICompatConfig) *OpenAICompatProvider {
+	baseURL := strings.TrimRight(cfg.BaseURL, "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:11434"
+	}
+	client := cfg.HTTPClient
+	if client == nil {
+		client = &http.Client{
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 30 * time.Second,
+			},
+		}
+	}
+	idle := cfg.StreamIdleTimeout
+	if idle <= 0 {
+		idle = DefaultStreamIdleTimeout
+	}
+	maxDur := cfg.StreamMaxDuration
+	if maxDur <= 0 {
+		maxDur = DefaultStreamMaxDuration
+	}
+	return &OpenAICompatProvider{
+		baseURL:     baseURL,
+		client:      client,
+		redactor:    cfg.Redactor,
+		idleTimeout: idle,
+		maxDuration: maxDur,
+	}
+}
+
+func (p *OpenAICompatProvider) Kind() ProviderKind {
+	return ProviderOpenAICompat
+}
+
+func (p *OpenAICompatProvider) endpointURL() string {
+	if strings.HasSuffix(p.baseURL, "/v1") {
+		return p.baseURL + "/chat/completions"
+	}
+	return p.baseURL + "/v1/chat/completions"
+}
+
+type openAIChatRequest struct {
+	Model           string              `json:"model"`
+	Messages        []openAIChatMessage `json:"messages"`
+	Tools           []openAIToolDef     `json:"tools,omitempty"`
+	Stream          bool                `json:"stream"`
+	StreamOptions   *openAIStreamOpts   `json:"stream_options,omitempty"`
+	Temperature     *float64            `json:"temperature,omitempty"`
+	MaxTokens       int                 `json:"max_tokens,omitempty"`
+	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+}
+
+type openAIStreamOpts struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+type openAIChatMessage struct {
+	Role       string           `json:"role"`
+	Content    string           `json:"content,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAIToolCall struct {
+	Index    int                `json:"index,omitempty"`
+	ID       string             `json:"id"`
+	Type     string             `json:"type"`
+	Function openAIFunctionCall `json:"function"`
+}
+
+type openAIFunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIToolDef struct {
+	Type     string            `json:"type"`
+	Function openAIToolDefFunc `json:"function"`
+}
+
+type openAIToolDefFunc struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+type openAIStreamEvent struct {
+	Choices []struct {
+		Delta struct {
+			Content          string           `json:"content"`
+			ReasoningContent string           `json:"reasoning_content"`
+			Reasoning        string           `json:"reasoning"`
+			ToolCalls        []openAIToolCall `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int64 `json:"prompt_tokens"`
+		CompletionTokens    int64 `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func (p *OpenAICompatProvider) StreamTurn(ctx context.Context, req TurnRequest) (<-chan StreamChunk, error) {
+	if req.Model == "" {
+		return nil, &ProviderError{Provider: ProviderOpenAICompat, Message: "model must not be empty"}
+	}
+
+	payload := openAIChatRequest{
+		Model:           req.Model,
+		Messages:        toOpenAIMessages(req.Messages),
+		Tools:           toOpenAITools(req.Tools),
+		Stream:          true,
+		StreamOptions:   &openAIStreamOpts{IncludeUsage: true},
+		Temperature:     req.Temperature,
+		MaxTokens:       req.MaxTokens,
+		ReasoningEffort: req.ReasoningEffort,
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal openai request: %w", err)
+	}
+
+	streamCtx, cancelStream, cleanupStream := withStreamTimeouts(ctx, p.idleTimeout, p.maxDuration)
+
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, p.endpointURL(), bytes.NewReader(body))
+	if err != nil {
+		cleanupStream()
+		return nil, fmt.Errorf("build openai http request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if req.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+req.APIKey)
+	}
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		cleanupStream()
+		msg := err.Error()
+		if p.redactor != nil {
+			msg = p.redactor.Redact(msg)
+		}
+		return nil, &ProviderError{Provider: ProviderOpenAICompat, Retryable: true, Message: msg}
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		cleanupStream()
+		return nil, readHTTPError(ProviderOpenAICompat, resp, p.redactor)
+	}
+
+	ch := make(chan StreamChunk, 32)
+	go func() {
+		defer cleanupStream()
+		defer resp.Body.Close()
+		defer close(ch)
+		p.consumeSSE(ctx, streamCtx, cancelStream, resp, ch)
+	}()
+	return ch, nil
+}
+
+type pendingOpenAITool struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, cancelStream func(error), resp *http.Response, ch chan<- StreamChunk) {
+	pendingCalls := make(map[int]*pendingOpenAITool)
+	var completedBeforeReuse []*pendingOpenAITool
+	var stopReason string
+	var toolsFlushed bool
+
+	emitTool := func(tc *pendingOpenAITool) bool {
+		rawArgs := strings.TrimSpace(tc.args.String())
+		if rawArgs == "" {
+			rawArgs = `{}`
+		}
+		var argsJSON json.RawMessage
+		if json.Valid([]byte(rawArgs)) {
+			argsJSON = json.RawMessage(rawArgs)
+		} else {
+			wrapped, _ := json.Marshal(map[string]any{"_invalidArgumentsJson": rawArgs})
+			argsJSON = wrapped
+		}
+		return sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkToolCall,
+			ToolCall: &ToolCall{
+				ID:        tc.id,
+				Name:      tc.name,
+				Arguments: argsJSON,
+			},
+		})
+	}
+
+	flushTools := func() bool {
+		if toolsFlushed {
+			return true
+		}
+		toolsFlushed = true
+		for _, tc := range completedBeforeReuse {
+			if !emitTool(tc) {
+				return false
+			}
+		}
+		if len(pendingCalls) == 0 {
+			return true
+		}
+		indices := make([]int, 0, len(pendingCalls))
+		for idx := range pendingCalls {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		for _, idx := range indices {
+			if !emitTool(pendingCalls[idx]) {
+				return false
+			}
+		}
+		return true
+	}
+
+	doneSent := false
+	err := readSSEEvents(streamCtx, resp.Body, p.idleTimeout, cancelStream, func(data []byte) error {
+		trimmed := bytes.TrimSpace(data)
+		if len(trimmed) == 0 {
+			return nil
+		}
+		if bytes.Equal(trimmed, []byte("[DONE]")) {
+			if !flushTools() {
+				return context.Canceled
+			}
+			if !doneSent {
+				doneSent = true
+				sendChunk(parentCtx, ch, StreamChunk{Type: ChunkDone, StopReason: stopReason})
+			}
+			return nil
+		}
+
+		var ev openAIStreamEvent
+		if err := json.Unmarshal(trimmed, &ev); err != nil {
+			return fmt.Errorf("decode openai sse chunk: %w", err)
+		}
+		if ev.Error != nil {
+			msg := ev.Error.Message
+			if p.redactor != nil {
+				msg = p.redactor.Redact(msg)
+			}
+			return &ProviderError{Provider: ProviderOpenAICompat, Message: msg}
+		}
+
+		if ev.Usage != nil {
+			var cached int64
+			if ev.Usage.PromptTokensDetails != nil {
+				cached = ev.Usage.PromptTokensDetails.CachedTokens
+			}
+			if !sendChunk(parentCtx, ch, StreamChunk{
+				Type: ChunkUsage,
+				Usage: &Usage{
+					InputTokens:  ev.Usage.PromptTokens,
+					OutputTokens: ev.Usage.CompletionTokens,
+					CachedTokens: cached,
+				},
+			}) {
+				return context.Canceled
+			}
+		}
+
+		if len(ev.Choices) > 0 {
+			c := ev.Choices[0]
+			reasoning := c.Delta.ReasoningContent
+			if reasoning == "" {
+				reasoning = c.Delta.Reasoning
+			}
+			if reasoning != "" {
+				if !sendChunk(parentCtx, ch, StreamChunk{
+					Type:  ChunkReasoningDelta,
+					Delta: reasoning,
+				}) {
+					return context.Canceled
+				}
+			}
+			if c.Delta.Content != "" {
+				if !sendChunk(parentCtx, ch, StreamChunk{
+					Type:  ChunkTextDelta,
+					Delta: c.Delta.Content,
+				}) {
+					return context.Canceled
+				}
+			}
+			for _, tc := range c.Delta.ToolCalls {
+				entry := pendingCalls[tc.Index]
+				if entry != nil && tc.ID != "" && entry.id != "" && tc.ID != entry.id {
+					completedBeforeReuse = append(completedBeforeReuse, entry)
+					entry = nil
+				}
+				if entry == nil {
+					entry = &pendingOpenAITool{}
+					pendingCalls[tc.Index] = entry
+				}
+				if tc.ID != "" {
+					entry.id = tc.ID
+				}
+				if tc.Function.Name != "" {
+					entry.name = tc.Function.Name
+				}
+				if tc.Function.Arguments != "" {
+					entry.args.WriteString(tc.Function.Arguments)
+				}
+			}
+			if c.FinishReason != nil && *c.FinishReason != "" {
+				stopReason = *c.FinishReason
+			}
+		}
+		return nil
+	})
+
+	if err != nil {
+		var pErr *ProviderError
+		if !errors.As(err, &pErr) {
+			msg := err.Error()
+			if p.redactor != nil {
+				msg = p.redactor.Redact(msg)
+			}
+			retryable := errors.Is(err, errStreamIdleTimeout) || errors.Is(err, errStreamMaxDuration)
+			pErr = &ProviderError{Provider: ProviderOpenAICompat, Retryable: retryable, Message: msg}
+		}
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  pErr,
+		})
+		return
+	}
+
+	if !doneSent {
+		if !flushTools() {
+			return
+		}
+		sendChunk(parentCtx, ch, StreamChunk{Type: ChunkDone, StopReason: stopReason})
+	}
+}
+
+func sendChunk(ctx context.Context, ch chan<- StreamChunk, chunk StreamChunk) bool {
+	select {
+	case ch <- chunk:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func toOpenAIMessages(msgs []Message) []openAIChatMessage {
+	out := make([]openAIChatMessage, 0, len(msgs))
+	for _, m := range msgs {
+		switch m.Role {
+		case RoleSystem, RoleUser:
+			var text strings.Builder
+			for _, part := range m.Parts {
+				if part.Kind == PartText {
+					text.WriteString(part.Text)
+				}
+			}
+			out = append(out, openAIChatMessage{
+				Role:    string(m.Role),
+				Content: text.String(),
+			})
+		case RoleAssistant:
+			var text strings.Builder
+			var calls []openAIToolCall
+			for _, part := range m.Parts {
+				switch part.Kind {
+				case PartText:
+					text.WriteString(part.Text)
+				case PartToolCall:
+					if part.ToolCall != nil {
+						args := strings.TrimSpace(string(part.ToolCall.Arguments))
+						if args == "" {
+							args = "{}"
+						}
+						calls = append(calls, openAIToolCall{
+							ID:   part.ToolCall.ID,
+							Type: "function",
+							Function: openAIFunctionCall{
+								Name:      part.ToolCall.Name,
+								Arguments: args,
+							},
+						})
+					}
+				}
+			}
+			out = append(out, openAIChatMessage{
+				Role:      "assistant",
+				Content:   text.String(),
+				ToolCalls: calls,
+			})
+		case RoleToolResult:
+			for _, part := range m.Parts {
+				if part.Kind == PartToolResult && part.ToolResult != nil {
+					out = append(out, openAIChatMessage{
+						Role:       "tool",
+						ToolCallID: part.ToolResult.CallID,
+						Name:       part.ToolResult.Name,
+						Content:    string(part.ToolResult.Content),
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func toOpenAITools(tools []ToolDefinition) []openAIToolDef {
+	if len(tools) == 0 {
+		return nil
+	}
+	out := make([]openAIToolDef, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, openAIToolDef{
+			Type: "function",
+			Function: openAIToolDefFunc{
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  t.Parameters,
+			},
+		})
+	}
+	return out
+}

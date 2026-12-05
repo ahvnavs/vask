@@ -302,6 +302,170 @@ func TestGoldenErrorsNDJSON(t *testing.T) {
 	}
 }
 
+func TestClientDaemonGoldenNDJSON(t *testing.T) {
+	dir := testdataDir(t)
+	f, err := os.Open(filepath.Join(dir, "client", "frames.ndjson"))
+	if err != nil {
+		t.Fatalf("open client/frames.ndjson: %v", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	lineCount := 0
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		lineCount++
+
+		frame, kind, err := UnmarshalFrame(line)
+		if err != nil {
+			t.Fatalf("line %d: UnmarshalFrame: %v", lineCount, err)
+		}
+
+		var rebuilt *Frame
+		switch lineCount {
+		case 1:
+			assertKind(t, kind, FrameRequest)
+			var p AuthStatusParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 2:
+			assertKind(t, kind, FrameResponse)
+			var r AuthStatusResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 3:
+			assertKind(t, kind, FrameRequest)
+			var p AuthLockParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 4:
+			assertKind(t, kind, FrameResponse)
+			var r AuthLockResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 5:
+			assertKind(t, kind, FrameRequest)
+			var p AuthUnlockParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 6:
+			assertKind(t, kind, FrameResponse)
+			var r AuthUnlockResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 7:
+			assertKind(t, kind, FrameRequest)
+			var p SecretSetParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 8:
+			assertKind(t, kind, FrameResponse)
+			var r SecretSetResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 9:
+			assertKind(t, kind, FrameRequest)
+			var p SessionCreateParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 10:
+			assertKind(t, kind, FrameResponse)
+			var r SessionCreateResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 11:
+			assertKind(t, kind, FrameRequest)
+			var p SessionListParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 12:
+			assertKind(t, kind, FrameResponse)
+			var r SessionListResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 13:
+			assertKind(t, kind, FrameRequest)
+			var p SessionAttachParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 14:
+			assertKind(t, kind, FrameResponse)
+			var r SessionAttachResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 15:
+			assertKind(t, kind, FrameRequest)
+			var p SessionDetachParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 16:
+			assertKind(t, kind, FrameResponse)
+			var r SessionDetachResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 17:
+			assertKind(t, kind, FrameRequest)
+			var p TurnSubmitParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 18:
+			assertKind(t, kind, FrameResponse)
+			var r TurnSubmitResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 19:
+			assertKind(t, kind, FrameRequest)
+			var p TurnCancelParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 20:
+			assertKind(t, kind, FrameResponse)
+			var r TurnCancelResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 21:
+			assertKind(t, kind, FrameRequest)
+			var p ApprovalDecideParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 22:
+			assertKind(t, kind, FrameResponse)
+			var r ApprovalDecideResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 23:
+			assertKind(t, kind, FrameNotification)
+			var p EventEmittedParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewNotification(frame.Method, p)
+		case 24:
+			assertKind(t, kind, FrameNotification)
+			var p DaemonHeartbeatParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewNotification(frame.Method, p)
+		default:
+			t.Fatalf("unexpected line %d", lineCount)
+		}
+		if err != nil {
+			t.Fatalf("line %d: rebuild frame: %v", lineCount, err)
+		}
+		encoded, err := MarshalNDJSON(rebuilt)
+		if err != nil {
+			t.Fatalf("line %d: MarshalNDJSON: %v", lineCount, err)
+		}
+		assertSemanticJSONEqual(t, bytes.TrimSuffix(encoded, []byte("\n")), line, "client/frames.ndjson")
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("scan client/frames.ndjson: %v", err)
+	}
+	if lineCount != 24 {
+		t.Fatalf("expected 24 lines in client/frames.ndjson, got %d", lineCount)
+	}
+}
+
 func TestRpcIDStrictPolymorphism(t *testing.T) {
 	// Integer > 2^53 must survive without float64 precision loss.
 	const bigID int64 = 9007199254740993

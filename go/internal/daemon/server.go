@@ -1,0 +1,1200 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/store"
+	"github.com/vask-ai/vask/internal/vault"
+)
+
+const (
+	DaemonVersion            = "0.1.0"
+	clientOutboundBufferSize = 256
+	heartbeatInterval        = 15 * time.Second
+)
+
+// Config configures a Daemon instance.
+type Config struct {
+	SocketPath           string
+	DataDir              string
+	ConfigDir            string
+	RunnerBin            string
+	AllowDegradedSandbox bool
+	OpenAIBaseURL        string
+	GeminiBaseURL        string
+	AllowEnvFallback     bool
+}
+
+type violationNotice struct {
+	workspaceRoot string
+	violation     ipc.SandboxViolationParams
+}
+
+// Daemon hosts the vaskd control plane: SQLite store, encrypted vault, LLM router,
+// per-workspace vask-runner pool, session actors, and UDS JSON-RPC 2.0 server.
+type Daemon struct {
+	cfg                  Config
+	store                *store.Store
+	vault                *vault.Vault
+	redactor             *vault.Redactor
+	router               *llm.Router
+	runners              *RunnerPool
+	allowDegradedSandbox bool
+	startTime            time.Time
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	wgMu    sync.RWMutex
+	closing bool
+	wg      sync.WaitGroup
+
+	violationCh chan violationNotice
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*sessionActor
+
+	clientsMu sync.Mutex
+	clients   map[*clientConn]struct{}
+
+	listener net.Listener
+	lockFile *os.File
+	pidPath  string
+}
+
+// New initializes all vaskd subsystems without yet binding the Unix socket.
+func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
+	if cfg.DataDir == "" {
+		cfg.DataDir = DefaultDataDir()
+	}
+	if cfg.ConfigDir == "" {
+		cfg.ConfigDir = DefaultConfigDir()
+	}
+	if cfg.SocketPath == "" {
+		cfg.SocketPath = DefaultSocketPath()
+	}
+	if cfg.RunnerBin == "" {
+		cfg.RunnerBin = ResolveRunnerBinary()
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+
+	red := vault.NewRedactor()
+	vlt, err := vault.Open(cfg.ConfigDir, red)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("open vault: %w", err)
+	}
+
+	dbPath := filepath.Join(cfg.DataDir, "vaskd.db")
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		_ = vlt.Close()
+		cancel()
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+
+	if _, err := st.RecoverInterruptedState(ctx); err != nil {
+		_ = st.Close()
+		_ = vlt.Close()
+		cancel()
+		return nil, fmt.Errorf("recover interrupted state: %w", err)
+	}
+
+	d := &Daemon{
+		cfg:                  cfg,
+		store:                st,
+		vault:                vlt,
+		redactor:             red,
+		allowDegradedSandbox: cfg.AllowDegradedSandbox,
+		startTime:            time.Now(),
+		ctx:                  ctx,
+		cancel:               cancel,
+		violationCh:          make(chan violationNotice, 64),
+		sessions:             make(map[string]*sessionActor),
+		clients:              make(map[*clientConn]struct{}),
+	}
+
+	d.router = llm.NewRouter(llm.RouterConfig{
+		OpenAIBaseURL:    cfg.OpenAIBaseURL,
+		GeminiBaseURL:    cfg.GeminiBaseURL,
+		AllowEnvFallback: cfg.AllowEnvFallback,
+		Vault:            vlt,
+		Redactor:         red,
+	})
+
+	d.runners = NewRunnerPool(ctx, cfg.RunnerBin, cfg.AllowDegradedSandbox, d.handleSandboxViolation)
+	d.tryGo(d.violationWorker)
+	return d, nil
+}
+
+func (d *Daemon) tryGo(fn func()) bool {
+	d.wgMu.RLock()
+	if d.closing || d.ctx.Err() != nil {
+		d.wgMu.RUnlock()
+		return false
+	}
+	d.wg.Add(1)
+	d.wgMu.RUnlock()
+
+	go func() {
+		defer d.wg.Done()
+		fn()
+	}()
+	return true
+}
+
+func (d *Daemon) handleSandboxViolation(workspaceRoot string, v ipc.SandboxViolationParams) {
+	// Never block RunnerClient.readLoop; drop rather than stall runner I/O if saturated.
+	select {
+	case d.violationCh <- violationNotice{workspaceRoot: workspaceRoot, violation: v}:
+	default:
+	}
+}
+
+func (d *Daemon) violationWorker() {
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case notice := <-d.violationCh:
+			d.persistSandboxViolation(notice.workspaceRoot, notice.violation)
+		}
+	}
+}
+
+func (d *Daemon) persistSandboxViolation(workspaceRoot string, v ipc.SandboxViolationParams) {
+	d.sessionsMu.Lock()
+	actors := make([]*sessionActor, 0, len(d.sessions))
+	for _, a := range d.sessions {
+		actors = append(actors, a)
+	}
+	d.sessionsMu.Unlock()
+
+	for _, a := range actors {
+		sess, err := d.store.GetSession(d.ctx, a.sessionID)
+		if err != nil {
+			continue
+		}
+		absWS, _ := filepath.Abs(sess.WorkspaceRoot)
+		if absWS == workspaceRoot && sess.ActiveTurnID != nil {
+			_, _ = a.emitEvent(d.ctx, store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    *sess.ActiveTurnID,
+				Type:      "security.warning",
+				Payload: map[string]any{
+					"code":                 "SANDBOX_VIOLATION",
+					"message":              fmt.Sprintf("%s blocked: %s", v.Mechanism, v.Detail),
+					"degradedCapabilities": []string{v.Mechanism},
+				},
+			})
+		}
+	}
+}
+
+// SocketPath returns the bound or configured Unix domain socket path.
+func (d *Daemon) SocketPath() string {
+	return d.cfg.SocketPath
+}
+
+// ListenAndServe binds the 0600 Unix domain socket with PID/flock protection and serves
+// until ctx is cancelled or Close is called.
+func (d *Daemon) ListenAndServe() error {
+	sockDir := filepath.Dir(d.cfg.SocketPath)
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		return fmt.Errorf("create socket dir %q: %w", sockDir, err)
+	}
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		return fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
+	}
+
+	lockPath := d.cfg.SocketPath + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open socket lock %q: %w", lockPath, err)
+	}
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lf.Close()
+		return fmt.Errorf("another vaskd instance holds %q: %w", lockPath, err)
+	}
+	d.lockFile = lf
+
+	// Remove stale socket file now that we hold the exclusive flock.
+	if err := os.Remove(d.cfg.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale socket %q: %w", d.cfg.SocketPath, err)
+	}
+
+	d.pidPath = d.cfg.SocketPath + ".pid"
+	_ = os.WriteFile(d.pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+
+	ln, err := net.Listen("unix", d.cfg.SocketPath)
+	if err != nil {
+		return fmt.Errorf("listen unix %q: %w", d.cfg.SocketPath, err)
+	}
+	if err := os.Chmod(d.cfg.SocketPath, 0o600); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("chmod socket %q: %w", d.cfg.SocketPath, err)
+	}
+	d.listener = ln
+
+	d.tryGo(func() {
+		<-d.ctx.Done()
+		_ = ln.Close()
+	})
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if d.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return fmt.Errorf("accept unix connection: %w", err)
+		}
+		d.handleConn(conn)
+	}
+}
+
+// Close gracefully shuts down the UDS server, connected clients, session actors,
+// runner pool, vault, and SQLite store.
+func (d *Daemon) Close() error {
+	d.wgMu.Lock()
+	d.closing = true
+	d.wgMu.Unlock()
+
+	d.cancel()
+
+	if d.listener != nil {
+		_ = d.listener.Close()
+	}
+
+	d.clientsMu.Lock()
+	for cc := range d.clients {
+		cc.close()
+	}
+	d.clientsMu.Unlock()
+
+	d.sessionsMu.Lock()
+	for _, a := range d.sessions {
+		a.mu.Lock()
+		a.closed = true
+		if a.activeCancel != nil {
+			a.activeCancel()
+		}
+		a.mu.Unlock()
+	}
+	d.sessionsMu.Unlock()
+
+	d.wg.Wait()
+
+	if d.runners != nil {
+		d.runners.CloseAll()
+	}
+	var errs []error
+	if d.vault != nil {
+		if err := d.vault.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if d.store != nil {
+		if err := d.store.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if d.cfg.SocketPath != "" {
+		_ = os.Remove(d.cfg.SocketPath)
+	}
+	if d.pidPath != "" {
+		_ = os.Remove(d.pidPath)
+	}
+	if d.lockFile != nil {
+		_ = unix.Flock(int(d.lockFile.Fd()), unix.LOCK_UN)
+		_ = d.lockFile.Close()
+	}
+	return errors.Join(errs...)
+}
+
+func (d *Daemon) handleConn(conn net.Conn) {
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		_ = conn.Close()
+		return
+	}
+	if err := verifyPeerUID(unixConn); err != nil {
+		w := ipc.NewNDJSONWriter(unixConn)
+		if resp, rerr := ipc.NewErrorResponse(ipc.NullID(), ipc.NewRPCError(ipc.CodeUnauthorizedPeer, err.Error())); rerr == nil {
+			_ = w.WriteFrame(resp)
+		}
+		_ = unixConn.Close()
+		return
+	}
+
+	cc := &clientConn{
+		daemon:   d,
+		conn:     unixConn,
+		reader:   ipc.NewNDJSONReader(unixConn),
+		writer:   ipc.NewNDJSONWriter(unixConn),
+		outbound: make(chan *ipc.Frame, clientOutboundBufferSize),
+		done:     make(chan struct{}),
+		subs:     make(map[string]*clientSubscription),
+	}
+
+	d.clientsMu.Lock()
+	d.clients[cc] = struct{}{}
+	d.clientsMu.Unlock()
+
+	if !d.tryGo(cc.writeLoop) || !d.tryGo(cc.heartbeatLoop) || !d.tryGo(func() {
+		cc.readLoop()
+		d.clientsMu.Lock()
+		delete(d.clients, cc)
+		d.clientsMu.Unlock()
+	}) {
+		cc.close()
+		d.clientsMu.Lock()
+		delete(d.clients, cc)
+		d.clientsMu.Unlock()
+	}
+}
+
+func verifyPeerUID(conn *net.UnixConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("inspect peer credentials: %w", err)
+	}
+	var cred *unix.Ucred
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, sockErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return fmt.Errorf("syscall control: %w", err)
+	}
+	if sockErr != nil {
+		return fmt.Errorf("SO_PEERCRED failed: %w", sockErr)
+	}
+	if int(cred.Uid) != os.Getuid() {
+		return fmt.Errorf("peer UID %d does not match daemon UID %d", cred.Uid, os.Getuid())
+	}
+	return nil
+}
+
+type clientSubscription struct {
+	sub    *store.Subscription
+	cancel context.CancelFunc
+}
+
+type clientConn struct {
+	daemon *Daemon
+	conn   *net.UnixConn
+	reader *ipc.NDJSONReader
+	writer *ipc.NDJSONWriter
+
+	outbound  chan *ipc.Frame
+	done      chan struct{}
+	closeOnce sync.Once
+
+	mu          sync.Mutex
+	initialized bool
+	subs        map[string]*clientSubscription
+}
+
+func (cc *clientConn) close() {
+	cc.closeOnce.Do(func() {
+		close(cc.done)
+		_ = cc.conn.Close()
+
+		cc.mu.Lock()
+		for k, cs := range cc.subs {
+			cs.cancel()
+			cs.sub.Close()
+			delete(cc.subs, k)
+		}
+		cc.mu.Unlock()
+	})
+}
+
+func (cc *clientConn) enqueue(frame *ipc.Frame) bool {
+	select {
+	case <-cc.done:
+		return false
+	default:
+	}
+	select {
+	case cc.outbound <- frame:
+		return true
+	case <-cc.done:
+		return false
+	default:
+		// Slow client exceeded 256-event queue; disconnect cleanly so client can reconnect via afterSeq.
+		cc.close()
+		return false
+	}
+}
+
+func (cc *clientConn) writeLoop() {
+	defer cc.close()
+	for {
+		select {
+		case <-cc.done:
+			return
+		case frame := <-cc.outbound:
+			if frame == nil {
+				continue
+			}
+			if err := cc.writer.WriteFrame(frame); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (cc *clientConn) heartbeatLoop() {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-cc.done:
+			return
+		case <-ticker.C:
+			cc.mu.Lock()
+			inited := cc.initialized
+			cc.mu.Unlock()
+			if !inited {
+				continue
+			}
+			cc.daemon.sessionsMu.Lock()
+			active := len(cc.daemon.sessions)
+			cc.daemon.sessionsMu.Unlock()
+
+			notif, err := ipc.NewNotification("daemon.heartbeat", ipc.DaemonHeartbeatParams{
+				TsUnixMs:       time.Now().UnixMilli(),
+				ActiveSessions: active,
+			})
+			if err == nil {
+				cc.enqueue(notif)
+			}
+		}
+	}
+}
+
+func (cc *clientConn) readLoop() {
+	defer cc.close()
+	for {
+		frame, kind, err := cc.reader.ReadFrame()
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			code := ipc.CodeParseError
+			if errors.Is(err, ipc.ErrFrameTooLarge) {
+				code = ipc.CodeFrameTooLarge
+			} else if errors.Is(err, ipc.ErrInvalidFrame) {
+				code = ipc.CodeInvalidRequest
+			}
+			if errResp, rerr := ipc.NewErrorResponse(ipc.NullID(), ipc.NewRPCError(code, err.Error())); rerr == nil {
+				cc.enqueue(errResp)
+			}
+			if errors.Is(err, ipc.ErrFrameTooLarge) {
+				return
+			}
+			continue
+		}
+
+		if kind != ipc.FrameRequest {
+			continue
+		}
+		cc.dispatchRequest(frame)
+	}
+}
+
+func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
+	sendErr := func(code int, msg string) {
+		if cc.daemon.redactor != nil {
+			msg = cc.daemon.redactor.Redact(msg)
+		}
+		if f, err := ipc.NewErrorResponse(req.ID, ipc.NewRPCError(code, msg)); err == nil {
+			cc.enqueue(f)
+		}
+	}
+	sendOK := func(result any) {
+		f, err := ipc.NewResponse(req.ID, result)
+		if err != nil {
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		cc.enqueue(f)
+	}
+
+	if req.Method != "initialize" && req.Method != "daemon.ping" {
+		cc.mu.Lock()
+		inited := cc.initialized
+		cc.mu.Unlock()
+		if !inited {
+			sendErr(ipc.CodeInvalidRequest, "connection must call initialize first")
+			return
+		}
+	}
+
+	ctx := cc.daemon.ctx
+	switch req.Method {
+	case "initialize":
+		var params ipc.InitializeClientParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !isCompatibleProtocol(params.ProtocolVersion) {
+			sendErr(ipc.CodeProtocolMismatch, fmt.Sprintf("unsupported protocolVersion %q (daemon supports %s)", params.ProtocolVersion, ipc.ProtocolVersion))
+			return
+		}
+		cc.mu.Lock()
+		cc.initialized = true
+		cc.mu.Unlock()
+		st := cc.daemon.vault.Status()
+		sendOK(ipc.InitializeClientResult{
+			ProtocolVersion: ipc.ProtocolVersion,
+			DaemonVersion:   DaemonVersion,
+			VaultUnlocked:   !st.Locked,
+			VaultMode:       st.Mode,
+			RunnerReady:     cc.daemon.runnerReady(),
+			Capabilities: ipc.DaemonCapabilities{
+				Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini)},
+				MCP:       false,
+				ACP:       false,
+			},
+		})
+
+	case "daemon.ping":
+		sendOK(ipc.DaemonPingResult{
+			OK:       true,
+			UptimeMs: time.Since(cc.daemon.startTime).Milliseconds(),
+		})
+
+	case "auth.status":
+		st := cc.daemon.vault.Status()
+		sendOK(ipc.AuthStatusResult{
+			Locked:              st.Locked,
+			Mode:                st.Mode,
+			ConfiguredProviders: st.ConfiguredProviders,
+		})
+
+	case "auth.lock":
+		var params ipc.AuthLockParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		st, err := cc.daemon.vault.Lock(params.Passphrase)
+		if err != nil {
+			if errors.Is(err, vault.ErrVaultLocked) {
+				sendErr(ipc.CodeVaultLocked, err.Error())
+				return
+			}
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		sendOK(ipc.AuthLockResult{
+			Locked: st.Locked,
+			Mode:   st.Mode,
+		})
+
+	case "auth.unlock":
+		var params ipc.AuthUnlockParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if err := cc.daemon.vault.Unlock(params.Passphrase); err != nil {
+			if errors.Is(err, vault.ErrInvalidPassphrase) {
+				sendErr(ipc.CodeUnauthorizedPeer, err.Error())
+				return
+			}
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		sendOK(ipc.AuthUnlockResult{Unlocked: true})
+
+	case "auth.set", "secret.set":
+		var params ipc.SecretSetParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.Key == "" {
+			sendErr(ipc.CodeInvalidParams, "key must not be empty")
+			return
+		}
+		if err := cc.daemon.vault.Set(params.Key, params.Value); err != nil {
+			if errors.Is(err, vault.ErrVaultLocked) {
+				sendErr(ipc.CodeVaultLocked, err.Error())
+				return
+			}
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		sendOK(ipc.SecretSetResult{Stored: true})
+
+	case "session.create":
+		var params ipc.SessionCreateParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.WorkspaceRoot == "" {
+			sendErr(ipc.CodeInvalidParams, "workspaceRoot must not be empty")
+			return
+		}
+		sess, err := cc.daemon.store.CreateSession(ctx, store.CreateSessionParams{
+			Title:           params.Title,
+			WorkspaceRoot:   params.WorkspaceRoot,
+			ProviderProfile: params.ProviderProfile,
+			Model:           params.Model,
+			ApprovalPolicy:  params.ApprovalPolicy,
+		})
+		if err != nil {
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		sendOK(ipc.SessionCreateResult{
+			SessionID: sess.SessionID,
+			Status:    sess.Status,
+			LastSeq:   sess.LastSeq,
+		})
+
+	case "session.list":
+		var params ipc.SessionListParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		sessions, err := cc.daemon.store.ListSessions(ctx, params.Limit, params.Status)
+		if err != nil {
+			sendErr(ipc.CodeInternalError, err.Error())
+			return
+		}
+		summaries := make([]ipc.SessionSummary, 0, len(sessions))
+		for _, s := range sessions {
+			summaries = append(summaries, ipc.SessionSummary{
+				SessionID:     s.SessionID,
+				Title:         s.Title,
+				WorkspaceRoot: s.WorkspaceRoot,
+				Status:        s.Status,
+				LastSeq:       s.LastSeq,
+				UpdatedAt:     s.UpdatedAtUnixMs,
+			})
+		}
+		sendOK(ipc.SessionListResult{Sessions: summaries})
+
+	case "session.attach":
+		var params ipc.SessionAttachParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.SessionID == "" {
+			sendErr(ipc.CodeInvalidParams, "sessionId must not be empty")
+			return
+		}
+		subscribe := true
+		if params.Subscribe != nil {
+			subscribe = *params.Subscribe
+		}
+
+		if !subscribe {
+			if params.AfterSeq < 0 {
+				sendErr(ipc.CodeInvalidCursor, "afterSeq must be >= 0")
+				return
+			}
+			sess, err := cc.daemon.store.GetSession(ctx, params.SessionID)
+			if err != nil {
+				if errors.Is(err, store.ErrSessionNotFound) {
+					sendErr(ipc.CodeSessionNotFound, err.Error())
+					return
+				}
+				sendErr(ipc.CodeInternalError, err.Error())
+				return
+			}
+			if params.AfterSeq > sess.LastSeq {
+				sendErr(ipc.CodeInvalidCursor, "afterSeq out of bounds")
+				return
+			}
+			pending, err := cc.daemon.store.ListPendingApprovals(ctx, params.SessionID)
+			if err != nil {
+				sendErr(ipc.CodeInternalError, err.Error())
+				return
+			}
+			sendOK(ipc.SessionAttachResult{
+				SessionID:        sess.SessionID,
+				Status:           sess.Status,
+				LastSeq:          sess.LastSeq,
+				PendingApprovals: toPendingSummaries(pending),
+			})
+			return
+		}
+
+		sub, err := cc.daemon.store.Subscribe(ctx, params.SessionID, params.AfterSeq)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrSessionNotFound):
+				sendErr(ipc.CodeSessionNotFound, err.Error())
+			case errors.Is(err, store.ErrInvalidCursor):
+				sendErr(ipc.CodeInvalidCursor, err.Error())
+			default:
+				sendErr(ipc.CodeInternalError, err.Error())
+			}
+			return
+		}
+
+		pumpCtx, pumpCancel := context.WithCancel(cc.daemon.ctx)
+		cc.mu.Lock()
+		if prev := cc.subs[params.SessionID]; prev != nil {
+			prev.cancel()
+			prev.sub.Close()
+		}
+		cc.subs[params.SessionID] = &clientSubscription{
+			sub:    sub,
+			cancel: pumpCancel,
+		}
+		cc.mu.Unlock()
+
+		// Enqueue attach RPC response BEFORE replay/live notifications on the same FIFO channel.
+		sendOK(ipc.SessionAttachResult{
+			SessionID:        sub.Session.SessionID,
+			Status:           sub.Session.Status,
+			LastSeq:          sub.Session.LastSeq,
+			PendingApprovals: toPendingSummaries(sub.PendingApprovals),
+		})
+
+		if !cc.daemon.tryGo(func() {
+			cc.pumpSubscription(pumpCtx, sub)
+		}) {
+			pumpCancel()
+			sub.Close()
+		}
+
+	case "session.detach":
+		var params ipc.SessionDetachParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.SessionID == "" {
+			sendErr(ipc.CodeInvalidParams, "sessionId must not be empty")
+			return
+		}
+		cc.mu.Lock()
+		if cs := cc.subs[params.SessionID]; cs != nil {
+			cs.cancel()
+			cs.sub.Close()
+			delete(cc.subs, params.SessionID)
+		}
+		cc.mu.Unlock()
+		sendOK(ipc.SessionDetachResult{
+			Detached:  true,
+			SessionID: params.SessionID,
+		})
+
+	case "turn.submit":
+		var params ipc.TurnSubmitParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.SessionID == "" || strings.TrimSpace(params.Prompt) == "" {
+			sendErr(ipc.CodeInvalidParams, "sessionId and prompt are required")
+			return
+		}
+		res, rpcErr := cc.daemon.submitTurn(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "turn.cancel", "turn.interrupt":
+		var params ipc.TurnCancelParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.SessionID == "" {
+			sendErr(ipc.CodeInvalidParams, "sessionId must not be empty")
+			return
+		}
+		res, rpcErr := cc.daemon.cancelTurn(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "approval.decide", "approval.respond":
+		var params ipc.ApprovalDecideParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.ApprovalID == "" {
+			sendErr(ipc.CodeInvalidParams, "approvalId must not be empty")
+			return
+		}
+		res, rpcErr := cc.daemon.decideApproval(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	default:
+		sendErr(ipc.CodeMethodNotFound, fmt.Sprintf("unknown method %q", req.Method))
+	}
+}
+
+func (cc *clientConn) enqueueWait(ctx context.Context, frame *ipc.Frame, dropped <-chan struct{}) bool {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-cc.done:
+		return false
+	case <-ctx.Done():
+		return false
+	case <-dropped:
+		cc.close()
+		return false
+	case cc.outbound <- frame:
+		return true
+	case <-timer.C:
+		cc.close()
+		return false
+	}
+}
+
+func (cc *clientConn) pumpSubscription(ctx context.Context, sub *store.Subscription) {
+	defer sub.Close()
+
+	emit := func(ev store.Event, allowWait bool) bool {
+		notif, err := ipc.NewNotification("event.emitted", ipc.EventEmittedParams{
+			SessionID: ev.SessionID,
+			Seq:       ev.Seq,
+			TurnID:    ev.TurnID,
+			OpID:      ev.OpID,
+			TsUnixMs:  ev.TsUnixMs,
+			Type:      ev.Type,
+			Payload:   ev.Payload,
+		})
+		if err != nil {
+			return true
+		}
+		if allowWait {
+			return cc.enqueueWait(ctx, notif, sub.DroppedSignal())
+		}
+		return cc.enqueue(notif)
+	}
+
+	lastSent := sub.ReplayMaxSeq
+	for _, ev := range sub.Replay {
+		if !emit(ev, true) {
+			return
+		}
+		if ev.Seq > lastSent {
+			lastSent = ev.Seq
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-cc.done:
+			return
+		case <-sub.DroppedSignal():
+			cc.close()
+			return
+		case ev := <-sub.Events():
+			if ev.Seq <= lastSent {
+				continue
+			}
+			lastSent = ev.Seq
+			if !emit(ev, false) {
+				return
+			}
+		}
+	}
+}
+
+func (d *Daemon) getOrCreateActor(sessionID string) *sessionActor {
+	d.sessionsMu.Lock()
+	defer d.sessionsMu.Unlock()
+	if actor := d.sessions[sessionID]; actor != nil {
+		return actor
+	}
+	d.wgMu.RLock()
+	if d.closing || d.ctx.Err() != nil {
+		d.wgMu.RUnlock()
+		return nil
+	}
+	d.wg.Add(1)
+	d.wgMu.RUnlock()
+
+	actor := newSessionActor(d, sessionID)
+	d.sessions[sessionID] = actor
+	go func() {
+		defer d.wg.Done()
+		actor.runLoop(d.ctx)
+	}()
+	return actor
+}
+
+func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*ipc.TurnSubmitResult, *ipc.RPCError) {
+	sess, err := d.store.GetSession(ctx, params.SessionID)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return nil, ipc.NewRPCError(ipc.CodeSessionNotFound, err.Error())
+		}
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+
+	actor := d.getOrCreateActor(sess.SessionID)
+	if actor == nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, "daemon shutting down")
+	}
+
+	opID := params.OpID
+	if opID == "" {
+		opID = store.NewID("op")
+	}
+	turnID := store.NewID("trn")
+	model := sess.Model
+	var modelOverride string
+	if params.ModelOverride != nil && *params.ModelOverride != "" {
+		modelOverride = *params.ModelOverride
+		model = modelOverride
+	}
+
+	if err := d.store.CreateTurn(ctx, store.Turn{
+		TurnID:    turnID,
+		SessionID: sess.SessionID,
+		OpID:      opID,
+		Prompt:    d.redactor.Redact(params.Prompt),
+		Model:     model,
+		Status:    "queued",
+	}); err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+
+	depth, err := actor.enqueue(queuedOp{
+		opID:          opID,
+		turnID:        turnID,
+		prompt:        params.Prompt,
+		attachments:   params.Attachments,
+		modelOverride: modelOverride,
+	})
+	if err != nil {
+		now := time.Now().UnixMilli()
+		code := ipc.CodeInternalError
+		var rpcErr *ipc.RPCError
+		if errors.As(err, &rpcErr) {
+			code = rpcErr.Code
+		}
+		msg := err.Error()
+		_ = d.store.UpdateTurnStatus(context.Background(), turnID, "failed", nil, &now, &code, &msg)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+
+	return &ipc.TurnSubmitResult{
+		Accepted:    true,
+		OpID:        opID,
+		TurnID:      turnID,
+		QueuedDepth: depth,
+	}, nil
+}
+
+func (d *Daemon) cancelTurn(ctx context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, *ipc.RPCError) {
+	if _, err := d.store.GetSession(ctx, params.SessionID); err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			return nil, ipc.NewRPCError(ipc.CodeSessionNotFound, err.Error())
+		}
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+
+	d.sessionsMu.Lock()
+	actor := d.sessions[params.SessionID]
+	d.sessionsMu.Unlock()
+
+	if actor == nil {
+		return &ipc.TurnCancelResult{Interrupting: false, TurnID: params.TurnID}, nil
+	}
+	tid, ok := actor.cancelTurn(params.TurnID)
+	return &ipc.TurnCancelResult{
+		Interrupting: ok,
+		TurnID:       tid,
+	}, nil
+}
+
+func (d *Daemon) decideApproval(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, *ipc.RPCError) {
+	normDecision, ok := NormalizeApprovalDecision(params.Decision)
+	if !ok {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("invalid approval decision %q", params.Decision))
+	}
+
+	ap, err := d.store.GetApproval(ctx, params.ApprovalID)
+	if err != nil {
+		if errors.Is(err, store.ErrApprovalNotFound) {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+		}
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+	if params.SessionID != "" && ap.SessionID != params.SessionID {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "approvalId does not belong to sessionId")
+	}
+	// Tier 2 never grants blanket allow_session scope.
+	if ap.Tier >= TierElevated && normDecision == "allow_session" {
+		normDecision = "allow_once"
+	}
+
+	scope := "once"
+	switch normDecision {
+	case "allow_session":
+		scope = "session"
+	case "deny":
+		scope = "deny"
+	}
+
+	redNote := d.redactor.Redact(params.Note)
+	resolved, err := d.store.ResolveApproval(ctx, ap.ApprovalID, normDecision, scope, redNote, "local-client")
+	if err != nil {
+		if errors.Is(err, store.ErrApprovalResolved) {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+		}
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+
+	actor := d.getOrCreateActor(ap.SessionID)
+	if actor == nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, "daemon shutting down")
+	}
+	_, _ = actor.emitEvent(ctx, store.AppendEventInput{
+		SessionID: ap.SessionID,
+		TurnID:    ap.TurnID,
+		Type:      "approval.resolved",
+		Payload: map[string]any{
+			"approvalId": resolved.ApprovalID,
+			"decision":   resolved.Decision,
+			"resolvedBy": "local-client",
+		},
+	})
+	actor.resolveApproval(resolved.ApprovalID, approvalResolution{
+		Decision:   resolved.Decision,
+		Note:       redNote,
+		ResolvedBy: "local-client",
+	})
+
+	return &ipc.ApprovalDecideResult{
+		Accepted:   true,
+		ApprovalID: resolved.ApprovalID,
+	}, nil
+}
+
+func (d *Daemon) runnerReady() bool {
+	if d.cfg.RunnerBin == "" {
+		return false
+	}
+	_, err := exec.LookPath(d.cfg.RunnerBin)
+	return err == nil
+}
+
+func toPendingSummaries(list []store.Approval) []ipc.PendingApprovalSummary {
+	out := make([]ipc.PendingApprovalSummary, 0, len(list))
+	for _, a := range list {
+		out = append(out, ipc.PendingApprovalSummary{
+			ApprovalID: a.ApprovalID,
+			TurnID:     a.TurnID,
+			CallID:     a.CallID,
+			Tool:       a.ToolName,
+			Tier:       a.Tier,
+			Summary:    a.Summary,
+			Command:    a.Command,
+			Paths:      a.Paths,
+		})
+	}
+	return out
+}
+
+func isCompatibleProtocol(version string) bool {
+	major := strings.SplitN(strings.TrimSpace(version), ".", 2)[0]
+	wantMajor := strings.SplitN(ipc.ProtocolVersion, ".", 2)[0]
+	return major != "" && major == wantMajor
+}
+
+func unmarshalParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 {
+		return errors.New("missing params")
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func unmarshalOptionalParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+// DefaultSocketPath returns the default vaskd UDS path per SPEC-IPC.md.
+func DefaultSocketPath() string {
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+		return filepath.Join(rt, "vask", "vaskd.sock")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "vask", "vaskd.sock")
+}
+
+// DefaultDataDir returns the default vaskd SQLite directory.
+func DefaultDataDir() string {
+	if data := os.Getenv("XDG_DATA_HOME"); data != "" {
+		return filepath.Join(data, "vask")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state", "vask")
+}
+
+// DefaultConfigDir returns the default vaskd vault/config directory.
+func DefaultConfigDir() string {
+	if cfg := os.Getenv("XDG_CONFIG_HOME"); cfg != "" {
+		return filepath.Join(cfg, "vask")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "vask")
+}
+
+// ResolveRunnerBinary locates vask-runner via VASK_RUNNER_BIN, sibling executable dir, or PATH.
+func ResolveRunnerBinary() string {
+	if env := os.Getenv("VASK_RUNNER_BIN"); env != "" {
+		return env
+	}
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), "vask-runner")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return "vask-runner"
+}

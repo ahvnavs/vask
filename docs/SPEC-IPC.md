@@ -65,11 +65,14 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
 }
 ```
 
-#### `auth.status` / `auth.lock` / `auth.unlock` / `secret.set` (Requests: Client -> Daemon)
+#### `daemon.ping` (Request: Client -> Daemon)
+- `daemon.ping`: Params `{}`. Returns `{ "ok": true, "uptimeMs": number }`. Allowed prior to `initialize`.
+
+#### `auth.status` / `auth.lock` / `auth.unlock` / `auth.set` (`secret.set`) (Requests: Client -> Daemon)
 - `auth.status`: Params `{}`. Returns `{ "locked": boolean, "mode": "keyfile" | "passphrase", "configuredProviders": string[] }`.
 - `auth.lock`: Params `{ "passphrase"?: string }`. Converts keyfile vault to Argon2id passphrase mode (when `passphrase` is provided) and/or clears in-memory decrypted key material. Returns `{ "locked": true, "mode": "passphrase" | "keyfile" }`.
 - `auth.unlock`: Params `{ "passphrase": string }`. Returns `{ "unlocked": true }`.
-- `secret.set`: Params `{ "key": string, "value": string }`. Returns `{ "stored": true }`. **Secret values are never returned in any RPC response or event.**
+- `auth.set` (alias `secret.set`): Params `{ "key": string, "value": string }`. Returns `{ "stored": true }`. **Secret values are never returned in any RPC response or event.**
 
 ---
 
@@ -145,17 +148,18 @@ Enqueues a user `Op` onto the session's actor queue.
 ```
 **Result:** `{ "accepted": true, "opId": "op_01J...", "turnId": "trn_01J...", "queuedDepth": 1 }`
 
-#### `turn.interrupt` (Request: Client -> Daemon)
-Requests cooperative cancellation of the active turn (and any active `vask-runner` child process via `exec.cancel`).
+#### `turn.cancel` (`turn.interrupt`) (Request: Client -> Daemon)
+Requests cooperative cancellation of the active turn (and any active `vask-runner` child process via `exec.cancel`). Both `turn.cancel` and `turn.interrupt` are accepted.
 - Params: `{ "sessionId": string, "turnId"?: string, "reason"?: string }`
 - Result: `{ "interrupting": true, "turnId": string }`
 
-#### `approval.respond` (Request: Client -> Daemon)
+#### `approval.decide` (`approval.respond`) (Request: Client -> Daemon)
+Both `approval.decide` and `approval.respond` are accepted. `sessionId` is optional when `approvalId` uniquely identifies the pending approval.
 ```json
 {
   "jsonrpc": "2.0",
   "id": 5,
-  "method": "approval.respond",
+  "method": "approval.decide",
   "params": {
     "sessionId": "ses_01J...",
     "approvalId": "apr_01J...",
@@ -164,7 +168,7 @@ Requests cooperative cancellation of the active turn (and any active `vask-runne
   }
 }
 ```
-Valid `decision` values: `"allow_once"`, `"allow_session"`, `"deny"`.
+Valid `decision` values: `"allow_once"` (aliases: `"approve"`, `"allow"`), `"allow_session"`, `"deny"` (alias: `"reject"`). Note: Tier 2 approvals never escalate to `"allow_session"` and are capped at single-use `"allow_once"`.
 **Result:** `{ "accepted": true, "approvalId": "apr_01J..." }`
 
 ---
@@ -197,16 +201,18 @@ Every session state transition uses one canonical envelope:
 
 | Event `type` | `payload` Fields | Meaning |
 | :--- | :--- | :--- |
+| `op.accepted` | `{ "prompt", "attachments"?, "modelOverride"? }` | Accepted user turn input persisted for deterministic history replay |
 | `session.state_changed` | `{ "from", "to", "reason"? }` | Session transitioned (`idle`, `running`, `awaiting_approval`, `failed`) |
 | `turn.started` | `{ "provider", "model", "promptPreview" }` | Turn execution began |
 | `assistant.delta` | `{ "channel": "text" \| "reasoning", "delta": string }` | Streaming LLM output token chunk |
-| `assistant.message` | `{ "text": string, "stopReason": string }` | Completed assistant message for this step |
+| `assistant.message` | `{ "text": string, "stopReason": string, "parts"?: array }` | Completed assistant message for this step (preserving opaque provider metadata such as `thoughtSignature`) |
 | `tool.proposed` | `{ "callId", "tool", "tier": 0 \| 1 \| 2, "args" }` | Model requested a tool execution |
 | `approval.requested` | `{ "approvalId", "callId", "tier": 1 \| 2, "summary", "command"?, "paths"? }` | Turn paused pending client approval |
 | `approval.resolved` | `{ "approvalId", "decision", "resolvedBy" }` | Approval granted or denied |
 | `tool.started` | `{ "callId", "tool", "sandboxProfile" }` | Dispatching tool to `vask-runner` or MCP |
 | `tool.output_delta` | `{ "callId", "stream": "stdout" \| "stderr", "chunk": string }` | Live output chunk from runner |
-| `tool.completed` | `{ "callId", "ok": bool, "exitCode"?: int, "durationMs": int, "summary" }` | Tool finished |
+| `tool.completed` | `{ "callId", "tool"?, "ok": bool, "exitCode"?: int, "durationMs": int, "summary", "output"?: object }` | Tool finished |
+| `runner.restarted` | `{ "workspaceRoot" }` | Long-lived workspace `vask-runner` respawned after unexpected exit |
 | `turn.usage` | `{ "inputTokens", "outputTokens", "cachedTokens", "provider", "model" }` | Token usage accounting |
 | `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly |
 | `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted |

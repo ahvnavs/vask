@@ -1,0 +1,364 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "vaskd.db")
+
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	mode, err := s.JournalMode(ctx)
+	if err != nil {
+		t.Fatalf("JournalMode: %v", err)
+	}
+	if mode != "wal" {
+		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+
+	versions, err := s.AppliedMigrations(ctx)
+	if err != nil {
+		t.Fatalf("AppliedMigrations: %v", err)
+	}
+	if len(versions) != 1 || versions[0] != 1 {
+		t.Fatalf("applied migrations = %v, want [1]", versions)
+	}
+
+	sess, err := s.CreateSession(ctx, CreateSessionParams{
+		Title:         "Test Session",
+		WorkspaceRoot: "/tmp/ws",
+		Model:         "qwen2.5-coder:32b",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if sess.LastSeq != 1 || sess.Status != "idle" {
+		t.Fatalf("unexpected initial session state: %+v", sess)
+	}
+
+	got, err := s.GetSession(ctx, sess.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if got.Title != "Test Session" || got.WorkspaceRoot != "/tmp/ws" {
+		t.Fatalf("GetSession mismatch: %+v", got)
+	}
+
+	list, err := s.ListSessions(ctx, 10, "")
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(list) != 1 || list[0].SessionID != sess.SessionID {
+		t.Fatalf("ListSessions = %+v, want 1 matching session", list)
+	}
+
+	// Reopening existing DB must be idempotent for schema_migrations.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	s2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+
+	versions2, err := s2.AppliedMigrations(ctx)
+	if err != nil {
+		t.Fatalf("AppliedMigrations after reopen: %v", err)
+	}
+	if len(versions2) != 1 || versions2[0] != 1 {
+		t.Fatalf("applied migrations after reopen = %v, want [1]", versions2)
+	}
+}
+
+func TestStoreConcurrentAppendsAndAfterSeqReplay(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	sess, err := s.CreateSession(ctx, CreateSessionParams{
+		WorkspaceRoot: "/tmp/ws",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	const writers = 8
+	const perWriter = 30
+	var wg sync.WaitGroup
+	errCh := make(chan error, writers*perWriter)
+
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				_, err := s.AppendEvent(ctx, AppendEventInput{
+					SessionID: sess.SessionID,
+					Type:      "assistant.delta",
+					Payload: map[string]any{
+						"channel": "text",
+						"delta":   fmt.Sprintf("w%d-i%d", worker, i),
+					},
+				})
+				if err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(w)
+	}
+
+	// Concurrent replay readers while writers are hammering SQLite.
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if _, err := s.ReplayEvents(ctx, sess.SessionID, 0); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent store error (possible SQLITE_BUSY): %v", err)
+	}
+
+	events, err := s.ReplayEvents(ctx, sess.SessionID, 0)
+	if err != nil {
+		t.Fatalf("ReplayEvents(0): %v", err)
+	}
+	expectedTotal := 1 + writers*perWriter // 1 initial session.state_changed + appended
+	if len(events) != expectedTotal {
+		t.Fatalf("total events = %d, want %d", len(events), expectedTotal)
+	}
+	for i, ev := range events {
+		wantSeq := int64(i + 1)
+		if ev.Seq != wantSeq {
+			t.Fatalf("event[%d].Seq = %d, want %d", i, ev.Seq, wantSeq)
+		}
+	}
+
+	tail, err := s.ReplayEvents(ctx, sess.SessionID, int64(expectedTotal-10))
+	if err != nil {
+		t.Fatalf("ReplayEvents(tail): %v", err)
+	}
+	if len(tail) != 10 || tail[0].Seq != int64(expectedTotal-9) {
+		t.Fatalf("unexpected tail replay: len=%d", len(tail))
+	}
+
+	if _, err := s.ReplayEvents(ctx, sess.SessionID, int64(expectedTotal+1)); !errors.Is(err, ErrInvalidCursor) {
+		t.Fatalf("expected ErrInvalidCursor, got %v", err)
+	}
+}
+
+func TestStoreSubscribeReplayAndSlowConsumerBackpressure(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "sub.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	sess, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := s.AppendEvent(ctx, AppendEventInput{
+			SessionID: sess.SessionID,
+			Type:      "assistant.delta",
+			Payload:   map[string]any{"delta": fmt.Sprintf("pre-%d", i)},
+		}); err != nil {
+			t.Fatalf("AppendEvent pre: %v", err)
+		}
+	}
+
+	sub, err := s.Subscribe(ctx, sess.SessionID, 2)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	if len(sub.Replay) != 4 || sub.Replay[0].Seq != 3 || sub.ReplayMaxSeq != 6 {
+		t.Fatalf("unexpected replay slice: len=%d replayMax=%d", len(sub.Replay), sub.ReplayMaxSeq)
+	}
+
+	// Emit one more event and verify live delivery.
+	ev7, err := s.AppendEvent(ctx, AppendEventInput{
+		SessionID: sess.SessionID,
+		Type:      "assistant.delta",
+		Payload:   map[string]any{"delta": "live-7"},
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent live: %v", err)
+	}
+
+	select {
+	case got := <-sub.Events():
+		if got.Seq != ev7.Seq {
+			t.Fatalf("live event seq = %d, want %d", got.Seq, ev7.Seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live event")
+	}
+
+	// Slow subscriber test: attach a second subscriber and never drain it while emitting >256 events.
+	slowSub, err := s.Subscribe(ctx, sess.SessionID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe slow: %v", err)
+	}
+	defer slowSub.Close()
+
+	start := time.Now()
+	for i := 0; i < DefaultSubscriberBuffer+50; i++ {
+		if _, err := s.AppendEvent(ctx, AppendEventInput{
+			SessionID: sess.SessionID,
+			Type:      "tool.output_delta",
+			Payload:   json.RawMessage(`{"chunk":"x"}`),
+		}); err != nil {
+			t.Fatalf("AppendEvent flood %d: %v", i, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("slow subscriber delayed AppendEvent excessively: %v", elapsed)
+	}
+	if !slowSub.Dropped() {
+		t.Fatalf("expected slow subscriber to be marked dropped after exceeding %d-event buffer", DefaultSubscriberBuffer)
+	}
+}
+
+func TestStoreTurnsAndApprovals(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "approvals.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	sess, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	turnID := NewID("trn")
+	if err := s.CreateTurn(ctx, Turn{
+		TurnID:    turnID,
+		SessionID: sess.SessionID,
+		OpID:      NewID("op"),
+		Prompt:    "patch file",
+		Model:     "gemini-2.5-pro",
+		Status:    "running",
+	}); err != nil {
+		t.Fatalf("CreateTurn: %v", err)
+	}
+
+	apID := NewID("apr")
+	if err := s.CreateApproval(ctx, Approval{
+		ApprovalID: apID,
+		SessionID:  sess.SessionID,
+		TurnID:     turnID,
+		CallID:     "call_1",
+		ToolName:   "fs_patch",
+		Tier:       1,
+		Summary:    "Write foo.txt",
+		Paths:      []string{"foo.txt"},
+		Args:       json.RawMessage(`{"path":"foo.txt"}`),
+	}); err != nil {
+		t.Fatalf("CreateApproval: %v", err)
+	}
+
+	pending, err := s.ListPendingApprovals(ctx, sess.SessionID)
+	if err != nil || len(pending) != 1 || pending[0].ApprovalID != apID {
+		t.Fatalf("ListPendingApprovals = %+v, err=%v", pending, err)
+	}
+
+	resolved, err := s.ResolveApproval(ctx, apID, "allow_session", "session", "ok", "local-user")
+	if err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+	if resolved.Decision != "allow_session" || resolved.ResolvedAtUnixMs == nil {
+		t.Fatalf("unexpected resolved approval: %+v", resolved)
+	}
+
+	hasGrant, err := s.HasSessionAllowGrant(ctx, sess.SessionID, "fs_patch")
+	if err != nil || !hasGrant {
+		t.Fatalf("HasSessionAllowGrant = %v, err=%v", hasGrant, err)
+	}
+
+	if _, err := s.ResolveApproval(ctx, apID, "deny", "", "", ""); !errors.Is(err, ErrApprovalResolved) {
+		t.Fatalf("expected ErrApprovalResolved on double resolve, got %v", err)
+	}
+
+	// Test RecoverInterruptedState reconciles stale running/awaiting_approval sessions and pending approvals.
+	turn2 := NewID("trn")
+	if err := s.CreateTurn(ctx, Turn{
+		TurnID:    turn2,
+		SessionID: sess.SessionID,
+		OpID:      NewID("op"),
+		Prompt:    "interrupted turn",
+		Status:    "awaiting_approval",
+	}); err != nil {
+		t.Fatalf("CreateTurn(2): %v", err)
+	}
+	await := "awaiting_approval"
+	if _, err := s.AppendEvent(ctx, AppendEventInput{
+		SessionID:    sess.SessionID,
+		TurnID:       turn2,
+		Type:         "session.state_changed",
+		UpdateStatus: &await,
+		ActiveTurnID: &turn2,
+		Payload:      map[string]any{"from": "idle", "to": "awaiting_approval"},
+	}); err != nil {
+		t.Fatalf("AppendEvent(await): %v", err)
+	}
+	ap2 := NewID("apr")
+	if err := s.CreateApproval(ctx, Approval{
+		ApprovalID: ap2,
+		SessionID:  sess.SessionID,
+		TurnID:     turn2,
+		CallID:     "call_2",
+		ToolName:   "exec_run",
+		Tier:       1,
+		Summary:    "run test",
+		Args:       json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("CreateApproval(2): %v", err)
+	}
+
+	recovered, err := s.RecoverInterruptedState(ctx)
+	if err != nil || recovered != 1 {
+		t.Fatalf("RecoverInterruptedState = (%d, %v), want (1, nil)", recovered, err)
+	}
+	sessAfter, _ := s.GetSession(ctx, sess.SessionID)
+	if sessAfter.Status != "idle" || sessAfter.ActiveTurnID != nil {
+		t.Fatalf("expected idle session after recovery, got %+v", sessAfter)
+	}
+	pendingAfter, _ := s.ListPendingApprovals(ctx, sess.SessionID)
+	if len(pendingAfter) != 0 {
+		t.Fatalf("expected 0 pending approvals after recovery, got %+v", pendingAfter)
+	}
+}

@@ -20,6 +20,7 @@ This directory is the **cross-language contract test suite** shared by Go (`go/i
 | `exec_output_base64.notification.json` | Runner -> Daemon | Binary/non-UTF-8 `exec.output` chunk (`encoding: "base64"`) |
 | `exec_cancel.request.json` / `exec_cancel.response.json` | Daemon <-> Runner | Cooperative `exec.cancel` with `graceMs` |
 | `errors.ndjson` | Shared | Standard JSON-RPC errors (`-32700..-32603`) and all domain errors (`-32001..-32025`) |
+| `client/frames.ndjson` | Client <-> Daemon | Phase 3 Client <-> Daemon requests, responses, and notifications (`auth.*`, `session.*`, `turn.*`, `approval.*`, `event.emitted`, `daemon.heartbeat`) |
 
 ## Verification Rules for Go & Rust Tests
 1. **Round-trip fidelity**: Unmarshal each fixture into the language's native typed struct, re-marshal to JSON, and assert semantic JSON equality.

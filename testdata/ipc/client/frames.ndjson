@@ -1,0 +1,24 @@
+{"jsonrpc":"2.0","id":1,"method":"auth.status","params":{}}
+{"jsonrpc":"2.0","id":1,"result":{"locked":false,"mode":"keyfile","configuredProviders":["GEMINI_API_KEY"]}}
+{"jsonrpc":"2.0","id":2,"method":"auth.lock","params":{"passphrase":"secret"}}
+{"jsonrpc":"2.0","id":2,"result":{"locked":true,"mode":"passphrase"}}
+{"jsonrpc":"2.0","id":3,"method":"auth.unlock","params":{"passphrase":"secret"}}
+{"jsonrpc":"2.0","id":3,"result":{"unlocked":true}}
+{"jsonrpc":"2.0","id":4,"method":"auth.set","params":{"key":"GEMINI_API_KEY","value":"dummy"}}
+{"jsonrpc":"2.0","id":4,"result":{"stored":true}}
+{"jsonrpc":"2.0","id":5,"method":"session.create","params":{"workspaceRoot":"/tmp/repo","providerProfile":"coding","model":"qwen2.5-coder:32b","approvalPolicy":"tiered-default","title":"Test"}}
+{"jsonrpc":"2.0","id":5,"result":{"sessionId":"ses_1","status":"idle","lastSeq":1}}
+{"jsonrpc":"2.0","id":6,"method":"session.list","params":{"limit":20,"status":"idle"}}
+{"jsonrpc":"2.0","id":6,"result":{"sessions":[{"sessionId":"ses_1","title":"Test","workspaceRoot":"/tmp/repo","status":"idle","lastSeq":1,"updatedAt":1796502700000}]}}
+{"jsonrpc":"2.0","id":7,"method":"session.attach","params":{"sessionId":"ses_1","afterSeq":0,"subscribe":true}}
+{"jsonrpc":"2.0","id":7,"result":{"sessionId":"ses_1","status":"running","lastSeq":5,"pendingApprovals":[{"approvalId":"apr_1","turnId":"trn_1","callId":"call_1","tool":"fs_patch","tier":1,"summary":"Patch foo.txt","paths":["foo.txt"]}]}}
+{"jsonrpc":"2.0","id":8,"method":"session.detach","params":{"sessionId":"ses_1"}}
+{"jsonrpc":"2.0","id":8,"result":{"detached":true,"sessionId":"ses_1"}}
+{"jsonrpc":"2.0","id":9,"method":"turn.submit","params":{"sessionId":"ses_1","opId":"op_1","prompt":"Fix test","attachments":[{"type":"file_ref","path":"main.go"}]}}
+{"jsonrpc":"2.0","id":9,"result":{"accepted":true,"opId":"op_1","turnId":"trn_1","queuedDepth":1}}
+{"jsonrpc":"2.0","id":10,"method":"turn.cancel","params":{"sessionId":"ses_1","turnId":"trn_1","reason":"user_requested"}}
+{"jsonrpc":"2.0","id":10,"result":{"interrupting":true,"turnId":"trn_1"}}
+{"jsonrpc":"2.0","id":11,"method":"approval.decide","params":{"sessionId":"ses_1","approvalId":"apr_1","decision":"allow_once","note":"ok"}}
+{"jsonrpc":"2.0","id":11,"result":{"accepted":true,"approvalId":"apr_1"}}
+{"jsonrpc":"2.0","method":"event.emitted","params":{"sessionId":"ses_1","seq":2,"turnId":"trn_1","opId":"op_1","tsUnixMs":1796502702123,"type":"tool.output_delta","payload":{"callId":"call_1","stream":"stdout","chunk":"ok\n"}}}
+{"jsonrpc":"2.0","method":"daemon.heartbeat","params":{"tsUnixMs":1796502715000,"activeSessions":1}}
