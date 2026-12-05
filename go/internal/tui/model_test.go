@@ -1,0 +1,445 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"image/color"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/vask-ai/vask/internal/ipc"
+)
+
+var ansiRegexp = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func stripANSI(s string) string {
+	return ansiRegexp.ReplaceAllString(s, "")
+}
+
+type recordedApproval struct {
+	SessionID  string
+	ApprovalID string
+	Decision   string
+}
+
+type fakeBackend struct {
+	mu           sync.Mutex
+	events       chan ipc.EventEmittedParams
+	submitted    []ipc.TurnSubmitParams
+	cancelled    []ipc.TurnCancelParams
+	approvals    []recordedApproval
+	detached     []string
+	sessionsList *ipc.SessionListResult
+}
+
+func newFakeBackend() *fakeBackend {
+	return &fakeBackend{
+		events: make(chan ipc.EventEmittedParams, 64),
+		sessionsList: &ipc.SessionListResult{
+			Sessions: []ipc.SessionSummary{
+				{
+					SessionID:     "ses_test123",
+					WorkspaceRoot: "/tmp/repo",
+					Status:        "idle",
+					LastSeq:       5,
+				},
+			},
+		},
+	}
+}
+
+func (f *fakeBackend) SessionList(_ context.Context, _ ipc.SessionListParams) (*ipc.SessionListResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sessionsList, nil
+}
+
+func (f *fakeBackend) SessionAttach(_ context.Context, params ipc.SessionAttachParams) (*ipc.SessionAttachResult, error) {
+	return &ipc.SessionAttachResult{SessionID: params.SessionID, Status: "idle"}, nil
+}
+
+func (f *fakeBackend) SessionDetach(_ context.Context, sessionID string) (*ipc.SessionDetachResult, error) {
+	f.mu.Lock()
+	f.detached = append(f.detached, sessionID)
+	f.mu.Unlock()
+	return &ipc.SessionDetachResult{Detached: true, SessionID: sessionID}, nil
+}
+
+func (f *fakeBackend) TurnSubmit(_ context.Context, params ipc.TurnSubmitParams) (*ipc.TurnSubmitResult, error) {
+	f.mu.Lock()
+	f.submitted = append(f.submitted, params)
+	f.mu.Unlock()
+	return &ipc.TurnSubmitResult{Accepted: true, OpID: "op_1", TurnID: "trn_1", QueuedDepth: 1}, nil
+}
+
+func (f *fakeBackend) TurnCancel(_ context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, error) {
+	f.mu.Lock()
+	f.cancelled = append(f.cancelled, params)
+	f.mu.Unlock()
+	return &ipc.TurnCancelResult{Interrupting: true, TurnID: params.TurnID}, nil
+}
+
+func (f *fakeBackend) ApprovalDecide(_ context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error) {
+	f.mu.Lock()
+	f.approvals = append(f.approvals, recordedApproval{
+		SessionID:  params.SessionID,
+		ApprovalID: params.ApprovalID,
+		Decision:   params.Decision,
+	})
+	f.mu.Unlock()
+	return &ipc.ApprovalDecideResult{Accepted: true, ApprovalID: params.ApprovalID}, nil
+}
+
+func (f *fakeBackend) Events() <-chan ipc.EventEmittedParams { return f.events }
+func (f *fakeBackend) Close() error                          { return nil }
+
+func newTestModel(fb *fakeBackend) Model {
+	return NewModel(Options{
+		Backend:         fb,
+		SessionID:       "ses_01TESTSESSION",
+		WorkspaceRoot:   "/home/user/myrepo",
+		ProviderProfile: "coding",
+		Model:           "qwen2.5-coder:32b",
+		ApprovalMode:    "ask",
+		RunnerReady:     true,
+		LandlockABI:     5,
+	})
+}
+
+func makeEvent(seq int64, turnID, typ string, payload any) ipc.EventEmittedParams {
+	raw, _ := json.Marshal(payload)
+	return ipc.EventEmittedParams{
+		SessionID: "ses_01TESTSESSION",
+		Seq:       seq,
+		TurnID:    turnID,
+		TsUnixMs:  1796502700000 + seq,
+		Type:      typ,
+		Payload:   raw,
+	}
+}
+
+func TestModelWindowResizeAndBackgroundColor(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = updated.(Model)
+	if m.width != 120 || m.height != 40 {
+		t.Fatalf("expected 120x40, got %dx%d", m.width, m.height)
+	}
+
+	// Verify light/dark theme switching via BackgroundColorMsg (v2).
+	updated, _ = m.Update(tea.BackgroundColorMsg{Color: color.RGBA{R: 255, G: 255, B: 255, A: 255}})
+	m = updated.(Model)
+	if m.hasDarkBg {
+		t.Fatalf("expected white BackgroundColorMsg to set light mode")
+	}
+	updated, _ = m.Update(tea.BackgroundColorMsg{Color: color.RGBA{R: 13, G: 17, B: 23, A: 255}})
+	m = updated.(Model)
+	if !m.hasDarkBg {
+		t.Fatalf("expected dark BackgroundColorMsg to set dark mode")
+	}
+
+	v := m.View()
+	if !v.AltScreen {
+		t.Fatal("expected View.AltScreen = true")
+	}
+	if v.MouseMode != tea.MouseModeCellMotion {
+		t.Fatalf("expected MouseModeCellMotion, got %v", v.MouseMode)
+	}
+	if !strings.Contains(v.Content, "myrepo") || !strings.Contains(v.Content, "Landlock ABI 5") {
+		t.Fatalf("expected header bar metadata in view, got:\n%s", v.Content)
+	}
+}
+
+func TestModelStreamingEventsReasoningAndDegradedWarning(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 38})
+
+	events := []ipc.EventEmittedParams{
+		makeEvent(1, "trn_1", "op.accepted", map[string]any{"prompt": "inspect main.go"}),
+		makeEvent(2, "trn_1", "session.state_changed", map[string]any{"from": "idle", "to": "running"}),
+		makeEvent(3, "trn_1", "turn.started", map[string]any{"provider": "openai_compat", "model": "qwen2.5-coder:32b"}),
+		makeEvent(4, "trn_1", "security.warning", map[string]any{
+			"code":                 "DEGRADED_SANDBOX",
+			"message":              "landlock missing",
+			"degradedCapabilities": []string{"landlock"},
+		}),
+		makeEvent(5, "trn_1", "assistant.delta", map[string]any{"channel": "reasoning", "delta": "thinking quietly"}),
+		makeEvent(6, "trn_1", "assistant.delta", map[string]any{"channel": "text", "delta": "Hello "}),
+		makeEvent(7, "trn_1", "assistant.delta", map[string]any{"channel": "text", "delta": "world!"}),
+		makeEvent(8, "trn_1", "tool.proposed", map[string]any{"callId": "c1", "tool": "exec_run", "tier": 1, "args": map[string]any{"argv": []string{"go", "test"}}}),
+		makeEvent(9, "trn_1", "tool.started", map[string]any{"callId": "c1", "tool": "exec_run", "sandboxProfile": "workspace_write"}),
+		makeEvent(10, "trn_1", "tool.output_delta", map[string]any{"callId": "c1", "stream": "stdout", "chunk": "PASS\n"}),
+		makeEvent(11, "trn_1", "tool.completed", map[string]any{"callId": "c1", "tool": "exec_run", "ok": true, "exitCode": 0, "durationMs": 42, "summary": "exit 0"}),
+		makeEvent(12, "trn_1", "runner.restarted", map[string]any{"workspaceRoot": "/home/user/myrepo"}),
+		makeEvent(13, "trn_1", "turn.usage", map[string]any{"inputTokens": 100, "outputTokens": 25, "cachedTokens": 10, "provider": "openai_compat", "model": "qwen2.5-coder:32b"}),
+		makeEvent(14, "trn_1", "turn.completed", map[string]any{"durationMs": 120, "finalText": "Hello world!"}),
+	}
+
+	for _, ev := range events {
+		m = updateModel(t, m, EventMsg{Event: ev})
+	}
+
+	view := m.View().Content
+	for _, want := range []string{
+		"DEGRADED",
+		"inspect main.go",
+		"Hello world!",
+		"exec_run [T1]",
+		"PASS",
+		"in=100 out=25 cached=10",
+		"Ctrl+R or /reasoning to expand",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected view to contain %q, got:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "thinking quietly") {
+		t.Fatalf("expected reasoning text to be collapsed initially")
+	}
+
+	// Ctrl+R expands reasoning.
+	m = updateModel(t, m, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if !strings.Contains(m.View().Content, "thinking quietly") {
+		t.Fatalf("expected reasoning text after Ctrl+R")
+	}
+}
+
+func TestModelApprovalModalTier1AndTier2Enforcement(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 38})
+
+	// Tier 1 approval requested.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_1", "tool.proposed", map[string]any{
+		"callId": "call_1", "tool": "fs_patch", "tier": 1,
+	})})
+	m = updateModel(t, m, EventMsg{Event: makeEvent(2, "trn_1", "approval.requested", map[string]any{
+		"approvalId": "apr_t1",
+		"callId":     "call_1",
+		"tier":       1,
+		"summary":    "Patch main.go",
+		"paths":      []string{"main.go"},
+	})})
+
+	v1 := stripANSI(m.View().Content)
+	if !strings.Contains(v1, "[s] Allow for session") {
+		t.Fatalf("expected [s] Allow for session on Tier 1, got:\n%s", v1)
+	}
+
+	// Press 'a' -> executes allow_once cmd.
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected tea.Cmd from pressing 'a' on approval modal")
+	}
+	msg := cmd()
+	m = updateModel(t, m, msg)
+
+	// Tier 2 approval requested: 's' MUST be hidden and rejected.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(3, "trn_1", "tool.proposed", map[string]any{
+		"callId": "call_2", "tool": "exec_run", "tier": 2,
+	})})
+	m = updateModel(t, m, EventMsg{Event: makeEvent(4, "trn_1", "approval.requested", map[string]any{
+		"approvalId": "apr_t2",
+		"callId":     "call_2",
+		"tier":       2,
+		"summary":    "Push git branch",
+		"command":    "git push origin main",
+	})})
+
+	v2 := stripANSI(m.View().Content)
+	if strings.Contains(v2, "[s] Allow for session") {
+		t.Fatalf("Tier 2 approval modal must NOT show [s] Allow for session:\n%s", v2)
+	}
+	if !strings.Contains(v2, "session grant disabled on Tier 2") {
+		t.Fatalf("expected Tier 2 notice in approval modal:\n%s", v2)
+	}
+
+	// Pressing 's' on Tier 2 must not trigger ApprovalDecide.
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatal("pressing 's' on Tier 2 must not emit an approval decision cmd")
+	}
+
+	// Pressing 'd' denies Tier 2.
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected cmd on 'd' deny")
+	}
+	m = updateModel(t, m, cmd())
+
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if len(fb.approvals) != 2 {
+		t.Fatalf("expected 2 approval decisions recorded, got %d: %+v", len(fb.approvals), fb.approvals)
+	}
+	if fb.approvals[0].ApprovalID != "apr_t1" || fb.approvals[0].Decision != "allow_once" {
+		t.Fatalf("unexpected first approval decision: %+v", fb.approvals[0])
+	}
+	if fb.approvals[1].ApprovalID != "apr_t2" || fb.approvals[1].Decision != "deny" {
+		t.Fatalf("unexpected second approval decision: %+v", fb.approvals[1])
+	}
+}
+
+func TestModelComposerSubmitCancelDetachAndSlashCommands(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 100, Height: 32})
+
+	// Shift+Enter inserts a newline instead of submitting.
+	m.ta.SetValue("line1")
+	m.ta.MoveToEnd()
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	m = updateModel(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if !strings.Contains(m.ta.Value(), "\n") {
+		t.Fatalf("expected Shift+Enter to insert newline, got %q", m.ta.Value())
+	}
+
+	// Slash command /model updates model override for subsequent turn.submit.
+	m.ta.SetValue("/model gemini/gemini-2.5-flash")
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd != nil {
+		// /model updates local state synchronously without RPC
+		_ = cmd
+	}
+	if m.modelOverride != "gemini:gemini-2.5-flash" {
+		t.Fatalf("expected normalized modelOverride gemini:gemini-2.5-flash, got %q", m.modelOverride)
+	}
+
+	// Regular prompt + Enter submits turn via tea.Cmd.
+	m.ta.SetValue("run tests")
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected submitTurnCmd on Enter")
+	}
+	m = updateModel(t, m, cmd())
+
+	fb.mu.Lock()
+	if len(fb.submitted) != 1 || fb.submitted[0].Prompt != "run tests" {
+		fb.mu.Unlock()
+		t.Fatalf("unexpected submitted turns: %+v", fb.submitted)
+	}
+	if fb.submitted[0].ModelOverride == nil || *fb.submitted[0].ModelOverride != "gemini:gemini-2.5-flash" {
+		fb.mu.Unlock()
+		t.Fatalf("expected modelOverride propagated, got %+v", fb.submitted[0].ModelOverride)
+	}
+	fb.mu.Unlock()
+
+	// Esc cancels active turn.
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected cancelTurnCmd on Esc during active turn")
+	}
+	m = updateModel(t, m, cmd())
+	fb.mu.Lock()
+	if len(fb.cancelled) != 1 || fb.cancelled[0].TurnID != "trn_1" {
+		fb.mu.Unlock()
+		t.Fatalf("expected TurnCancel for trn_1, got %+v", fb.cancelled)
+	}
+	fb.mu.Unlock()
+
+	// Ctrl+D detaches cleanly without issuing TurnCancel.
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected detachCmd on Ctrl+D")
+	}
+	resMsg := cmd()
+	if _, ok := resMsg.(DetachedMsg); !ok {
+		t.Fatalf("expected DetachedMsg, got %T", resMsg)
+	}
+	_, quitCmd := m.Update(resMsg)
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit cmd after DetachedMsg")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg")
+	}
+
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if len(fb.detached) != 1 || fb.detached[0] != "ses_01TESTSESSION" {
+		t.Fatalf("expected SessionDetach called, got %+v", fb.detached)
+	}
+	if len(fb.cancelled) != 1 {
+		t.Fatalf("Ctrl+D detach must not cancel active turn; cancelled count=%d", len(fb.cancelled))
+	}
+}
+
+func TestModelSlashApprovalAutoOnlyAutoApprovesTier1(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 100, Height: 32})
+
+	m.ta.SetValue("/approval auto")
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.approvalMode != "auto" {
+		t.Fatalf("expected approvalMode auto, got %q", m.approvalMode)
+	}
+
+	// Live Tier 1 approval.requested (seq > replayCutoff) returns an auto-approve cmd.
+	updated, cmd := m.Update(EventMsg{Event: makeEvent(1, "trn_1", "approval.requested", map[string]any{
+		"approvalId": "apr_auto_1",
+		"callId":     "c1",
+		"tier":       1,
+		"summary":    "Write file",
+	})})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected auto-approve cmd for live Tier 1 approval")
+	}
+	// Close fb.events so waitForEventCmd inside tea.Batch returns immediately instead of blocking.
+	close(fb.events)
+	// Execute the batch to run decideApprovalCmd.
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, subCmd := range batch {
+			if subCmd != nil {
+				if msg := subCmd(); msg != nil {
+					if dec, isDec := msg.(ApprovalDecidedMsg); isDec {
+						m = updateModel(t, m, dec)
+					}
+				}
+			}
+		}
+	}
+
+	// Tier 2 must NEVER auto-approve even in /approval auto mode.
+	updated, _ = m.Update(EventMsg{Event: makeEvent(2, "trn_1", "approval.requested", map[string]any{
+		"approvalId": "apr_t2_manual",
+		"callId":     "c2",
+		"tier":       2,
+		"summary":    "Write .git/config",
+	})})
+	m = updated.(Model)
+	if len(m.pendingApprovals) != 1 || m.pendingApprovals[0].ApprovalID != "apr_t2_manual" {
+		t.Fatalf("expected Tier 2 approval to remain pending for manual decision, got %+v", m.pendingApprovals)
+	}
+
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if len(fb.approvals) != 1 || fb.approvals[0].ApprovalID != "apr_auto_1" || fb.approvals[0].Decision != "allow_session" {
+		t.Fatalf("expected only Tier 1 auto-approved via allow_session, got %+v", fb.approvals)
+	}
+}
+
+func updateModel(t *testing.T, m Model, msg tea.Msg) Model {
+	t.Helper()
+	updated, _ := m.Update(msg)
+	res, ok := updated.(Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", updated)
+	}
+	return res
+}

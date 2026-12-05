@@ -1,0 +1,667 @@
+use std::fs;
+use std::io::{BufReader, BufWriter, Cursor, Write};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use vask_runner::crypto::sha256_hex;
+use vask_runner::ipc::*;
+use vask_runner::server::RunnerServer;
+
+static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempWorkspace {
+    base: PathBuf,
+    ws: PathBuf,
+    outside: PathBuf,
+}
+
+impl TempWorkspace {
+    fn new(name: &str) -> Self {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("vask-p2-rust-{name}-{}-{seq}", std::process::id()));
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        Self { base, ws, outside }
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn run_session(frames: Vec<Frame>) -> Vec<Frame> {
+    let mut input = Vec::new();
+    for f in &frames {
+        input.extend_from_slice(&encode_ndjson_line(f).unwrap());
+    }
+    let mut reader = Cursor::new(input);
+    let mut output = Vec::new();
+    let mut server = RunnerServer::new(false);
+    server.serve(&mut reader, &mut output).unwrap();
+
+    std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| decode_frame_bytes(l.as_bytes()).unwrap().0)
+        .collect()
+}
+
+fn init_frame(id: i64, ws: &Path) -> Frame {
+    Frame::request(
+        RpcId::Int(id),
+        "initialize",
+        Some(
+            serde_json::to_value(InitializeRunnerParams {
+                protocol_version: PROTOCOL_VERSION.to_string(),
+                workspace_root: ws.to_string_lossy().into_owned(),
+                allow_degraded_sandbox: false,
+            })
+            .unwrap(),
+        ),
+    )
+    .unwrap()
+}
+
+#[test]
+fn fs_read_search_patch_and_rollback_atomicity() {
+    let tw = TempWorkspace::new("fs-ops");
+    fs::create_dir_all(tw.ws.join("src")).unwrap();
+    let initial = "line1\nhello world\nline3\n";
+    fs::write(tw.ws.join("src/app.txt"), initial).unwrap();
+    fs::write(tw.ws.join("src/old.txt"), "legacy\n").unwrap();
+    fs::write(tw.ws.join("src/del.txt"), "delete me\n").unwrap();
+
+    let sha_app = sha256_hex(initial.as_bytes());
+    let sha_old = sha256_hex(b"legacy\n");
+    let sha_del = sha256_hex(b"delete me\n");
+
+    let reqs = vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(2),
+            "fs.read",
+            Some(
+                serde_json::to_value(FsReadParams {
+                    path: "src/app.txt".to_string(),
+                    start_line: Some(2),
+                    end_line: Some(2),
+                    max_bytes: Some(4096),
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        Frame::request(
+            RpcId::Int(3),
+            "fs.search",
+            Some(
+                serde_json::to_value(FsSearchParams {
+                    query: r"hello\s+\w+".to_string(),
+                    mode: SearchMode::Regex,
+                    glob: Some("*.txt".to_string()),
+                    case_sensitive: true,
+                    max_results: 20,
+                    include_hidden: false,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // Patch with bad sha on 2nd op must roll back 1st op completely.
+        Frame::request(
+            RpcId::Int(4),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "call_rollback".to_string(),
+                    dry_run: false,
+                    operations: vec![
+                        FsPatchOperation::Create {
+                            path: "src/created_then_rolled_back.txt".to_string(),
+                            content: "should not persist\n".to_string(),
+                            expected_sha256: None,
+                        },
+                        FsPatchOperation::Delete {
+                            path: "src/del.txt".to_string(),
+                            expected_sha256: Some("0".repeat(64)),
+                        },
+                    ],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ];
+
+    let resps = run_session(reqs);
+    assert_eq!(resps.len(), 4);
+
+    let read_res: FsReadResult = serde_json::from_value(resps[1].result.clone().unwrap()).unwrap();
+    assert_eq!(read_res.content, "hello world\n");
+    assert_eq!(read_res.total_lines, 3);
+    assert_eq!(read_res.sha256, sha256_hex(initial.as_bytes()));
+
+    let search_res: FsSearchResult =
+        serde_json::from_value(resps[2].result.clone().unwrap()).unwrap();
+    assert_eq!(search_res.matches.len(), 1);
+    assert_eq!(search_res.matches[0].path, "src/app.txt");
+    assert_eq!(search_res.matches[0].line, 2);
+    assert_eq!(search_res.matches[0].column, 1);
+
+    let err_rollback = resps[3].error.as_ref().expect("expected patch conflict");
+    assert_eq!(err_rollback.code, CODE_PATCH_CONFLICT);
+    assert!(!tw.ws.join("src/created_then_rolled_back.txt").exists());
+    assert!(tw.ws.join("src/del.txt").exists());
+
+    // Valid 4-op atomic patch (replace, create, rename, delete) in next session.
+    let resps2 = run_session(vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(5),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "call_valid".to_string(),
+                    dry_run: false,
+                    operations: vec![
+                        FsPatchOperation::Replace {
+                            path: "src/app.txt".to_string(),
+                            expected_sha256: Some(sha_app),
+                            hunks: vec![FsPatchHunk {
+                                old_start: 2,
+                                old_lines: 1,
+                                old_text: "hello world".to_string(),
+                                new_text: "hello vask".to_string(),
+                            }],
+                        },
+                        FsPatchOperation::Create {
+                            path: "src/new_dir/created.txt".to_string(),
+                            content: "brand new\n".to_string(),
+                            expected_sha256: None,
+                        },
+                        FsPatchOperation::Rename {
+                            path: "src/old.txt".to_string(),
+                            new_path: "src/renamed.txt".to_string(),
+                            expected_sha256: Some(sha_old),
+                        },
+                        FsPatchOperation::Delete {
+                            path: "src/del.txt".to_string(),
+                            expected_sha256: Some(sha_del),
+                        },
+                    ],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ]);
+    assert_eq!(resps2.len(), 2);
+
+    let patch_res: FsPatchResult =
+        serde_json::from_value(resps2[1].result.clone().unwrap()).unwrap();
+    assert!(patch_res.applied);
+    assert_eq!(patch_res.files.len(), 4);
+    assert_eq!(
+        fs::read_to_string(tw.ws.join("src/app.txt")).unwrap(),
+        "line1\nhello vask\nline3\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tw.ws.join("src/new_dir/created.txt")).unwrap(),
+        "brand new\n"
+    );
+    assert!(!tw.ws.join("src/old.txt").exists());
+    assert_eq!(
+        fs::read_to_string(tw.ws.join("src/renamed.txt")).unwrap(),
+        "legacy\n"
+    );
+    assert!(!tw.ws.join("src/del.txt").exists());
+}
+
+#[test]
+fn path_traversal_symlink_escape_and_git_write_blocked() {
+    let tw = TempWorkspace::new("path-escape");
+    fs::write(tw.outside.join("secret.txt"), "TOP_SECRET_NEEDLE\n").unwrap();
+    fs::create_dir_all(tw.ws.join(".git")).unwrap();
+    fs::write(tw.ws.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    fs::write(tw.ws.join("inside.txt"), "safe content\n").unwrap();
+
+    // Symlink inside workspace pointing outside workspaceRoot.
+    symlink(tw.outside.join("secret.txt"), tw.ws.join("escape_link.txt")).unwrap();
+    // Symlink inside workspace pointing to .git/config.
+    symlink(tw.ws.join(".git/config"), tw.ws.join("git_link.txt")).unwrap();
+
+    let reqs = vec![
+        init_frame(1, &tw.ws),
+        // 1: ../ traversal on fs.read
+        Frame::request(
+            RpcId::Int(2),
+            "fs.read",
+            Some(
+                serde_json::to_value(FsReadParams {
+                    path: "../outside/secret.txt".to_string(),
+                    start_line: None,
+                    end_line: None,
+                    max_bytes: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 2: symlink escape on fs.read
+        Frame::request(
+            RpcId::Int(3),
+            "fs.read",
+            Some(
+                serde_json::to_value(FsReadParams {
+                    path: "escape_link.txt".to_string(),
+                    start_line: None,
+                    end_line: None,
+                    max_bytes: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 3: fs.search must skip .git/ and ignore escape_link.txt
+        Frame::request(
+            RpcId::Int(4),
+            "fs.search",
+            Some(
+                serde_json::to_value(FsSearchParams {
+                    query: "TOP_SECRET_NEEDLE".to_string(),
+                    mode: SearchMode::Literal,
+                    glob: None,
+                    case_sensitive: true,
+                    max_results: 20,
+                    include_hidden: true,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 4: fs.search must also skip .git/config even with includeHidden: true
+        Frame::request(
+            RpcId::Int(5),
+            "fs.search",
+            Some(
+                serde_json::to_value(FsSearchParams {
+                    query: "bare = false".to_string(),
+                    mode: SearchMode::Literal,
+                    glob: None,
+                    case_sensitive: true,
+                    max_results: 20,
+                    include_hidden: true,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 5: fs.patch direct .git/config mutation blocked
+        Frame::request(
+            RpcId::Int(6),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_git".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Replace {
+                        path: ".git/config".to_string(),
+                        expected_sha256: None,
+                        hunks: vec![FsPatchHunk {
+                            old_start: 1,
+                            old_lines: 1,
+                            old_text: "[core]".to_string(),
+                            new_text: "[core]\n\tpwn = true".to_string(),
+                        }],
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 6: fs.patch symlink-to-.git mutation blocked
+        Frame::request(
+            RpcId::Int(7),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_git_link".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Delete {
+                        path: "git_link.txt".to_string(),
+                        expected_sha256: None,
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 7: fs.patch symlink escape create/replace blocked
+        Frame::request(
+            RpcId::Int(8),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_escape_patch".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Delete {
+                        path: "escape_link.txt".to_string(),
+                        expected_sha256: None,
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ];
+
+    let resps = run_session(reqs);
+    assert_eq!(resps.len(), 8);
+
+    assert_eq!(
+        resps[1].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+    assert_eq!(
+        resps[2].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+
+    let search_secret: FsSearchResult =
+        serde_json::from_value(resps[3].result.clone().unwrap()).unwrap();
+    assert!(
+        search_secret.matches.is_empty(),
+        "external symlink leaked into fs.search: {:?}",
+        search_secret.matches
+    );
+
+    let search_git: FsSearchResult =
+        serde_json::from_value(resps[4].result.clone().unwrap()).unwrap();
+    assert!(
+        search_git.matches.is_empty(),
+        ".git leaked into fs.search: {:?}",
+        search_git.matches
+    );
+
+    assert_eq!(
+        resps[5].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+    assert_eq!(
+        resps[6].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+    assert_eq!(
+        resps[7].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+
+    // Ensure .git/config and outside/secret.txt are untouched.
+    assert_eq!(
+        fs::read_to_string(tw.ws.join(".git/config")).unwrap(),
+        "[core]\n\tbare = false\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tw.outside.join("secret.txt")).unwrap(),
+        "TOP_SECRET_NEEDLE\n"
+    );
+}
+
+#[test]
+fn exec_run_landlock_seccomp_env_and_binary_output() {
+    let tw = TempWorkspace::new("exec");
+    let escape_target = tw.outside.join("landlock_escape.txt");
+
+    let reqs = vec![
+        init_frame(1, &tw.ws),
+        // 1: Attempt outside-workspace write -> Landlock EACCES
+        Frame::request(
+            RpcId::Int(2),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_escape_write".to_string(),
+                    argv: vec![
+                        "sh".to_string(),
+                        "-c".to_string(),
+                        format!("echo pwn > {}", escape_target.display()),
+                    ],
+                    cwd: ".".to_string(),
+                    sandbox_profile: SandboxProfile::WorkspaceWrite,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 5000,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 2: Attempt AF_INET socket -> seccomp EPERM (not SIGSYS)
+        Frame::request(
+            RpcId::Int(3),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_net_deny".to_string(),
+                    argv: vec![
+                        "python3".to_string(),
+                        "-c".to_string(),
+                        "import socket, errno\ntry:\n socket.socket(socket.AF_INET, socket.SOCK_STREAM)\nexcept OSError as e:\n print('ERRNO', e.errno)\n raise SystemExit(42 if e.errno == errno.EPERM else 99)".to_string(),
+                    ],
+                    cwd: ".".to_string(),
+                    sandbox_profile: SandboxProfile::WorkspaceWrite,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 5000,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 3: Binary stdout -> base64 exec.output
+        Frame::request(
+            RpcId::Int(4),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_binary".to_string(),
+                    argv: vec![
+                        "sh".to_string(),
+                        "-c".to_string(),
+                        r"printf '\377\376\000hello'".to_string(),
+                    ],
+                    cwd: ".".to_string(),
+                    sandbox_profile: SandboxProfile::ReadOnly,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 5000,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ];
+
+    // Use a real OS pipe so stdin stays open while async exec.run calls complete.
+    let (in_rd, mut in_wr) = std::io::pipe().unwrap();
+    let (out_rd, out_wr) = std::io::pipe().unwrap();
+
+    let server_thread = thread::spawn(move || {
+        let mut server = RunnerServer::new(false);
+        server
+            .serve(BufReader::new(in_rd), BufWriter::new(out_wr))
+            .unwrap();
+    });
+
+    for f in &reqs {
+        in_wr.write_all(&encode_ndjson_line(f).unwrap()).unwrap();
+    }
+    in_wr.flush().unwrap();
+
+    let mut reader = BufReader::new(out_rd);
+    let mut frames = Vec::new();
+    let mut resp_count = 0usize;
+    while resp_count < reqs.len() {
+        let (frame, kind) = read_ndjson_frame(&mut reader)
+            .unwrap()
+            .expect("unexpected EOF from server");
+        if matches!(kind, FrameKind::Response | FrameKind::ErrorResponse) {
+            resp_count += 1;
+        }
+        frames.push(frame);
+    }
+    drop(in_wr);
+    server_thread.join().unwrap();
+
+    let find_resp = |id: i64| -> ExecRunResult {
+        let f = frames
+            .iter()
+            .find(|fr| fr.id == RpcId::Int(id))
+            .expect("response frame");
+        serde_json::from_value(f.result.clone().unwrap()).unwrap()
+    };
+
+    let r_escape = find_resp(2);
+    assert_ne!(r_escape.exit_code, Some(0));
+    assert!(
+        !escape_target.exists(),
+        "Landlock failed to block external write"
+    );
+
+    let r_net = find_resp(3);
+    assert_eq!(
+        r_net.exit_code,
+        Some(42),
+        "expected python3 AF_INET socket to fail with EPERM (exit 42), got {r_net:?}"
+    );
+    assert!(
+        r_net.signal.is_none(),
+        "seccomp should return EPERM, not SIGSYS"
+    );
+
+    let r_bin = find_resp(4);
+    assert_eq!(r_bin.exit_code, Some(0));
+    let bin_notifs: Vec<ExecOutputParams> = frames
+        .iter()
+        .filter(|f| f.method.as_deref() == Some("exec.output"))
+        .filter_map(|f| serde_json::from_value::<ExecOutputParams>(f.params.clone()?).ok())
+        .filter(|p| p.call_id == "c_binary")
+        .collect();
+    assert_eq!(bin_notifs.len(), 1);
+    assert_eq!(bin_notifs[0].encoding, ExecEncoding::Base64);
+    assert_eq!(bin_notifs[0].data, "//4AaGVsbG8=");
+}
+
+#[test]
+fn grandchild_holding_stdout_is_killed_on_timeout_and_deep_regex_rejected() {
+    let tw = TempWorkspace::new("grandchild-regex");
+    fs::write(tw.ws.join("a.txt"), "hello\n").unwrap();
+
+    // Leader exits immediately while background grandchild holds stdout open; timeout must kill -pgid.
+    let deep_regex = format!("{}a{}", "(".repeat(120), ")".repeat(120));
+    let reqs = vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(2),
+            "fs.search",
+            Some(
+                serde_json::to_value(FsSearchParams {
+                    query: deep_regex,
+                    mode: SearchMode::Regex,
+                    glob: Some("**/**/**/**/*.txt".to_string()),
+                    case_sensitive: true,
+                    max_results: 10,
+                    include_hidden: false,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        Frame::request(
+            RpcId::Int(3),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_grandchild_timeout".to_string(),
+                    argv: vec!["sh".to_string(), "-c".to_string(), "sleep 30 &".to_string()],
+                    cwd: ".".to_string(),
+                    sandbox_profile: SandboxProfile::ReadOnly,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 150,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ];
+
+    let (in_rd, mut in_wr) = std::io::pipe().unwrap();
+    let (out_rd, out_wr) = std::io::pipe().unwrap();
+
+    let server_thread = thread::spawn(move || {
+        let mut server = RunnerServer::new(false);
+        server
+            .serve(BufReader::new(in_rd), BufWriter::new(out_wr))
+            .unwrap();
+    });
+
+    for f in &reqs {
+        in_wr.write_all(&encode_ndjson_line(f).unwrap()).unwrap();
+    }
+    in_wr.flush().unwrap();
+
+    let mut reader = BufReader::new(out_rd);
+    let mut frames = Vec::new();
+    let mut resp_count = 0usize;
+    while resp_count < reqs.len() {
+        let (frame, kind) = read_ndjson_frame(&mut reader)
+            .unwrap()
+            .expect("unexpected EOF from server");
+        if matches!(kind, FrameKind::Response | FrameKind::ErrorResponse) {
+            resp_count += 1;
+        }
+        frames.push(frame);
+    }
+    drop(in_wr);
+    server_thread.join().unwrap();
+
+    let regex_err = frames
+        .iter()
+        .find(|f| f.id == RpcId::Int(2))
+        .unwrap()
+        .error
+        .as_ref()
+        .expect("deeply nested regex must fail gracefully");
+    assert_eq!(regex_err.code, CODE_INVALID_PARAMS);
+
+    let exec_res: ExecRunResult = serde_json::from_value(
+        frames
+            .iter()
+            .find(|f| f.id == RpcId::Int(3))
+            .unwrap()
+            .result
+            .clone()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        exec_res.timed_out,
+        "expected timed_out=true when grandchild kept stdout open: {exec_res:?}"
+    );
+}

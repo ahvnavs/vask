@@ -1,0 +1,64 @@
+package tui
+
+import (
+	"context"
+
+	"github.com/vask-ai/vask/internal/client"
+	"github.com/vask-ai/vask/internal/ipc"
+)
+
+// DaemonBackend abstracts the async RPC operations needed by the Bubble Tea v2 model.
+// Implementations must never be called synchronously inside Model.Update; they are invoked
+// strictly inside tea.Cmd closures.
+type DaemonBackend interface {
+	SessionList(ctx context.Context, params ipc.SessionListParams) (*ipc.SessionListResult, error)
+	SessionAttach(ctx context.Context, params ipc.SessionAttachParams) (*ipc.SessionAttachResult, error)
+	SessionDetach(ctx context.Context, sessionID string) (*ipc.SessionDetachResult, error)
+	TurnSubmit(ctx context.Context, params ipc.TurnSubmitParams) (*ipc.TurnSubmitResult, error)
+	TurnCancel(ctx context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, error)
+	ApprovalDecide(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error)
+	Events() <-chan ipc.EventEmittedParams
+	Close() error
+}
+
+// ClientBackend adapts *client.Client to DaemonBackend.
+type ClientBackend struct {
+	c *client.Client
+}
+
+// NewClientBackend wraps an initialized *client.Client for use by the TUI.
+func NewClientBackend(c *client.Client) *ClientBackend {
+	return &ClientBackend{c: c}
+}
+
+func (b *ClientBackend) SessionList(ctx context.Context, params ipc.SessionListParams) (*ipc.SessionListResult, error) {
+	return b.c.SessionList(ctx, params)
+}
+
+func (b *ClientBackend) SessionAttach(ctx context.Context, params ipc.SessionAttachParams) (*ipc.SessionAttachResult, error) {
+	return b.c.SessionAttach(ctx, params)
+}
+
+func (b *ClientBackend) SessionDetach(ctx context.Context, sessionID string) (*ipc.SessionDetachResult, error) {
+	return b.c.SessionDetach(ctx, sessionID)
+}
+
+func (b *ClientBackend) TurnSubmit(ctx context.Context, params ipc.TurnSubmitParams) (*ipc.TurnSubmitResult, error) {
+	return b.c.TurnSubmit(ctx, params)
+}
+
+func (b *ClientBackend) TurnCancel(ctx context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, error) {
+	return b.c.TurnCancel(ctx, params)
+}
+
+func (b *ClientBackend) ApprovalDecide(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error) {
+	return b.c.ApprovalDecide(ctx, params)
+}
+
+func (b *ClientBackend) Events() <-chan ipc.EventEmittedParams {
+	return b.c.Events()
+}
+
+func (b *ClientBackend) Close() error {
+	return b.c.Close()
+}

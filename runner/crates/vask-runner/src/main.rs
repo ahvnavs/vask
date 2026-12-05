@@ -1,0 +1,53 @@
+use std::io::{self, BufReader, BufWriter};
+use std::process::ExitCode;
+use vask_runner::ipc::PROTOCOL_VERSION;
+use vask_runner::server::RunnerServer;
+
+fn main() -> ExitCode {
+    let mut allow_degraded_sandbox = false;
+    let mut show_version = false;
+    let mut show_health = false;
+
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--allow-degraded-sandbox" => allow_degraded_sandbox = true,
+            "--version" => show_version = true,
+            "--health" => show_health = true,
+            other => {
+                eprintln!("vask-runner: unknown argument {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if show_version {
+        println!(
+            "vask-runner {} (ipc {PROTOCOL_VERSION})",
+            env!("CARGO_PKG_VERSION")
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if show_health {
+        let probe = vask_sandbox::probe_sandbox();
+        println!(
+            "ok vask-runner={} ipc={} landlockAbi={} seccomp={}",
+            env!("CARGO_PKG_VERSION"),
+            PROTOCOL_VERSION,
+            probe.capabilities.landlock_abi,
+            probe.capabilities.seccomp
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let stdin = io::stdin();
+    let reader = BufReader::new(stdin.lock());
+    let writer = BufWriter::new(io::stdout());
+
+    let mut server = RunnerServer::new(allow_degraded_sandbox);
+    if let Err(err) = server.serve(reader, writer) {
+        eprintln!("vask-runner: fatal stdio IPC error: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

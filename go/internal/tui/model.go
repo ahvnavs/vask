@@ -1,0 +1,883 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/vask-ai/vask/internal/ipc"
+)
+
+const rpcTimeout = 10 * time.Second
+
+// Options configures a Bubble Tea v2 interactive vask session Model.
+type Options struct {
+	Backend         DaemonBackend
+	SessionID       string
+	WorkspaceRoot   string
+	ProviderProfile string
+	Model           string
+	ApprovalMode    string // "ask" or "auto"
+	RunnerReady     bool
+	LandlockABI     int
+	InitialStatus   string
+	InitialLastSeq  int64
+	InitialPending  []ipc.PendingApprovalSummary
+}
+
+// Async tea.Msg types emitted by tea.Cmd workers.
+type (
+	EventMsg        struct{ Event ipc.EventEmittedParams }
+	StreamClosedMsg struct{}
+	TurnSubmittedMsg struct {
+		Result *ipc.TurnSubmitResult
+		Err    error
+	}
+	TurnCancelledMsg struct {
+		Result *ipc.TurnCancelResult
+		Err    error
+	}
+	ApprovalDecidedMsg struct {
+		ApprovalID string
+		Decision   string
+		Err        error
+	}
+	SessionsListedMsg struct {
+		Result *ipc.SessionListResult
+		Err    error
+	}
+	DetachedMsg struct {
+		Err error
+	}
+)
+
+// Model implements tea.Model for the interactive vask TUI.
+type Model struct {
+	backend DaemonBackend
+
+	sessionID       string
+	workspaceRoot   string
+	workspaceBase   string
+	providerProfile string
+	model           string
+	modelOverride   string
+	approvalMode    string
+	daemonAuto      bool
+	runnerReady     bool
+	landlockABI     int
+	sandboxDegraded bool
+	degradedCaps    []string
+
+	connStatus    string
+	sessionStatus string
+	activeTurnID  string
+	lastSeq       int64
+	replayCutoff  int64
+
+	pendingApprovals []ipc.PendingApprovalSummary
+	toolNamesByCall  map[string]string
+	transcript       *transcript
+
+	vp            viewport.Model
+	ta            textarea.Model
+	sp            spinner.Model
+	hasDarkBg     bool
+	theme         Theme
+	width         int
+	height        int
+	autoScroll    bool
+	showReasoning bool
+	statusNotice  string
+	detaching     bool
+}
+
+// NewModel constructs the Bubble Tea v2 Model for an attached session.
+func NewModel(opts Options) Model {
+	hasDark := true
+	theme := newTheme(hasDark)
+
+	vp := viewport.New()
+	vp.SoftWrap = true
+	vp.MouseWheelEnabled = true
+	vp.FillHeight = true
+
+	ta := textarea.New()
+	ta.Prompt = "› "
+	ta.Placeholder = "Ask vask... (Enter to send, Shift+Enter or Ctrl+J for newline, /help for commands)"
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	ta.SetHeight(3)
+	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "ctrl+j")
+	ta.SetStyles(textarea.DefaultStyles(hasDark))
+	ta.Focus()
+
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+
+	approvalMode := normalizeApprovalMode(opts.ApprovalMode)
+	daemonAuto := strings.EqualFold(strings.TrimSpace(opts.ApprovalMode), "auto") ||
+		strings.EqualFold(strings.TrimSpace(opts.ApprovalMode), "workspace-write")
+
+	wsBase := filepath.Base(opts.WorkspaceRoot)
+	if wsBase == "" || wsBase == "." || wsBase == string(filepath.Separator) {
+		wsBase = opts.WorkspaceRoot
+	}
+	if wsBase == "" {
+		wsBase = "workspace"
+	}
+
+	landlockABI := opts.LandlockABI
+	if landlockABI < 0 {
+		landlockABI = 0
+	}
+
+	status := opts.InitialStatus
+	if status == "" {
+		status = "idle"
+	}
+
+	m := Model{
+		backend:          opts.Backend,
+		sessionID:        opts.SessionID,
+		workspaceRoot:    opts.WorkspaceRoot,
+		workspaceBase:    wsBase,
+		providerProfile:  opts.ProviderProfile,
+		model:            opts.Model,
+		approvalMode:     approvalMode,
+		daemonAuto:       daemonAuto,
+		runnerReady:      opts.RunnerReady,
+		landlockABI:      landlockABI,
+		connStatus:       "connected",
+		sessionStatus:    status,
+		lastSeq:          opts.InitialLastSeq,
+		replayCutoff:     opts.InitialLastSeq,
+		pendingApprovals: append([]ipc.PendingApprovalSummary(nil), opts.InitialPending...),
+		toolNamesByCall:  make(map[string]string),
+		transcript:       newTranscript(),
+		vp:               vp,
+		ta:               ta,
+		sp:               sp,
+		hasDarkBg:        hasDark,
+		theme:            theme,
+		width:            100,
+		height:           32,
+		autoScroll:       true,
+	}
+	m.resizeLayout()
+	m.refreshViewport()
+	return m
+}
+
+// Init requests terminal background color, focuses the composer, starts the spinner,
+// and begins pumping incoming daemon events.
+func (m Model) Init() tea.Cmd {
+	var cmds []tea.Cmd
+	cmds = append(cmds, tea.RequestBackgroundColor, m.ta.Focus(), m.sp.Tick)
+	if m.backend != nil && m.backend.Events() != nil {
+		cmds = append(cmds, waitForEventCmd(m.backend.Events()))
+	}
+	return tea.Batch(cmds...)
+}
+
+// Update handles Bubble Tea v2 messages without performing blocking I/O.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.hasDarkBg = msg.IsDark()
+		m.theme = newTheme(m.hasDarkBg)
+		m.ta.SetStyles(textarea.DefaultStyles(m.hasDarkBg))
+		m.refreshViewport()
+		return m, nil
+
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.resizeLayout()
+		m.refreshViewport()
+		return m, nil
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.sp, cmd = m.sp.Update(msg)
+		return m, cmd
+
+	case tea.MouseWheelMsg:
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		m.autoScroll = m.vp.AtBottom()
+		return m, cmd
+
+	case tea.KeyPressMsg:
+		return m.handleKeyPress(msg)
+
+	case EventMsg:
+		cmd := m.handleEvent(msg.Event)
+		m.refreshViewport()
+		if m.backend != nil && m.backend.Events() != nil {
+			return m, tea.Batch(cmd, waitForEventCmd(m.backend.Events()))
+		}
+		return m, cmd
+
+	case StreamClosedMsg:
+		m.connStatus = "disconnected"
+		m.transcript.appendError(0, "Daemon event stream disconnected.")
+		m.refreshViewport()
+		return m, nil
+
+	case TurnSubmittedMsg:
+		if msg.Err != nil {
+			m.setStatusNotice("Submit failed: " + msg.Err.Error())
+			m.transcript.appendError(0, "Failed to submit turn: "+msg.Err.Error())
+			m.refreshViewport()
+		} else if msg.Result != nil {
+			m.activeTurnID = msg.Result.TurnID
+			m.setStatusNotice("")
+		}
+		return m, nil
+
+	case TurnCancelledMsg:
+		if msg.Err != nil {
+			m.setStatusNotice("Cancel failed: " + msg.Err.Error())
+		} else if msg.Result != nil && msg.Result.Interrupting {
+			m.setStatusNotice("Cancelling active turn...")
+		} else {
+			m.setStatusNotice("No active turn to cancel.")
+		}
+		return m, nil
+
+	case ApprovalDecidedMsg:
+		if msg.Err != nil {
+			m.setStatusNotice("Approval failed: " + msg.Err.Error())
+			m.transcript.appendError(0, "Approval decision failed: "+msg.Err.Error())
+			m.refreshViewport()
+		} else {
+			m.removePendingApproval(msg.ApprovalID)
+			m.setStatusNotice(fmt.Sprintf("Sent approval decision: %s", msg.Decision))
+			m.resizeLayout()
+		}
+		return m, nil
+
+	case SessionsListedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to list sessions: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatSessionsNotice(msg.Result.Sessions))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case DetachedMsg:
+		return m, tea.Quit
+	}
+
+	if len(m.pendingApprovals) == 0 && !m.detaching {
+		var cmd tea.Cmd
+		m.ta, cmd = m.ta.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *Model) setStatusNotice(notice string) {
+	wasEmpty := m.statusNotice == ""
+	isEmpty := notice == ""
+	m.statusNotice = notice
+	if wasEmpty != isEmpty {
+		m.resizeLayout()
+	}
+}
+
+func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	switch k {
+	case "ctrl+c", "ctrl+d":
+		if m.detaching {
+			return m, tea.Quit
+		}
+		m.detaching = true
+		m.setStatusNotice("Detaching without interrupting active turn...")
+		return m, detachCmd(m.backend, m.sessionID)
+
+	case "ctrl+r":
+		m.showReasoning = !m.showReasoning
+		m.refreshViewport()
+		return m, nil
+
+	case "pgup":
+		m.vp.PageUp()
+		m.autoScroll = m.vp.AtBottom()
+		return m, nil
+
+	case "pgdown":
+		m.vp.PageDown()
+		m.autoScroll = m.vp.AtBottom()
+		return m, nil
+
+	case "esc":
+		if m.isTurnActive() {
+			return m, cancelTurnCmd(m.backend, m.sessionID, m.activeTurnID)
+		}
+		return m, nil
+	}
+
+	// Interactive approval modal intercepts a/s/d while pending approvals exist.
+	if len(m.pendingApprovals) > 0 {
+		ap := m.pendingApprovals[0]
+		switch k {
+		case "a":
+			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "allow_once")
+		case "s":
+			if ap.Tier >= 2 {
+				m.setStatusNotice("Session grant disabled on Tier 2 elevated actions — press [a] Allow once or [d] Deny.")
+				return m, nil
+			}
+			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "allow_session")
+		case "d":
+			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "deny")
+		default:
+			return m, nil
+		}
+	}
+
+	switch k {
+	case "enter":
+		raw := strings.TrimSpace(m.ta.Value())
+		if raw == "" {
+			return m, nil
+		}
+		m.ta.Reset()
+		m.autoScroll = true
+		m.setStatusNotice("")
+		if strings.HasPrefix(raw, "/") {
+			return m.handleSlashCommand(raw)
+		}
+		return m, submitTurnCmd(m.backend, m.sessionID, raw, m.modelOverride)
+
+	case "shift+enter", "ctrl+j":
+		var cmd tea.Cmd
+		m.ta, cmd = m.ta.Update(msg)
+		return m, cmd
+	}
+
+	var cmd tea.Cmd
+	m.ta, cmd = m.ta.Update(msg)
+	return m, cmd
+}
+
+func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return m, nil
+	}
+	cmdName := strings.ToLower(fields[0])
+	arg := ""
+	if len(fields) > 1 {
+		arg = strings.TrimSpace(strings.TrimPrefix(raw, fields[0]))
+	}
+
+	switch cmdName {
+	case "/help":
+		m.transcript.appendNotice(helpText())
+		m.refreshViewport()
+		return m, nil
+
+	case "/sessions":
+		m.transcript.appendNotice("Fetching sessions from vaskd...")
+		m.refreshViewport()
+		return m, listSessionsCmd(m.backend)
+
+	case "/model":
+		if arg == "" {
+			m.transcript.appendNotice(fmt.Sprintf("Current model: %s (usage: /model <provider>/<model> or profile name)", m.displayModel()))
+			m.refreshViewport()
+			return m, nil
+		}
+		m.modelOverride = normalizeModelArg(arg)
+		m.model = arg
+		m.transcript.appendNotice(fmt.Sprintf("Model set for subsequent turns: %s", m.displayModel()))
+		m.refreshViewport()
+		return m, nil
+
+	case "/approval":
+		switch strings.ToLower(arg) {
+		case "ask", "auto":
+			m.approvalMode = strings.ToLower(arg)
+			if m.approvalMode == "ask" && m.daemonAuto {
+				m.transcript.appendNotice("Approval mode badge set to ask (note: session was created on daemon with --approval auto; Tier 1 tools execute automatically in this session).")
+			} else {
+				m.transcript.appendNotice(fmt.Sprintf("Approval mode set to %s (Tier 2 elevated actions always require manual approval).", m.approvalMode))
+			}
+		default:
+			m.transcript.appendNotice("Usage: /approval <ask|auto>")
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case "/reasoning":
+		m.showReasoning = !m.showReasoning
+		state := "collapsed"
+		if m.showReasoning {
+			state = "expanded"
+		}
+		m.transcript.appendNotice("Reasoning blocks " + state + ".")
+		m.refreshViewport()
+		return m, nil
+
+	case "/cancel":
+		if !m.isTurnActive() {
+			m.transcript.appendNotice("No active turn to cancel.")
+			m.refreshViewport()
+			return m, nil
+		}
+		return m, cancelTurnCmd(m.backend, m.sessionID, m.activeTurnID)
+
+	case "/detach", "/quit", "/exit":
+		m.detaching = true
+		return m, detachCmd(m.backend, m.sessionID)
+
+	default:
+		m.transcript.appendNotice(fmt.Sprintf("Unknown command %q. Type /help for available commands.", cmdName))
+		m.refreshViewport()
+		return m, nil
+	}
+}
+
+func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
+	if ev.Seq > m.lastSeq {
+		m.lastSeq = ev.Seq
+	}
+	m.transcript.applyEvent(ev)
+
+	switch ev.Type {
+	case "session.state_changed":
+		var p struct {
+			To string `json:"to"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.To != "" {
+			m.sessionStatus = p.To
+			if p.To == "idle" || p.To == "failed" {
+				m.activeTurnID = ""
+			}
+		}
+
+	case "turn.started":
+		if ev.TurnID != "" {
+			m.activeTurnID = ev.TurnID
+		}
+		var p struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.Model != "" && m.model == "" {
+			m.model = p.Model
+		}
+
+	case "tool.proposed":
+		var p struct {
+			CallID string `json:"callId"`
+			Tool   string `json:"tool"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" && p.Tool != "" {
+			m.toolNamesByCall[p.CallID] = p.Tool
+		}
+
+	case "approval.requested":
+		var p struct {
+			ApprovalID string   `json:"approvalId"`
+			CallID     string   `json:"callId"`
+			Tier       int      `json:"tier"`
+			Summary    string   `json:"summary"`
+			Command    *string  `json:"command"`
+			Paths      []string `json:"paths"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			// Only auto-approve live Tier 1 approvals when user toggled `/approval auto` in TUI.
+			if m.approvalMode == "auto" && p.Tier < 2 && ev.Seq > m.replayCutoff {
+				return decideApprovalCmd(m.backend, m.sessionID, p.ApprovalID, "allow_session")
+			}
+			m.addPendingApproval(ipc.PendingApprovalSummary{
+				ApprovalID: p.ApprovalID,
+				TurnID:     ev.TurnID,
+				CallID:     p.CallID,
+				Tool:       m.toolNamesByCall[p.CallID],
+				Tier:       p.Tier,
+				Summary:    p.Summary,
+				Command:    p.Command,
+				Paths:      p.Paths,
+			})
+			m.resizeLayout()
+		}
+
+	case "approval.resolved":
+		var p struct {
+			ApprovalID string `json:"approvalId"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			m.removePendingApproval(p.ApprovalID)
+			m.resizeLayout()
+		}
+
+	case "security.warning":
+		var p struct {
+			Code                 string   `json:"code"`
+			DegradedCapabilities []string `json:"degradedCapabilities"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			m.sandboxDegraded = true
+			if len(p.DegradedCapabilities) > 0 {
+				m.degradedCaps = p.DegradedCapabilities
+			}
+		}
+
+	case "turn.completed", "turn.failed":
+		m.activeTurnID = ""
+		m.sessionStatus = "idle"
+	}
+
+	return nil
+}
+
+func (m *Model) addPendingApproval(ap ipc.PendingApprovalSummary) {
+	for _, existing := range m.pendingApprovals {
+		if existing.ApprovalID == ap.ApprovalID {
+			return
+		}
+	}
+	m.pendingApprovals = append(m.pendingApprovals, ap)
+}
+
+func (m *Model) removePendingApproval(approvalID string) {
+	for i, ap := range m.pendingApprovals {
+		if ap.ApprovalID == approvalID {
+			m.pendingApprovals = append(m.pendingApprovals[:i], m.pendingApprovals[i+1:]...)
+			return
+		}
+	}
+}
+
+func (m *Model) isTurnActive() bool {
+	return m.activeTurnID != "" || m.sessionStatus == "running" || m.sessionStatus == "awaiting_approval"
+}
+
+func (m *Model) resizeLayout() {
+	if m.width < 20 {
+		m.width = 20
+	}
+	if m.height < 10 {
+		m.height = 10
+	}
+
+	headerH := 2
+	footerH := 1
+	composerH := 5 // 3-line textarea + rounded border
+	modalH := 0
+	if len(m.pendingApprovals) > 0 {
+		modalH = 6
+	}
+	noticeH := 0
+	if m.statusNotice != "" {
+		noticeH = 1
+	}
+
+	vpHeight := m.height - headerH - footerH - composerH - modalH - noticeH
+	if vpHeight < 3 {
+		vpHeight = 3
+	}
+
+	m.vp.SetWidth(m.width)
+	m.vp.SetHeight(vpHeight)
+
+	taWidth := m.width - 4
+	if taWidth < 12 {
+		taWidth = 12
+	}
+	m.ta.SetWidth(taWidth)
+}
+
+func (m *Model) refreshViewport() {
+	content := m.transcript.render(m.theme, m.vp.Width()-1, m.showReasoning)
+	m.vp.SetContent(content)
+	if m.autoScroll {
+		m.vp.GotoBottom()
+	}
+}
+
+// View renders the Bubble Tea v2 view with AltScreen and CellMotion mouse mode.
+func (m Model) View() tea.View {
+	sections := []string{
+		m.renderHeader(),
+		m.vp.View(),
+	}
+	if len(m.pendingApprovals) > 0 {
+		sections = append(sections, m.renderApprovalModal(m.pendingApprovals[0]))
+	}
+	if m.statusNotice != "" {
+		sections = append(sections, m.theme.StatusBar.Width(m.width).Render(" "+m.statusNotice))
+	}
+	sections = append(sections, m.renderComposer(), m.renderFooter())
+
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, sections...))
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
+func (m Model) renderHeader() string {
+	sessBadge := m.theme.BadgeNeutral.Render("ses:" + shortID(m.sessionID))
+	wsBadge := m.theme.HeaderMeta.Render("ws:" + m.workspaceBase)
+	modelBadge := m.theme.HeaderModel.Render(m.displayModel())
+
+	approvalBadge := m.theme.BadgeNeutral.Render("approval:" + m.approvalMode)
+	if m.approvalMode == "auto" {
+		approvalBadge = m.theme.BadgeWarn.Render("approval:auto")
+	}
+
+	var sandboxBadge string
+	switch {
+	case m.sandboxDegraded:
+		sandboxBadge = m.theme.BadgeDanger.Render("DEGRADED")
+	case !m.runnerReady:
+		sandboxBadge = m.theme.BadgeWarn.Render("runner:missing")
+	case m.landlockABI > 0:
+		sandboxBadge = m.theme.BadgeOK.Render(fmt.Sprintf("Landlock ABI %d", m.landlockABI))
+	case runtime.GOOS == "linux":
+		sandboxBadge = m.theme.BadgeWarn.Render("No Landlock")
+	default:
+		sandboxBadge = m.theme.BadgeOK.Render("Sandbox Ready")
+	}
+
+	var connBadge string
+	if m.connStatus != "connected" {
+		connBadge = m.theme.BadgeDanger.Render(m.connStatus)
+	} else if m.isTurnActive() {
+		connBadge = m.theme.BadgeWarn.Render(m.sp.View() + " " + m.sessionStatus)
+	} else {
+		connBadge = m.theme.BadgeOK.Render("connected")
+	}
+
+	line1 := strings.Join([]string{sessBadge, wsBadge, modelBadge}, "  ")
+	line2 := strings.Join([]string{approvalBadge, sandboxBadge, connBadge}, "  ")
+	return m.theme.HeaderBar.Width(m.width).Render(line1 + "\n" + line2)
+}
+
+func (m Model) renderApprovalModal(ap ipc.PendingApprovalSummary) string {
+	var tierBadge string
+	if ap.Tier >= 2 {
+		tierBadge = m.theme.ApprovalTier2.Render(fmt.Sprintf("TIER %d ELEVATED", ap.Tier))
+	} else {
+		tierBadge = m.theme.ApprovalTier1.Render(fmt.Sprintf("TIER %d WORKSPACE", ap.Tier))
+	}
+
+	toolPart := ""
+	if ap.Tool != "" {
+		toolPart = " " + m.theme.ToolHeader.Render(ap.Tool)
+	}
+	header := tierBadge + toolPart + " — " + ap.Summary
+
+	var details []string
+	if ap.Command != nil && *ap.Command != "" {
+		details = append(details, "Command: "+*ap.Command)
+	}
+	if len(ap.Paths) > 0 {
+		details = append(details, "Paths:   "+strings.Join(ap.Paths, ", "))
+	}
+
+	// Tier 2 never permits session-wide allowance.
+	keys := m.theme.ApprovalKey.Render("[a]") + " Allow once"
+	if ap.Tier < 2 {
+		keys += "   " + m.theme.ApprovalKey.Render("[s]") + " Allow for session"
+	} else {
+		keys += "   " + m.theme.ApprovalMuted.Render("(session grant disabled on Tier 2)")
+	}
+	keys += "   " + m.theme.ApprovalKey.Render("[d]") + " Deny"
+
+	lines := append([]string{header}, details...)
+	lines = append(lines, keys)
+	boxWidth := m.width - 2
+	if boxWidth < 20 {
+		boxWidth = 20
+	}
+	return m.theme.ApprovalModal.Width(boxWidth).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+}
+
+func (m Model) renderComposer() string {
+	boxWidth := m.width - 2
+	if boxWidth < 20 {
+		boxWidth = 20
+	}
+	return m.theme.ComposerBox.Width(boxWidth).Render(m.ta.View())
+}
+
+func (m Model) renderFooter() string {
+	hint := "Enter: send  Shift+Enter/Ctrl+J: newline  Esc: cancel turn  Ctrl+R: reasoning  Ctrl+D: detach  /help"
+	if !m.autoScroll {
+		hint = "SCROLL LOCKED (PgDn to bottom)  |  " + hint
+	}
+	return m.theme.FooterHint.Width(m.width).Render(hint)
+}
+
+func (m Model) displayModel() string {
+	if m.model != "" && m.providerProfile != "" && m.modelOverride == "" {
+		return m.providerProfile + "/" + m.model
+	}
+	if m.model != "" {
+		return m.model
+	}
+	if m.providerProfile != "" {
+		return m.providerProfile
+	}
+	return "default"
+}
+
+func normalizeApprovalMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "auto", "workspace-write":
+		return "auto"
+	default:
+		return "ask"
+	}
+}
+
+func normalizeModelArg(arg string) string {
+	arg = strings.TrimSpace(arg)
+	switch strings.ToLower(arg) {
+	case "coding", "local-only":
+		return "openai_compat:qwen2.5-coder:32b"
+	case "fast":
+		return "gemini:gemini-2.5-flash"
+	case "reasoning":
+		return "gemini:gemini-2.5-pro"
+	}
+	for _, prefix := range []string{"gemini/", "openai/", "openai_compat/"} {
+		if strings.HasPrefix(arg, prefix) {
+			prov := strings.TrimSuffix(prefix, "/")
+			rest := strings.TrimPrefix(arg, prefix)
+			return prov + ":" + rest
+		}
+	}
+	return arg
+}
+
+func helpText() string {
+	return strings.Join([]string{
+		"Slash commands:",
+		"  /help                  Show this help",
+		"  /sessions              List sessions from vaskd",
+		"  /model <prov>/<model>  Override model or profile for subsequent turns",
+		"  /approval <ask|auto>   Set interactive approval policy",
+		"  /reasoning             Toggle collapsible reasoning output",
+		"  /cancel                Cancel the currently running turn",
+		"  /detach | /quit        Detach cleanly (daemon turn keeps running)",
+	}, "\n")
+}
+
+func formatSessionsNotice(sessions []ipc.SessionSummary) string {
+	if len(sessions) == 0 {
+		return "No sessions found."
+	}
+	var b strings.Builder
+	b.WriteString("Sessions:")
+	for _, s := range sessions {
+		fmt.Fprintf(&b, "\n  %s  %-17s  seq=%-4d  %s",
+			shortID(s.SessionID), s.Status, s.LastSeq, s.WorkspaceRoot)
+	}
+	return b.String()
+}
+
+// Async tea.Cmd helpers (all socket I/O runs outside Update).
+
+func waitForEventCmd(events <-chan ipc.EventEmittedParams) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-events
+		if !ok {
+			return StreamClosedMsg{}
+		}
+		return EventMsg{Event: ev}
+	}
+}
+
+func submitTurnCmd(b DaemonBackend, sessionID, prompt, modelOverride string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return TurnSubmittedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		var mo *string
+		if modelOverride != "" {
+			v := modelOverride
+			mo = &v
+		}
+		res, err := b.TurnSubmit(ctx, ipc.TurnSubmitParams{
+			SessionID:     sessionID,
+			Prompt:        prompt,
+			ModelOverride: mo,
+		})
+		return TurnSubmittedMsg{Result: res, Err: err}
+	}
+}
+
+func cancelTurnCmd(b DaemonBackend, sessionID, turnID string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return TurnCancelledMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.TurnCancel(ctx, ipc.TurnCancelParams{
+			SessionID: sessionID,
+			TurnID:    turnID,
+			Reason:    "cancelled by user (Esc)",
+		})
+		return TurnCancelledMsg{Result: res, Err: err}
+	}
+}
+
+func decideApprovalCmd(b DaemonBackend, sessionID, approvalID, decision string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return ApprovalDecidedMsg{ApprovalID: approvalID, Decision: decision, Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		_, err := b.ApprovalDecide(ctx, ipc.ApprovalDecideParams{
+			SessionID:  sessionID,
+			ApprovalID: approvalID,
+			Decision:   decision,
+		})
+		return ApprovalDecidedMsg{ApprovalID: approvalID, Decision: decision, Err: err}
+	}
+}
+
+func listSessionsCmd(b DaemonBackend) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SessionsListedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.SessionList(ctx, ipc.SessionListParams{Limit: 20})
+		return SessionsListedMsg{Result: res, Err: err}
+	}
+}
+
+func detachCmd(b DaemonBackend, sessionID string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return DetachedMsg{}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, err := b.SessionDetach(ctx, sessionID)
+		return DetachedMsg{Err: err}
+	}
+}

@@ -1,0 +1,611 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"charm.land/lipgloss/v2"
+
+	"github.com/vask-ai/vask/internal/ipc"
+)
+
+const (
+	maxToolOutputLines = 150
+	maxToolOutputBytes = 24 * 1024
+)
+
+type entryKind uint8
+
+const (
+	entryUser entryKind = iota
+	entryAssistant
+	entryReasoning
+	entryTool
+	entryWarning
+	entryError
+	entryUsage
+	entryNotice
+)
+
+type toolCardState struct {
+	CallID         string
+	Tool           string
+	Tier           int
+	ArgsSummary    string
+	SandboxProfile string
+	Status         string // "proposed", "running", "completed", "failed", "denied"
+	ExitCode       *int
+	DurationMs     int64
+	Summary        string
+	Output         strings.Builder
+	OutputLines    int
+	OutputTrimmed  bool
+}
+
+type transcriptEntry struct {
+	Kind       entryKind
+	TurnID     string
+	Text       string
+	Code       int
+	Degraded   []string
+	Tool       *toolCardState
+	Usage      *usageInfo
+	Streamed   bool // tracks whether assistant entry received streaming deltas
+	Completed  bool
+	DurationMs int64
+}
+
+type usageInfo struct {
+	InputTokens  int64  `json:"inputTokens"`
+	OutputTokens int64  `json:"outputTokens"`
+	CachedTokens int64  `json:"cachedTokens"`
+	Provider     string `json:"provider"`
+	Model        string `json:"model"`
+}
+
+type transcript struct {
+	entries       []*transcriptEntry
+	toolsByCallID map[string]*toolCardState
+	activeAsst    *transcriptEntry
+	activeReason  *transcriptEntry
+}
+
+func newTranscript() *transcript {
+	return &transcript{
+		toolsByCallID: make(map[string]*toolCardState),
+	}
+}
+
+func (t *transcript) appendNotice(text string) {
+	t.entries = append(t.entries, &transcriptEntry{
+		Kind: entryNotice,
+		Text: text,
+	})
+}
+
+func (t *transcript) appendError(code int, msg string) {
+	t.entries = append(t.entries, &transcriptEntry{
+		Kind: entryError,
+		Code: code,
+		Text: msg,
+	})
+}
+
+func (t *transcript) appendWarning(msg string, degraded []string) {
+	t.entries = append(t.entries, &transcriptEntry{
+		Kind:     entryWarning,
+		Text:     msg,
+		Degraded: degraded,
+	})
+}
+
+func (t *transcript) ensureActiveAssistant(turnID string) *transcriptEntry {
+	if t.activeAsst != nil && t.activeAsst.TurnID == turnID && !t.activeAsst.Completed {
+		return t.activeAsst
+	}
+	e := &transcriptEntry{
+		Kind:   entryAssistant,
+		TurnID: turnID,
+	}
+	t.entries = append(t.entries, e)
+	t.activeAsst = e
+	return e
+}
+
+func (t *transcript) ensureActiveReasoning(turnID string) *transcriptEntry {
+	if t.activeReason != nil && t.activeReason.TurnID == turnID && !t.activeReason.Completed {
+		return t.activeReason
+	}
+	e := &transcriptEntry{
+		Kind:   entryReasoning,
+		TurnID: turnID,
+	}
+	t.entries = append(t.entries, e)
+	t.activeReason = e
+	return e
+}
+
+func (t *transcript) closeStepBuilders() {
+	if t.activeAsst != nil {
+		t.activeAsst.Completed = true
+		t.activeAsst = nil
+	}
+	if t.activeReason != nil {
+		t.activeReason.Completed = true
+		t.activeReason = nil
+	}
+}
+
+func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
+	switch ev.Type {
+	case "op.accepted":
+		var p struct {
+			Prompt      string               `json:"prompt"`
+			Attachments []ipc.TurnAttachment `json:"attachments"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.Prompt != "" {
+			var b strings.Builder
+			b.WriteString(p.Prompt)
+			for _, att := range p.Attachments {
+				if att.Path != "" {
+					fmt.Fprintf(&b, "\n[attached %s: %s]", att.Type, att.Path)
+				}
+			}
+			t.entries = append(t.entries, &transcriptEntry{
+				Kind:   entryUser,
+				TurnID: ev.TurnID,
+				Text:   b.String(),
+			})
+		}
+
+	case "turn.started":
+		t.closeStepBuilders()
+
+	case "assistant.delta":
+		var p struct {
+			Channel string `json:"channel"`
+			Delta   string `json:"delta"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.Delta != "" {
+			if p.Channel == "reasoning" {
+				e := t.ensureActiveReasoning(ev.TurnID)
+				e.Text += p.Delta
+				e.Streamed = true
+			} else {
+				e := t.ensureActiveAssistant(ev.TurnID)
+				e.Text += p.Delta
+				e.Streamed = true
+			}
+		}
+
+	case "assistant.message":
+		var p struct {
+			Text       string `json:"text"`
+			StopReason string `json:"stopReason"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			if p.Text != "" {
+				if t.activeAsst != nil && t.activeAsst.TurnID == ev.TurnID && t.activeAsst.Streamed {
+					// Already streamed via assistant.delta; mark finalized.
+					t.activeAsst.Completed = true
+				} else {
+					e := t.ensureActiveAssistant(ev.TurnID)
+					e.Text = p.Text
+					e.Completed = true
+				}
+			}
+		}
+		t.closeStepBuilders()
+
+	case "tool.proposed":
+		t.closeStepBuilders()
+		var p struct {
+			CallID string          `json:"callId"`
+			Tool   string          `json:"tool"`
+			Tier   int             `json:"tier"`
+			Args   json.RawMessage `json:"args"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" {
+			tc := t.toolsByCallID[p.CallID]
+			if tc == nil {
+				tc = &toolCardState{
+					CallID:      p.CallID,
+					Tool:        p.Tool,
+					Tier:        p.Tier,
+					ArgsSummary: summarizeToolArgs(p.Tool, p.Args),
+					Status:      "proposed",
+				}
+				t.toolsByCallID[p.CallID] = tc
+				t.entries = append(t.entries, &transcriptEntry{
+					Kind:   entryTool,
+					TurnID: ev.TurnID,
+					Tool:   tc,
+				})
+			}
+		}
+
+	case "tool.started":
+		var p struct {
+			CallID         string `json:"callId"`
+			Tool           string `json:"tool"`
+			SandboxProfile string `json:"sandboxProfile"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" {
+			tc := t.toolsByCallID[p.CallID]
+			if tc == nil {
+				tc = &toolCardState{
+					CallID: p.CallID,
+					Tool:   p.Tool,
+				}
+				t.toolsByCallID[p.CallID] = tc
+				t.entries = append(t.entries, &transcriptEntry{
+					Kind:   entryTool,
+					TurnID: ev.TurnID,
+					Tool:   tc,
+				})
+			}
+			tc.SandboxProfile = p.SandboxProfile
+			tc.Status = "running"
+		}
+
+	case "tool.output_delta":
+		var p struct {
+			CallID string `json:"callId"`
+			Stream string `json:"stream"`
+			Chunk  string `json:"chunk"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" && p.Chunk != "" {
+			tc := t.toolsByCallID[p.CallID]
+			if tc == nil {
+				tc = &toolCardState{
+					CallID: p.CallID,
+					Tool:   "exec_run",
+					Status: "running",
+				}
+				t.toolsByCallID[p.CallID] = tc
+				t.entries = append(t.entries, &transcriptEntry{
+					Kind:   entryTool,
+					TurnID: ev.TurnID,
+					Tool:   tc,
+				})
+			}
+			appendBoundedOutput(tc, p.Chunk)
+		}
+
+	case "tool.completed":
+		var p struct {
+			CallID     string `json:"callId"`
+			Tool       string `json:"tool"`
+			OK         bool   `json:"ok"`
+			ExitCode   *int   `json:"exitCode"`
+			DurationMs int64  `json:"durationMs"`
+			Summary    string `json:"summary"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" {
+			tc := t.toolsByCallID[p.CallID]
+			if tc == nil {
+				tc = &toolCardState{
+					CallID: p.CallID,
+					Tool:   p.Tool,
+				}
+				t.toolsByCallID[p.CallID] = tc
+				t.entries = append(t.entries, &transcriptEntry{
+					Kind:   entryTool,
+					TurnID: ev.TurnID,
+					Tool:   tc,
+				})
+			}
+			tc.ExitCode = p.ExitCode
+			tc.DurationMs = p.DurationMs
+			tc.Summary = p.Summary
+			switch {
+			case p.OK:
+				tc.Status = "completed"
+			case strings.Contains(strings.ToLower(p.Summary), "denied"):
+				tc.Status = "denied"
+			default:
+				tc.Status = "failed"
+			}
+		}
+
+	case "approval.requested":
+		var p struct {
+			Tier    int    `json:"tier"`
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Approval requested (Tier %d): %s", p.Tier, p.Summary))
+		}
+
+	case "approval.resolved":
+		var p struct {
+			ApprovalID string `json:"approvalId"`
+			Decision   string `json:"decision"`
+			ResolvedBy string `json:"resolvedBy"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Approval %s -> %s (%s)", shortID(p.ApprovalID), p.Decision, p.ResolvedBy))
+		}
+
+	case "runner.restarted":
+		var p struct {
+			WorkspaceRoot string `json:"workspaceRoot"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		t.appendWarning(fmt.Sprintf("vask-runner respawned for workspace %s", p.WorkspaceRoot), nil)
+
+	case "security.warning":
+		var p struct {
+			Code                 string   `json:"code"`
+			Message              string   `json:"message"`
+			DegradedCapabilities []string `json:"degradedCapabilities"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendWarning(fmt.Sprintf("[%s] %s", p.Code, p.Message), p.DegradedCapabilities)
+		}
+
+	case "turn.usage":
+		var u usageInfo
+		if json.Unmarshal(ev.Payload, &u) == nil {
+			t.entries = append(t.entries, &transcriptEntry{
+				Kind:   entryUsage,
+				TurnID: ev.TurnID,
+				Usage:  &u,
+			})
+		}
+
+	case "turn.completed":
+		t.closeStepBuilders()
+		var p struct {
+			DurationMs int64  `json:"durationMs"`
+			FinalText  string `json:"finalText"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Turn completed in %dms", p.DurationMs))
+		}
+
+	case "turn.failed":
+		t.closeStepBuilders()
+		var p struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendError(p.Code, p.Message)
+		}
+	}
+}
+
+func appendBoundedOutput(tc *toolCardState, chunk string) {
+	if tc.Output.Len() >= maxToolOutputBytes || tc.OutputLines >= maxToolOutputLines {
+		tc.OutputTrimmed = true
+		return
+	}
+	remain := maxToolOutputBytes - tc.Output.Len()
+	if len(chunk) > remain {
+		chunk = truncateUTF8Bytes(chunk, remain)
+		tc.OutputTrimmed = true
+	}
+	tc.Output.WriteString(chunk)
+	tc.OutputLines += strings.Count(chunk, "\n")
+	if tc.OutputLines >= maxToolOutputLines {
+		tc.OutputTrimmed = true
+	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		if maxBytes <= 0 {
+			return ""
+		}
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func summarizeToolArgs(tool string, raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	switch tool {
+	case "fs_read":
+		var p struct {
+			Path      string `json:"path"`
+			StartLine *int   `json:"startLine"`
+			EndLine   *int   `json:"endLine"`
+		}
+		if json.Unmarshal(raw, &p) == nil && p.Path != "" {
+			if p.StartLine != nil && p.EndLine != nil {
+				return fmt.Sprintf("%s (L%d-%d)", p.Path, *p.StartLine, *p.EndLine)
+			}
+			return p.Path
+		}
+	case "fs_search":
+		var p struct {
+			Query string  `json:"query"`
+			Glob  *string `json:"glob"`
+		}
+		if json.Unmarshal(raw, &p) == nil && p.Query != "" {
+			if p.Glob != nil && *p.Glob != "" {
+				return fmt.Sprintf("%q (%s)", p.Query, *p.Glob)
+			}
+			return fmt.Sprintf("%q", p.Query)
+		}
+	case "fs_patch":
+		var p struct {
+			Operations []struct {
+				Op   string `json:"op"`
+				Path string `json:"path"`
+			} `json:"operations"`
+		}
+		if json.Unmarshal(raw, &p) == nil && len(p.Operations) > 0 {
+			parts := make([]string, 0, len(p.Operations))
+			for _, op := range p.Operations {
+				parts = append(parts, op.Op+":"+op.Path)
+			}
+			return strings.Join(parts, ", ")
+		}
+	case "exec_run":
+		var p struct {
+			Argv []string `json:"argv"`
+			Cwd  string   `json:"cwd"`
+		}
+		if json.Unmarshal(raw, &p) == nil && len(p.Argv) > 0 {
+			cmd := strings.Join(p.Argv, " ")
+			if p.Cwd != "" && p.Cwd != "." {
+				return fmt.Sprintf("%s (cwd=%s)", cmd, p.Cwd)
+			}
+			return cmd
+		}
+	}
+	s := strings.TrimSpace(string(raw))
+	if len(s) > 120 {
+		return truncateUTF8Bytes(s, 117) + "..."
+	}
+	return s
+}
+
+func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
+	if len(t.entries) == 0 {
+		return theme.SystemNotice.Render("Ready. Type a prompt and press Enter, or /help for commands.")
+	}
+	if width < 20 {
+		width = 20
+	}
+	cardWidth := width - 2
+	if cardWidth < 20 {
+		cardWidth = 20
+	}
+
+	blocks := make([]string, 0, len(t.entries))
+	for _, e := range t.entries {
+		switch e.Kind {
+		case entryUser:
+			header := theme.UserLabel.Render("You:")
+			body := theme.UserText.Width(width).Render(e.Text)
+			blocks = append(blocks, header+"\n"+body)
+
+		case entryReasoning:
+			text := strings.TrimSpace(e.Text)
+			if text == "" {
+				continue
+			}
+			if !showReasoning {
+				blocks = append(blocks, theme.ReasoningHeader.Render(
+					fmt.Sprintf("▸ reasoning (%d chars — Ctrl+R or /reasoning to expand)", len(text)),
+				))
+			} else {
+				header := theme.ReasoningHeader.Render("▾ reasoning:")
+				body := theme.ReasoningText.Width(width).Render(text)
+				blocks = append(blocks, header+"\n"+body)
+			}
+
+		case entryAssistant:
+			if strings.TrimSpace(e.Text) == "" {
+				continue
+			}
+			header := theme.AssistantLabel.Render("vask:")
+			body := theme.AssistantText.Width(width).Render(e.Text)
+			blocks = append(blocks, header+"\n"+body)
+
+		case entryTool:
+			if e.Tool == nil {
+				continue
+			}
+			blocks = append(blocks, renderToolCard(theme, e.Tool, cardWidth))
+
+		case entryWarning:
+			msg := "⚠ " + e.Text
+			if len(e.Degraded) > 0 {
+				msg += " (" + strings.Join(e.Degraded, ", ") + ")"
+			}
+			blocks = append(blocks, theme.WarningBanner.Width(cardWidth).Render(msg))
+
+		case entryError:
+			prefix := "Error"
+			if e.Code != 0 {
+				prefix = fmt.Sprintf("Error (%d)", e.Code)
+			}
+			blocks = append(blocks, theme.ErrorText.Width(width).Render(prefix+": "+e.Text))
+
+		case entryUsage:
+			if e.Usage == nil {
+				continue
+			}
+			u := e.Usage
+			blocks = append(blocks, theme.UsageText.Render(
+				fmt.Sprintf("usage [%s/%s]: in=%d out=%d cached=%d",
+					u.Provider, u.Model, u.InputTokens, u.OutputTokens, u.CachedTokens),
+			))
+
+		case entryNotice:
+			blocks = append(blocks, theme.SystemNotice.Width(width).Render("• "+e.Text))
+		}
+	}
+
+	return strings.Join(blocks, "\n\n")
+}
+
+func renderToolCard(theme Theme, tc *toolCardState, width int) string {
+	var badge string
+	switch tc.Status {
+	case "completed":
+		badge = theme.ToolStatusOK.Render("OK")
+	case "failed":
+		badge = theme.ToolStatusErr.Render("ERR")
+	case "denied":
+		badge = theme.ToolStatusErr.Render("DENIED")
+	case "running":
+		badge = theme.ToolStatusRun.Render("RUNNING")
+	default:
+		badge = theme.ToolStatusRun.Render("PROPOSED")
+	}
+
+	title := theme.ToolHeader.Render(fmt.Sprintf("%s [T%d]", tc.Tool, tc.Tier))
+	if tc.ArgsSummary != "" {
+		title += " " + theme.ToolOutput.Render(tc.ArgsSummary)
+	}
+	header := badge + " " + title
+	if tc.SandboxProfile != "" {
+		header += " " + theme.SystemNotice.Render("("+tc.SandboxProfile+")")
+	}
+
+	var lines []string
+	lines = append(lines, header)
+
+	if out := strings.TrimRight(tc.Output.String(), "\n"); out != "" {
+		lines = append(lines, theme.ToolOutput.Render(out))
+		if tc.OutputTrimmed {
+			lines = append(lines, theme.SystemNotice.Render("... (output truncated in view)"))
+		}
+	}
+	if tc.Summary != "" || tc.DurationMs > 0 || tc.ExitCode != nil {
+		meta := tc.Summary
+		if tc.DurationMs > 0 {
+			if meta != "" {
+				meta += fmt.Sprintf(" · %dms", tc.DurationMs)
+			} else {
+				meta = fmt.Sprintf("%dms", tc.DurationMs)
+			}
+		}
+		if meta != "" {
+			lines = append(lines, theme.SystemNotice.Render(meta))
+		}
+	}
+
+	inner := lipgloss.JoinVertical(lipgloss.Left, lines...)
+	return theme.ToolCard.Width(width).Render(inner)
+}
+
+func shortID(id string) string {
+	if len(id) <= 14 {
+		return id
+	}
+	return id[:14]
+}

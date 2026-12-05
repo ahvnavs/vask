@@ -2,9 +2,9 @@
 /bin/
 /dist/
 /out/
-vask
-vaskd
-vask-runner
+/vask
+/vaskd
+/vask-runner
 
 # Go artifacts
 *.exe

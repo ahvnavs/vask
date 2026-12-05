@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/vask-ai/vask/internal/client"
+	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/tui"
+)
+
+const appVersion = "0.1.0"
+
+type commonOpts struct {
+	SocketPath           string
+	DataDir              string
+	ConfigDir            string
+	RunnerBin            string
+	AllowDegradedSandbox bool
+	AllowEnvFallback     bool
+	OpenAIBaseURL        string
+	GeminiBaseURL        string
+	NoAutostart          bool
+}
+
+func defaultCommonOpts() commonOpts {
+	return commonOpts{
+		OpenAIBaseURL: os.Getenv("VASK_OPENAI_BASE_URL"),
+		GeminiBaseURL: os.Getenv("VASK_GEMINI_BASE_URL"),
+	}
+}
+
+func bindCommonFlags(fs *flag.FlagSet, o *commonOpts) {
+	fs.StringVar(&o.SocketPath, "socket", o.SocketPath, "vaskd Unix domain socket path")
+	fs.StringVar(&o.DataDir, "data-dir", o.DataDir, "vaskd SQLite data directory (for autostart/daemon)")
+	fs.StringVar(&o.ConfigDir, "config-dir", o.ConfigDir, "vaskd vault config directory (for autostart/daemon)")
+	fs.StringVar(&o.RunnerBin, "runner-bin", o.RunnerBin, "Path to vask-runner binary (for autostart/daemon)")
+	fs.BoolVar(&o.AllowDegradedSandbox, "allow-degraded-sandbox", o.AllowDegradedSandbox, "Allow degraded sandbox if kernel lacks Landlock/seccomp")
+	fs.BoolVar(&o.AllowEnvFallback, "allow-env-fallback", o.AllowEnvFallback, "Allow OPENAI_API_KEY / GEMINI_API_KEY env fallback in vaskd")
+	fs.StringVar(&o.OpenAIBaseURL, "openai-base-url", o.OpenAIBaseURL, "Base URL for OpenAI-compatible provider")
+	fs.StringVar(&o.GeminiBaseURL, "gemini-base-url", o.GeminiBaseURL, "Base URL for native Gemini provider")
+	fs.BoolVar(&o.NoAutostart, "no-autostart", o.NoAutostart, "Fail instead of automatically starting vaskd")
+}
+
+func (o commonOpts) launchOptions() client.DaemonLaunchOptions {
+	return client.DaemonLaunchOptions{
+		SocketPath:           o.SocketPath,
+		DataDir:              o.DataDir,
+		ConfigDir:            o.ConfigDir,
+		RunnerBin:            o.RunnerBin,
+		AllowDegradedSandbox: o.AllowDegradedSandbox,
+		AllowEnvFallback:     o.AllowEnvFallback,
+		OpenAIBaseURL:        o.OpenAIBaseURL,
+		GeminiBaseURL:        o.GeminiBaseURL,
+		NoAutostart:          o.NoAutostart,
+	}
+}
+
+func main() {
+	os.Exit(runCLI(os.Args[1:]))
+}
+
+func runCLI(args []string) int {
+	opts := defaultCommonOpts()
+
+	rootFS := flag.NewFlagSet("vask", flag.ContinueOnError)
+	rootFS.SetOutput(os.Stderr)
+	bindCommonFlags(rootFS, &opts)
+
+	showVersion := rootFS.Bool("version", false, "Print vask version and exit")
+	showHealth := rootFS.Bool("health", false, "Print vask client health status and exit")
+	prompt := rootFS.String("p", "", "Headless mode: submit a single prompt and exit")
+	promptLong := rootFS.String("prompt", "", "Headless mode: submit a single prompt and exit")
+	outputFormat := rootFS.String("output-format", "text", "Headless output format: text|json|ndjson")
+	sessionID := rootFS.String("session", "", "Attach to an existing session ID")
+	afterSeq := rootFS.Int64("after-seq", 0, "Replay events after sequence number when attaching")
+	provider := rootFS.String("provider", "", "Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)")
+	model := rootFS.String("model", "", "Model name override")
+	approval := rootFS.String("approval", "ask", "Approval mode: ask|auto")
+	title := rootFS.String("title", "", "Optional title when creating a new session")
+
+	rootFS.Usage = printRootUsage
+
+	if err := rootFS.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	if *showVersion {
+		fmt.Printf("vask %s (ipc %s)\n", appVersion, ipc.ProtocolVersion)
+		return 0
+	}
+	if *showHealth {
+		fmt.Printf("ok vask=%s ipc=%s\n", appVersion, ipc.ProtocolVersion)
+		return 0
+	}
+
+	rest := rootFS.Args()
+	if len(rest) > 0 {
+		switch rest[0] {
+		case "sessions":
+			return runSessionsCmd(opts, rest[1:])
+		case "attach":
+			return runAttachCmd(opts, rest[1:])
+		case "daemon":
+			return runDaemonCmd(opts, rest[1:])
+		case "auth":
+			return runAuthCmd(opts, rest[1:])
+		case "help":
+			printRootUsage()
+			return 0
+		default:
+			fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", rest[0])
+			printRootUsage()
+			return 2
+		}
+	}
+
+	headlessPrompt := *prompt
+	if headlessPrompt == "" {
+		headlessPrompt = *promptLong
+	}
+
+	if headlessPrompt != "" {
+		return runHeadless(opts, headlessConfig{
+			Prompt:       headlessPrompt,
+			OutputFormat: *outputFormat,
+			SessionID:    *sessionID,
+			Provider:     *provider,
+			Model:        *model,
+			Approval:     *approval,
+			Title:        *title,
+		})
+	}
+
+	return runInteractiveTUI(opts, interactiveConfig{
+		SessionID: *sessionID,
+		AfterSeq:  *afterSeq,
+		Provider:  *provider,
+		Model:     *model,
+		Approval:  *approval,
+		Title:     *title,
+	})
+}
+
+type interactiveConfig struct {
+	SessionID string
+	AfterSeq  int64
+	Provider  string
+	Model     string
+	Approval  string
+	Title     string
+}
+
+func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
+	approvalPolicy, ok := normalizeCLIApproval(cfg.Approval)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", cfg.Approval)
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	c, initRes, err := connectAndInit(ctx, opts, "vask-tui")
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	profile, modelName := resolveProviderAndModel(cfg.Provider, cfg.Model)
+	wsRoot, err := os.Getwd()
+	if err != nil {
+		wsRoot = "."
+	}
+	if abs, err := filepath.Abs(wsRoot); err == nil {
+		wsRoot = abs
+	}
+
+	sessID := cfg.SessionID
+	if sessID == "" {
+		cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+		created, err := c.SessionCreate(cctx, ipc.SessionCreateParams{
+			WorkspaceRoot:   wsRoot,
+			ProviderProfile: profile,
+			Model:           modelName,
+			ApprovalPolicy:  approvalPolicy,
+			Title:           cfg.Title,
+		})
+		ccancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "session.create failed: %v\n", err)
+			return 1
+		}
+		sessID = created.SessionID
+	} else {
+		// Look up workspace root metadata for an existing session when attaching.
+		lctx, lcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if list, err := c.SessionList(lctx, ipc.SessionListParams{Limit: 200}); err == nil {
+			for _, s := range list.Sessions {
+				if s.SessionID == sessID {
+					wsRoot = s.WorkspaceRoot
+					break
+				}
+			}
+		}
+		lcancel()
+	}
+
+	sub := true
+	actx, acancel := context.WithTimeout(context.Background(), 10*time.Second)
+	attachRes, err := c.SessionAttach(actx, ipc.SessionAttachParams{
+		SessionID: sessID,
+		AfterSeq:  cfg.AfterSeq,
+		Subscribe: &sub,
+	})
+	acancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "session.attach failed: %v\n", err)
+		return 1
+	}
+
+	displayModel := modelName
+	if displayModel == "" && cfg.SessionID == "" {
+		displayModel = profileDefaultModel(profile)
+	}
+	displayProfile := profile
+	if cfg.SessionID != "" && cfg.Provider == "" {
+		displayProfile = ""
+	}
+
+	m := tui.NewModel(tui.Options{
+		Backend:         tui.NewClientBackend(c),
+		SessionID:       sessID,
+		WorkspaceRoot:   wsRoot,
+		ProviderProfile: displayProfile,
+		Model:           displayModel,
+		ApprovalMode:    approvalPolicy,
+		RunnerReady:     initRes.RunnerReady,
+		LandlockABI:     tui.ProbeLandlockABI(),
+		InitialStatus:   attachRes.Status,
+		InitialLastSeq:  attachRes.LastSeq,
+		InitialPending:  attachRes.PendingApprovals,
+	})
+
+	prog := tea.NewProgram(m)
+	if _, err := prog.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "tui error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func connectAndInit(ctx context.Context, opts commonOpts, clientName string) (*client.Client, *ipc.InitializeClientResult, error) {
+	c, err := client.EnsureDaemonRunning(ctx, opts.launchOptions())
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := c.Initialize(ctx, clientName, appVersion)
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, fmt.Errorf("initialize failed: %w", err)
+	}
+	return c, res, nil
+}
+
+func normalizeCLIApproval(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "ask", "tiered-default":
+		return "ask", true
+	case "auto", "workspace-write":
+		return "auto", true
+	default:
+		return "", false
+	}
+}
+
+func resolveProviderAndModel(provider, model string) (profile, resolvedModel string) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	m := strings.TrimSpace(model)
+
+	switch p {
+	case "", "coding":
+		profile = "coding"
+	case "fast", "reasoning", "local-only":
+		profile = p
+	case "gemini", "google":
+		profile = "fast"
+		if m != "" && !strings.Contains(m, ":") && !strings.HasPrefix(strings.ToLower(m), "gemini-") {
+			m = "gemini:" + m
+		}
+	case "openai", "openai_compat":
+		profile = "coding"
+		if m != "" && !strings.Contains(m, ":") {
+			m = "openai_compat:" + m
+		}
+	default:
+		profile = provider
+	}
+
+	for _, prefix := range []string{"gemini/", "openai/", "openai_compat/"} {
+		if strings.HasPrefix(m, prefix) {
+			prov := strings.TrimSuffix(prefix, "/")
+			rest := strings.TrimPrefix(m, prefix)
+			m = prov + ":" + rest
+			break
+		}
+	}
+
+	return profile, m
+}
+
+func profileDefaultModel(profile string) string {
+	switch profile {
+	case "fast":
+		return "gemini-2.5-flash"
+	case "reasoning":
+		return "gemini-2.5-pro"
+	default:
+		return "qwen2.5-coder:32b"
+	}
+}
+
+func printRootUsage() {
+	fmt.Fprint(os.Stderr, `vask — local-first, sandboxed AI coding agent CLI & TUI
+
+Usage:
+  vask [flags]                         Launch interactive Bubble Tea v2 TUI
+  vask -p "<prompt>" [flags]           Run a single headless turn and exit
+  vask sessions [flags]                List persisted sessions
+  vask attach <session-id> [flags]     Attach TUI to an existing session
+  vask daemon <start|stop|status>      Manage the background vaskd daemon
+  vask auth <set|status|lock|unlock>   Manage encrypted provider secrets
+
+Common Flags:
+  --socket <path>             vaskd Unix domain socket path
+  --provider <name>           Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)
+  --model <name>              Model name override
+  --approval <ask|auto>       Approval policy (default: ask)
+  --session <id>              Attach to an existing session ID
+  --after-seq <N>             Replay events after sequence number N
+  --output-format <fmt>       Headless output format: text|json|ndjson
+  --no-autostart              Fail if vaskd is not already running
+  --allow-degraded-sandbox    Allow degraded sandbox when Landlock/seccomp is absent
+  --version                   Print version and exit
+  --health                    Print health status and exit
+`)
+}

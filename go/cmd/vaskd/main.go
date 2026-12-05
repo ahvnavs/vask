@@ -1,0 +1,70 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/vask-ai/vask/internal/daemon"
+	"github.com/vask-ai/vask/internal/ipc"
+)
+
+func main() {
+	socketPath := flag.String("socket", "", "Unix domain socket path (default $XDG_RUNTIME_DIR/vask/vaskd.sock)")
+	dataDir := flag.String("data-dir", "", "SQLite data directory (default $XDG_DATA_HOME/vask)")
+	configDir := flag.String("config-dir", "", "Vault configuration directory (default $XDG_CONFIG_HOME/vask, or <data-dir>/config when --data-dir is set)")
+	runnerBin := flag.String("runner-bin", "", "Path to vask-runner executable")
+	allowDegraded := flag.Bool("allow-degraded-sandbox", false, "Allow degraded sandbox execution when kernel lacks Landlock/seccomp")
+	openAIBaseURL := flag.String("openai-base-url", os.Getenv("VASK_OPENAI_BASE_URL"), "Base URL for OpenAI-compatible provider")
+	geminiBaseURL := flag.String("gemini-base-url", os.Getenv("VASK_GEMINI_BASE_URL"), "Base URL for native Gemini provider")
+	allowEnvFallback := flag.Bool("allow-env-fallback", false, "Allow reading OPENAI_API_KEY / GEMINI_API_KEY from environment if missing in vault")
+	showVersion := flag.Bool("version", false, "print vaskd version and exit")
+	showHealth := flag.Bool("health", false, "print vaskd daemon health status and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("vaskd %s (ipc %s)\n", daemon.DaemonVersion, ipc.ProtocolVersion)
+		return
+	}
+	if *showHealth {
+		fmt.Printf("ok vaskd=%s ipc=%s\n", daemon.DaemonVersion, ipc.ProtocolVersion)
+		return
+	}
+
+	resolvedConfigDir := *configDir
+	if resolvedConfigDir == "" && *dataDir != "" {
+		resolvedConfigDir = filepath.Join(*dataDir, "config")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	d, err := daemon.New(ctx, daemon.Config{
+		SocketPath:           *socketPath,
+		DataDir:              *dataDir,
+		ConfigDir:            resolvedConfigDir,
+		RunnerBin:            *runnerBin,
+		AllowDegradedSandbox: *allowDegraded,
+		OpenAIBaseURL:        *openAIBaseURL,
+		GeminiBaseURL:        *geminiBaseURL,
+		AllowEnvFallback:     *allowEnvFallback,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vaskd startup error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := d.ListenAndServe(); err != nil {
+		_ = d.Close()
+		fmt.Fprintf(os.Stderr, "vaskd server error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := d.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "vaskd shutdown warning: %v\n", err)
+		os.Exit(1)
+	}
+}

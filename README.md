@@ -1,2 +1,99 @@
 # vask
-Local-first, sandboxed Rust+Go AI agent daemon and CLI
+
+**vask** is a clean-room, local-first, sandboxed AI coding agent built with a two-binary **Go** control plane + TUI (`vaskd`, `vask`) and a **Rust** OS-isolated execution runner (`vask-runner`) communicating over versioned NDJSON JSON-RPC 2.0.
+
+- **`vaskd`** — Headless control-plane daemon owning session actors, SQLite WAL event persistence, keyring-free XChaCha20-Poly1305 encrypted secret vault, LLM provider routing (`openai_compat`, `gemini`), and tiered tool policy.
+- **`vask`** — Bubble Tea v2 interactive TUI, headless `-p` scripting CLI, and daemon/vault management client.
+- **`vask-runner`** — Long-lived per-workspace Rust worker for bounded `fs.read`, `fs.search`, and atomic `fs.patch`, spawning a fresh Landlock + `seccomp-bpf` sandboxed child process for every `exec.run`.
+
+---
+
+## Prerequisites
+
+- **Linux** (Landlock ABI + `seccomp-bpf` required by default; `--allow-degraded-sandbox` optional)
+- **Go 1.25+** (`CGO_ENABLED=0` enforced)
+- **Rust 1.85+** (2024 edition)
+
+---
+
+## Build, Verify & Install
+
+```bash
+# Run full lint, unit/integration tests, and debug build
+make verify
+
+# Build stripped release binaries (bin/vask, bin/vaskd, runner/target/release/vask-runner)
+make build-release
+
+# Install into ${PREFIX:-$HOME/.local}/bin (ensure ~/.local/bin is in PATH)
+make install
+```
+
+---
+
+## Quickstart
+
+### 1. Configure Credentials or Local Endpoint
+
+Store cloud API keys in `vaskd`'s encrypted vault (reads interactively with hidden TTY input or from piped stdin—never via CLI flags):
+
+```bash
+vask auth set gemini
+vask auth set openai
+vask auth status
+```
+
+To use a local OpenAI-compatible server such as **Ollama** or **vLLM** (no API key required):
+
+```bash
+export VASK_OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
+vask --provider coding --model qwen2.5-coder:32b
+```
+
+### 2. Run Interactive TUI
+
+`vask` automatically starts `vaskd` in the background (logged to `$XDG_STATE_HOME/vask/vaskd.log` or `~/.local/state/vask/vaskd.log`) unless `--no-autostart` is passed:
+
+```bash
+# Start a new interactive session in the current directory
+vask
+
+# Specify provider/model and approval mode
+vask --provider fast --model gemini-2.5-flash --approval ask
+```
+
+**TUI Keybindings & Slash Commands:**
+- `Enter` — Submit prompt or slash command
+- `Shift+Enter` / `Ctrl+J` — Insert newline
+- `Esc` — Cancel active turn (`turn.cancel`)
+- `Ctrl+R` — Expand/collapse muted reasoning output
+- `Ctrl+D` — Detach cleanly (`session.detach`) without stopping an active daemon turn
+- Approval prompt: `a` (Allow once), `s` (Allow for session — disabled on Tier 2), `d` (Deny)
+- Slash commands: `/help`, `/sessions`, `/model <provider>/<model>`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+
+### 3. Headless Mode, Sessions & Daemon Management
+
+```bash
+# Single-turn headless execution (text, json, or ndjson)
+vask -p "Summarize the repository layout" --output-format text
+vask -p "Run tests and fix failures" --approval auto --output-format ndjson
+
+# List persisted sessions and reattach with full event replay
+vask sessions
+vask attach <session-id> --after-seq 0
+
+# Manage the background daemon and vault lock state
+vask daemon status
+vask daemon stop
+vask auth lock --passphrase
+vask auth unlock
+```
+
+---
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture & event loop
+- [`docs/SPEC-IPC.md`](docs/SPEC-IPC.md) — Versioned JSON-RPC 2.0 contracts
+- [`docs/SECURITY.md`](docs/SECURITY.md) — Threat model, Landlock/`seccomp`, and tiered approvals
+- [`docs/ADR.md`](docs/ADR.md) — Architecture Decision Records
