@@ -17,6 +17,10 @@ type DaemonBackend interface {
 	TurnSubmit(ctx context.Context, params ipc.TurnSubmitParams) (*ipc.TurnSubmitResult, error)
 	TurnCancel(ctx context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, error)
 	ApprovalDecide(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error)
+	ModelsList(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, error)
+	SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error)
+	SessionDiff(ctx context.Context, params ipc.SessionDiffParams) (*ipc.SessionDiffResult, error)
+	SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error)
 	Events() <-chan ipc.EventEmittedParams
 	Close() error
 }
@@ -53,6 +57,22 @@ func (b *ClientBackend) TurnCancel(ctx context.Context, params ipc.TurnCancelPar
 
 func (b *ClientBackend) ApprovalDecide(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error) {
 	return b.c.ApprovalDecide(ctx, params)
+}
+
+func (b *ClientBackend) ModelsList(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, error) {
+	return b.c.ModelsList(ctx, params)
+}
+
+func (b *ClientBackend) SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
+	return b.c.SessionCompact(ctx, params)
+}
+
+func (b *ClientBackend) SessionDiff(ctx context.Context, params ipc.SessionDiffParams) (*ipc.SessionDiffResult, error) {
+	return b.c.SessionDiff(ctx, params)
+}
+
+func (b *ClientBackend) SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error) {
+	return b.c.SessionRewind(ctx, params)
 }
 
 func (b *ClientBackend) Events() <-chan ipc.EventEmittedParams {

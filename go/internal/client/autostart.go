@@ -25,6 +25,7 @@ type DaemonLaunchOptions struct {
 	RunnerBin            string
 	AllowDegradedSandbox bool
 	AllowEnvFallback     bool
+	OllamaBaseURL        string
 	OpenAIBaseURL        string
 	GeminiBaseURL        string
 	LogPath              string
@@ -194,6 +195,9 @@ func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, s
 	}
 	if opts.AllowEnvFallback {
 		args = append(args, "--allow-env-fallback")
+	}
+	if opts.OllamaBaseURL != "" {
+		args = append(args, "--ollama-base-url", opts.OllamaBaseURL)
 	}
 	if opts.OpenAIBaseURL != "" {
 		args = append(args, "--openai-base-url", opts.OpenAIBaseURL)

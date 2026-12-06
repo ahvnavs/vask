@@ -375,6 +375,29 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 		if json.Unmarshal(ev.Payload, &p) == nil {
 			t.appendError(p.Code, p.Message)
 		}
+
+	case "session.compacted":
+		var p struct {
+			CompactedThroughSeq   int64 `json:"compactedThroughSeq"`
+			EstimatedTokensBefore int64 `json:"estimatedTokensBefore"`
+			EstimatedTokensAfter  int64 `json:"estimatedTokensAfter"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Context compacted through seq %d (~%d -> ~%d tokens)",
+				p.CompactedThroughSeq, p.EstimatedTokensBefore, p.EstimatedTokensAfter))
+		}
+
+	case "session.rewound":
+		var p struct {
+			RewoundTurns  int      `json:"rewoundTurns"`
+			RewoundToSeq  int64    `json:"rewoundToSeq"`
+			RestoredFiles []string `json:"restoredFiles"`
+			DeletedFiles  []string `json:"deletedFiles"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Rewound %d turn(s) to seq %d (restored=%d, deleted=%d)",
+				p.RewoundTurns, p.RewoundToSeq, len(p.RestoredFiles), len(p.DeletedFiles)))
+		}
 	}
 }
 

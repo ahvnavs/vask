@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -84,7 +85,8 @@ func runAttachCmd(opts commonOpts, args []string) int {
 
 	reordered, err := reorderFlagsBeforePositional(args, map[string]bool{
 		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
-		"openai-base-url": true, "gemini-base-url": true, "after-seq": true, "approval": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
+		"after-seq": true, "approval": true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -96,6 +98,9 @@ func runAttachCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
 
 	pos := fs.Args()
 	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
@@ -104,9 +109,10 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
-		SessionID: pos[0],
-		AfterSeq:  *afterSeq,
-		Approval:  *approval,
+		SessionID:   pos[0],
+		AfterSeq:    *afterSeq,
+		Approval:    *approval,
+		HasApproval: opts.setFlags["approval"],
 	})
 }
 
@@ -219,7 +225,7 @@ func runAuthCmd(opts commonOpts, args []string) int {
 
 	reordered, err := reorderFlagsBeforePositional(args[1:], map[string]bool{
 		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
-		"openai-base-url": true, "gemini-base-url": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -231,6 +237,9 @@ func runAuthCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -255,15 +264,15 @@ func runAuthCmd(opts commonOpts, args []string) int {
 			fmt.Fprintf(os.Stderr, "failed to read secret: %v\n", err)
 			return 1
 		}
-		if secret == "" {
-			fmt.Fprintln(os.Stderr, "secret must not be empty")
+		if strings.TrimSpace(secret) == "" {
+			fmt.Fprintln(os.Stderr, "secret must not be empty or whitespace-only")
 			return 1
 		}
 		if _, err := c.AuthSet(ctx, key, secret); err != nil {
 			fmt.Fprintf(os.Stderr, "auth.set failed: %v\n", err)
 			return 1
 		}
-		fmt.Printf("Stored secret for %s in encrypted vault.\n", key)
+		fmt.Printf("Stored %s in vault.\n", key)
 		return 0
 
 	case "status":
@@ -405,4 +414,222 @@ func reorderFlagsBeforePositional(args []string, valueFlags map[string]bool) ([]
 		pos = append(pos, a)
 	}
 	return append(flags, pos...), nil
+}
+
+func runModelsCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask models", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	workspace := fs.String("workspace", "", "Workspace root to inspect .vask.toml (defaults to cwd)")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
+
+	ws := strings.TrimSpace(*workspace)
+	if ws == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			ws = cwd
+		}
+	}
+	if ws != "" {
+		if abs, err := filepath.Abs(ws); err == nil {
+			ws = abs
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	res, err := c.ModelsList(ctx, ipc.ModelsListParams{WorkspaceRoot: ws})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "models.list failed: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+
+	fmt.Printf("Default: %s/%s\n", res.DefaultProfile, res.DefaultModel)
+	if res.OllamaReachable {
+		fmt.Printf("Ollama (%s): reachable (%d model(s))\n", res.OllamaBaseURL, len(res.OllamaModels))
+	} else {
+		fmt.Printf("Ollama (%s): unreachable (%s)\n", res.OllamaBaseURL, res.OllamaError)
+	}
+
+	if len(res.OllamaModels) > 0 {
+		fmt.Println("\nLocal Ollama Models:")
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "MODEL\tSIZE")
+		for _, m := range res.OllamaModels {
+			sizeStr := "-"
+			if m.Size > 0 {
+				sizeStr = fmt.Sprintf("%.1f GiB", float64(m.Size)/(1024*1024*1024))
+			}
+			fmt.Fprintf(tw, "%s\t%s\n", m.Name, sizeStr)
+		}
+		_ = tw.Flush()
+	}
+
+	if len(res.Profiles) > 0 {
+		fmt.Println("\nConfigured Profiles:")
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "PROFILE\tPROVIDER\tMODEL\tLOCAL ONLY")
+		for _, p := range res.Profiles {
+			name := p.Name
+			if p.Default {
+				name += " *"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\n", name, p.Provider, p.Model, p.LocalOnly)
+		}
+		_ = tw.Flush()
+	}
+	return 0
+}
+
+func runDiffCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask diff", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	maxBytes := fs.Int("max-bytes", 65536, "Maximum diff bytes to return")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	reordered, err := reorderFlagsBeforePositional(args, map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true, "max-bytes": true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	pos := fs.Args()
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		fmt.Fprintln(os.Stderr, "usage: vask diff <session-id> [--max-bytes N] [--json]")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	res, err := c.SessionDiff(ctx, ipc.SessionDiffParams{
+		SessionID: pos[0],
+		MaxBytes:  *maxBytes,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "session.diff failed: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+
+	if strings.TrimSpace(res.Diff) == "" {
+		fmt.Println("No workspace changes recorded for this session.")
+		return 0
+	}
+	fmt.Print(res.Diff)
+	if !strings.HasSuffix(res.Diff, "\n") {
+		fmt.Println()
+	}
+	if res.Truncated {
+		fmt.Fprintln(os.Stderr, "(diff output truncated)")
+	}
+	return 0
+}
+
+func runRewindCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask rewind", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	turns := fs.Int("turns", 1, "Number of turns to rewind")
+	force := fs.Bool("force", false, "Overwrite externally modified files")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	reordered, err := reorderFlagsBeforePositional(args, map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true, "turns": true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	pos := fs.Args()
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		fmt.Fprintln(os.Stderr, "usage: vask rewind <session-id> [--turns N] [--force] [--json]")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	res, err := c.SessionRewind(ctx, ipc.SessionRewindParams{
+		SessionID: pos[0],
+		Turns:     *turns,
+		Force:     *force,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "session.rewind failed: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+
+	fmt.Printf("Rewound %d turn(s) to seq %d (restored=%d, deleted=%d)\n",
+		res.RewoundTurns, res.RewoundToSeq, len(res.RestoredFiles), len(res.DeletedFiles))
+	return 0
 }

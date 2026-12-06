@@ -254,7 +254,8 @@ impl WorkspaceRoot {
     /// Opens an existing relative path inside `workspaceRoot` using Linux `openat2(RESOLVE_BENEATH)`
     /// (falling back to `O_NOFOLLOW` if `openat2` returns `ENOSYS`).
     pub fn open_read_beneath(&self, rel: &Path, raw_for_err: &str) -> Result<File, RpcError> {
-        match openat2_beneath(&self.dir_fd, rel, libc::O_RDONLY | libc::O_CLOEXEC, 0) {
+        let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        match openat2_beneath(&self.dir_fd, rel, flags, 0) {
             Ok(fd) => Ok(File::from(fd)),
             Err(err) if is_escape_errno(&err) => Err(path_denied(
                 raw_for_err,
@@ -263,7 +264,7 @@ impl WorkspaceRoot {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Err(err_not_found(raw_for_err)),
             Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
                 // Fallback for kernels without openat2: component-wise openat with O_NOFOLLOW.
-                open_beneath_nofollow(&self.dir_fd, rel, libc::O_RDONLY | libc::O_CLOEXEC, 0)
+                open_beneath_nofollow(&self.dir_fd, rel, flags, 0)
                     .map(File::from)
                     .map_err(|e| {
                         if is_escape_errno(&e) {

@@ -1392,3 +1392,171 @@ func scanApproval(row scannable) (Approval, error) {
 	}
 	return ap, nil
 }
+
+// TurnFileSnapshot records the pre-patch and post-patch state of a workspace file
+// within a single turn so /diff and /rewind can inspect or revert edits atomically.
+type TurnFileSnapshot struct {
+	ID              int64   `json:"id"`
+	SessionID       string  `json:"sessionId"`
+	TurnID          string  `json:"turnId"`
+	SeqOrder        int64   `json:"seqOrder"`
+	Path            string  `json:"path"`
+	ExistedBefore   bool    `json:"existedBefore"`
+	BeforeSHA256    *string `json:"beforeSha256,omitempty"`
+	BeforeContent   *string `json:"beforeContent,omitempty"`
+	AfterExisted    bool    `json:"afterExisted"`
+	AfterSHA256     *string `json:"afterSha256,omitempty"`
+	Rewound         bool    `json:"rewound"`
+	CreatedAtUnixMs int64   `json:"createdAtUnixMs"`
+}
+
+// RecordTurnFileSnapshot persists the first pre-mutation snapshot for (sessionID, turnID, path)
+// and updates the latest post-mutation state if the same file is patched again in the same turn.
+func (s *Store) RecordTurnFileSnapshot(ctx context.Context, snap TurnFileSnapshot) error {
+	if snap.SessionID == "" || snap.TurnID == "" || snap.Path == "" {
+		return errors.New("sessionId, turnId, and path are required for turn file snapshot")
+	}
+	if snap.CreatedAtUnixMs == 0 {
+		snap.CreatedAtUnixMs = time.Now().UnixMilli()
+	}
+	existedBefore := 0
+	if snap.ExistedBefore {
+		existedBefore = 1
+	}
+	afterExisted := 0
+	if snap.AfterExisted {
+		afterExisted = 1
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writerDB.ExecContext(ctx, `
+		INSERT INTO turn_file_snapshots (
+			session_id, turn_id, seq_order, path,
+			existed_before, before_sha256, before_content,
+			after_existed, after_sha256, rewound, created_at_unix_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+		ON CONFLICT(session_id, turn_id, path) DO UPDATE SET
+			after_existed = excluded.after_existed,
+			after_sha256 = excluded.after_sha256`,
+		snap.SessionID,
+		snap.TurnID,
+		snap.SeqOrder,
+		snap.Path,
+		existedBefore,
+		snap.BeforeSHA256,
+		snap.BeforeContent,
+		afterExisted,
+		snap.AfterSHA256,
+		snap.CreatedAtUnixMs,
+	)
+	return err
+}
+
+// ListActiveTurnFileSnapshots returns all non-rewound file snapshots for sessionID in chronological order.
+func (s *Store) ListActiveTurnFileSnapshots(ctx context.Context, sessionID string) ([]TurnFileSnapshot, error) {
+	rows, err := s.readerDB.QueryContext(ctx, `
+		SELECT id, session_id, turn_id, seq_order, path,
+		       existed_before, before_sha256, before_content,
+		       after_existed, after_sha256, rewound, created_at_unix_ms
+		FROM turn_file_snapshots
+		WHERE session_id = ? AND rewound = 0
+		ORDER BY id ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTurnFileSnapshots(rows)
+}
+
+// ListTurnFileSnapshotsForTurns returns non-rewound snapshots for the specified turnIDs in chronological order.
+func (s *Store) ListTurnFileSnapshotsForTurns(ctx context.Context, sessionID string, turnIDs []string) ([]TurnFileSnapshot, error) {
+	if len(turnIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(turnIDs))
+	args := make([]any, 0, len(turnIDs)+1)
+	args = append(args, sessionID)
+	for i, tid := range turnIDs {
+		placeholders[i] = "?"
+		args = append(args, tid)
+	}
+	query := fmt.Sprintf(`
+		SELECT id, session_id, turn_id, seq_order, path,
+		       existed_before, before_sha256, before_content,
+		       after_existed, after_sha256, rewound, created_at_unix_ms
+		FROM turn_file_snapshots
+		WHERE session_id = ? AND rewound = 0 AND turn_id IN (%s)
+		ORDER BY id ASC`, strings.Join(placeholders, ","))
+	rows, err := s.readerDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTurnFileSnapshots(rows)
+}
+
+// MarkTurnFileSnapshotsRewound marks snapshots for the given turnIDs as rewound without deleting audit rows.
+func (s *Store) MarkTurnFileSnapshotsRewound(ctx context.Context, sessionID string, turnIDs []string) error {
+	if len(turnIDs) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(turnIDs))
+	args := make([]any, 0, len(turnIDs)+1)
+	args = append(args, sessionID)
+	for i, tid := range turnIDs {
+		placeholders[i] = "?"
+		args = append(args, tid)
+	}
+	query := fmt.Sprintf(`
+		UPDATE turn_file_snapshots
+		SET rewound = 1
+		WHERE session_id = ? AND rewound = 0 AND turn_id IN (%s)`, strings.Join(placeholders, ","))
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writerDB.ExecContext(ctx, query, args...)
+	return err
+}
+
+func scanTurnFileSnapshots(rows *sql.Rows) ([]TurnFileSnapshot, error) {
+	var out []TurnFileSnapshot
+	for rows.Next() {
+		var s TurnFileSnapshot
+		var existedBefore, afterExisted, rewound int
+		var beforeSHA, beforeContent, afterSHA sql.NullString
+		if err := rows.Scan(
+			&s.ID,
+			&s.SessionID,
+			&s.TurnID,
+			&s.SeqOrder,
+			&s.Path,
+			&existedBefore,
+			&beforeSHA,
+			&beforeContent,
+			&afterExisted,
+			&afterSHA,
+			&rewound,
+			&s.CreatedAtUnixMs,
+		); err != nil {
+			return nil, err
+		}
+		s.ExistedBefore = existedBefore != 0
+		s.AfterExisted = afterExisted != 0
+		s.Rewound = rewound != 0
+		if beforeSHA.Valid {
+			v := beforeSHA.String
+			s.BeforeSHA256 = &v
+		}
+		if beforeContent.Valid {
+			v := beforeContent.String
+			s.BeforeContent = &v
+		}
+		if afterSHA.Valid {
+			v := afterSHA.String
+			s.AfterSHA256 = &v
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

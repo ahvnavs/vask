@@ -74,9 +74,12 @@ type SessionCreateParams struct {
 
 // SessionCreateResult is the result payload for `session.create`.
 type SessionCreateResult struct {
-	SessionID string `json:"sessionId"`
-	Status    string `json:"status"`
-	LastSeq   int64  `json:"lastSeq"`
+	SessionID       string `json:"sessionId"`
+	Status          string `json:"status"`
+	LastSeq         int64  `json:"lastSeq"`
+	ProviderProfile string `json:"providerProfile,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ApprovalPolicy  string `json:"approvalPolicy,omitempty"`
 }
 
 // SessionListParams is the params payload for `session.list`.
@@ -135,6 +138,9 @@ type SessionAttachResult struct {
 	Status           string                   `json:"status"`
 	LastSeq          int64                    `json:"lastSeq"`
 	PendingApprovals []PendingApprovalSummary `json:"pendingApprovals"`
+	ProviderProfile  string                   `json:"providerProfile,omitempty"`
+	Model            string                   `json:"model,omitempty"`
+	ApprovalPolicy   string                   `json:"approvalPolicy,omitempty"`
 }
 
 // MarshalJSON ensures nil PendingApprovals serializes as `[]`.
@@ -223,4 +229,135 @@ type EventEmittedParams struct {
 type DaemonHeartbeatParams struct {
 	TsUnixMs       int64 `json:"tsUnixMs"`
 	ActiveSessions int   `json:"activeSessions"`
+}
+
+// ModelsListParams is the params payload for `models.list`.
+type ModelsListParams struct {
+	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
+}
+
+// ProfileInfo describes a configured provider profile returned by `models.list`.
+type ProfileInfo struct {
+	Name      string `json:"name"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	BaseURL   string `json:"baseUrl,omitempty"`
+	LocalOnly bool   `json:"localOnly,omitempty"`
+	Default   bool   `json:"default,omitempty"`
+}
+
+// OllamaModelInfo describes a locally discovered Ollama model returned by `models.list`.
+type OllamaModelInfo struct {
+	Name       string `json:"name"`
+	Size       int64  `json:"size,omitempty"`
+	ModifiedAt string `json:"modifiedAt,omitempty"`
+}
+
+// ModelsListResult is the result payload for `models.list`.
+type ModelsListResult struct {
+	DefaultProfile  string            `json:"defaultProfile"`
+	DefaultModel    string            `json:"defaultModel"`
+	OllamaBaseURL   string            `json:"ollamaBaseUrl"`
+	OllamaReachable bool              `json:"ollamaReachable"`
+	OllamaError     string            `json:"ollamaError,omitempty"`
+	Profiles        []ProfileInfo     `json:"profiles"`
+	OllamaModels    []OllamaModelInfo `json:"ollamaModels"`
+}
+
+// MarshalJSON ensures nil slices serialize as `[]`.
+func (r ModelsListResult) MarshalJSON() ([]byte, error) {
+	type alias ModelsListResult
+	out := alias(r)
+	if out.Profiles == nil {
+		out.Profiles = []ProfileInfo{}
+	}
+	if out.OllamaModels == nil {
+		out.OllamaModels = []OllamaModelInfo{}
+	}
+	return json.Marshal(out)
+}
+
+// SessionCompactParams is the params payload for `session.compact`.
+type SessionCompactParams struct {
+	SessionID    string `json:"sessionId"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// SessionCompactResult is the result payload for `session.compact`.
+type SessionCompactResult struct {
+	Compacted             bool   `json:"compacted"`
+	SessionID             string `json:"sessionId"`
+	CompactedThroughSeq   int64  `json:"compactedThroughSeq"`
+	Summary               string `json:"summary,omitempty"`
+	EstimatedTokensBefore int64  `json:"estimatedTokensBefore"`
+	EstimatedTokensAfter  int64  `json:"estimatedTokensAfter"`
+}
+
+// SessionDiffParams is the params payload for `session.diff`.
+type SessionDiffParams struct {
+	SessionID string `json:"sessionId"`
+	MaxBytes  int    `json:"maxBytes,omitempty"`
+}
+
+// DiffFileSummary summarizes a file changed in `session.diff`.
+type DiffFileSummary struct {
+	Path       string `json:"path"`
+	Status     string `json:"status"`
+	BytesDelta int64  `json:"bytesDelta,omitempty"`
+}
+
+// SessionDiffResult is the result payload for `session.diff`.
+type SessionDiffResult struct {
+	SessionID string            `json:"sessionId"`
+	Source    string            `json:"source"`
+	Diff      string            `json:"diff"`
+	Truncated bool              `json:"truncated"`
+	Files     []DiffFileSummary `json:"files"`
+}
+
+// MarshalJSON ensures nil Files serializes as `[]`.
+func (r SessionDiffResult) MarshalJSON() ([]byte, error) {
+	type alias SessionDiffResult
+	out := alias(r)
+	if out.Files == nil {
+		out.Files = []DiffFileSummary{}
+	}
+	return json.Marshal(out)
+}
+
+// SessionRewindParams is the params payload for `session.rewind`.
+type SessionRewindParams struct {
+	SessionID string `json:"sessionId"`
+	Turns     int    `json:"turns,omitempty"`
+	Force     bool   `json:"force,omitempty"`
+}
+
+// RewindConflict describes an external file modification blocking rewind without force.
+type RewindConflict struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// SessionRewindResult is the result payload for `session.rewind`.
+type SessionRewindResult struct {
+	SessionID     string           `json:"sessionId"`
+	RewoundTurns  int              `json:"rewoundTurns"`
+	TargetTurnID  string           `json:"targetTurnId,omitempty"`
+	RewoundToSeq  int64            `json:"rewoundToSeq"`
+	RestoredFiles []string         `json:"restoredFiles"`
+	DeletedFiles  []string         `json:"deletedFiles"`
+	Conflicts     []RewindConflict `json:"conflicts,omitempty"`
+}
+
+// MarshalJSON ensures nil RestoredFiles/DeletedFiles serialize as `[]`.
+func (r SessionRewindResult) MarshalJSON() ([]byte, error) {
+	type alias SessionRewindResult
+	out := alias(r)
+	if out.RestoredFiles == nil {
+		out.RestoredFiles = []string{}
+	}
+	if out.DeletedFiles == nil {
+		out.DeletedFiles = []string{}
+	}
+	return json.Marshal(out)
 }

@@ -46,11 +46,38 @@ vask auth status
 To use a local OpenAI-compatible server such as **Ollama** or **vLLM** (no API key required):
 
 ```bash
+# Discover local Ollama models and configured profiles
+vask models
+
+# Start TUI (auto-selects installed Ollama model if default qwen2.5-coder:32b is absent)
+vask
+
+# Or target a specific endpoint/model explicitly
 export VASK_OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-vask --provider coding --model qwen2.5-coder:32b
+vask --provider coding --model llama3.2
 ```
 
-### 2. Run Interactive TUI
+### 2. Configuration (`vask.toml`) & `AGENTS.md`
+
+Configuration loads with precedence: **CLI flags > workspace `.vask.toml` > `~/.config/vask/vask.toml` > built-in defaults**.
+
+```toml
+provider = "coding"
+model = ""
+approval_mode = "ask"               # "ask" | "auto"
+ollama_base_url = "http://127.0.0.1:11434"
+auto_compact_tokens = 24000         # 0 disables auto-compaction
+agents_md_max_bytes = 32768         # total byte cap for user + workspace AGENTS.md
+
+[profiles.local-fast]
+provider = "openai_compat"
+model = "llama3.2"
+local_only = true
+```
+
+Optional `~/.config/vask/AGENTS.md` and workspace `AGENTS.md` (read strictly via `vask-runner` `fs.read` for path containment) are auto-loaded up to `agents_md_max_bytes`.
+
+### 3. Run Interactive TUI
 
 `vask` automatically starts `vaskd` in the background (logged to `$XDG_STATE_HOME/vask/vaskd.log` or `~/.local/state/vask/vaskd.log`) unless `--no-autostart` is passed:
 
@@ -69,18 +96,21 @@ vask --provider fast --model gemini-2.5-flash --approval ask
 - `Ctrl+R` — Expand/collapse muted reasoning output
 - `Ctrl+D` — Detach cleanly (`session.detach`) without stopping an active daemon turn
 - Approval prompt: `a` (Allow once), `s` (Allow for session — disabled on Tier 2), `d` (Deny)
-- Slash commands: `/help`, `/sessions`, `/model <provider>/<model>`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+- Slash commands: `/help`, `/sessions`, `/models`, `/model <provider>/<model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
 
-### 3. Headless Mode, Sessions & Daemon Management
+### 4. Headless Mode, Sessions & Daemon Management
 
 ```bash
 # Single-turn headless execution (text, json, or ndjson)
 vask -p "Summarize the repository layout" --output-format text
 vask -p "Run tests and fix failures" --approval auto --output-format ndjson
 
-# List persisted sessions and reattach with full event replay
+# List persisted sessions, inspect diffs, rewind checkpoints, and reattach
 vask sessions
+vask diff <session-id>
+vask rewind <session-id> --turns 1
 vask attach <session-id> --after-seq 0
+vask models
 
 # Manage the background daemon and vault lock state
 vask daemon status

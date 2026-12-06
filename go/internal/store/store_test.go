@@ -33,8 +33,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(versions) != 1 || versions[0] != 1 {
-		t.Fatalf("applied migrations = %v, want [1]", versions)
+	if len(versions) != 2 || versions[0] != 1 || versions[1] != 2 {
+		t.Fatalf("applied migrations = %v, want [1 2]", versions)
 	}
 
 	sess, err := s.CreateSession(ctx, CreateSessionParams{
@@ -79,8 +79,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations after reopen: %v", err)
 	}
-	if len(versions2) != 1 || versions2[0] != 1 {
-		t.Fatalf("applied migrations after reopen = %v, want [1]", versions2)
+	if len(versions2) != 2 || versions2[0] != 1 || versions2[1] != 2 {
+		t.Fatalf("applied migrations after reopen = %v, want [1 2]", versions2)
 	}
 }
 
@@ -360,5 +360,82 @@ func TestStoreTurnsAndApprovals(t *testing.T) {
 	pendingAfter, _ := s.ListPendingApprovals(ctx, sess.SessionID)
 	if len(pendingAfter) != 0 {
 		t.Fatalf("expected 0 pending approvals after recovery, got %+v", pendingAfter)
+	}
+}
+
+func TestStoreTurnFileSnapshotsPreserveFirstBeforeStateAndAuditLog(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "snap.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	sess, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn1 := NewID("trn")
+	if err := s.CreateTurn(ctx, Turn{
+		TurnID:    turn1,
+		SessionID: sess.SessionID,
+		OpID:      NewID("op"),
+		Prompt:    "edit foo.txt twice",
+	}); err != nil {
+		t.Fatalf("CreateTurn: %v", err)
+	}
+
+	bSHA1 := "sha_v1"
+	bContent1 := "v1\n"
+	aSHA1 := "sha_v2"
+	if err := s.RecordTurnFileSnapshot(ctx, TurnFileSnapshot{
+		SessionID:     sess.SessionID,
+		TurnID:        turn1,
+		SeqOrder:      1,
+		Path:          "foo.txt",
+		ExistedBefore: true,
+		BeforeSHA256:  &bSHA1,
+		BeforeContent: &bContent1,
+		AfterExisted:  true,
+		AfterSHA256:   &aSHA1,
+	}); err != nil {
+		t.Fatalf("RecordTurnFileSnapshot(1): %v", err)
+	}
+
+	// Second patch to same file in same turn must preserve v1 as before_* and update after_* to v3.
+	bSHA2 := "sha_v2"
+	bContent2 := "v2\n"
+	aSHA2 := "sha_v3"
+	if err := s.RecordTurnFileSnapshot(ctx, TurnFileSnapshot{
+		SessionID:     sess.SessionID,
+		TurnID:        turn1,
+		SeqOrder:      2,
+		Path:          "foo.txt",
+		ExistedBefore: true,
+		BeforeSHA256:  &bSHA2,
+		BeforeContent: &bContent2,
+		AfterExisted:  true,
+		AfterSHA256:   &aSHA2,
+	}); err != nil {
+		t.Fatalf("RecordTurnFileSnapshot(2): %v", err)
+	}
+
+	active, err := s.ListActiveTurnFileSnapshots(ctx, sess.SessionID)
+	if err != nil || len(active) != 1 {
+		t.Fatalf("ListActiveTurnFileSnapshots = (%+v, %v)", active, err)
+	}
+	if active[0].BeforeContent == nil || *active[0].BeforeContent != "v1\n" {
+		t.Fatalf("expected original before_content v1, got %+v", active[0].BeforeContent)
+	}
+	if active[0].AfterSHA256 == nil || *active[0].AfterSHA256 != "sha_v3" {
+		t.Fatalf("expected updated after_sha256 sha_v3, got %+v", active[0].AfterSHA256)
+	}
+
+	if err := s.MarkTurnFileSnapshotsRewound(ctx, sess.SessionID, []string{turn1}); err != nil {
+		t.Fatalf("MarkTurnFileSnapshotsRewound: %v", err)
+	}
+	activeAfter, err := s.ListActiveTurnFileSnapshots(ctx, sess.SessionID)
+	if err != nil || len(activeAfter) != 0 {
+		t.Fatalf("expected 0 active snapshots after rewind, got %+v", activeAfter)
 	}
 }

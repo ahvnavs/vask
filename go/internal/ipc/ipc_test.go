@@ -446,6 +446,46 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 			var p DaemonHeartbeatParams
 			mustUnmarshalStrict(t, frame.Params, &p)
 			rebuilt, err = NewNotification(frame.Method, p)
+		case 25:
+			assertKind(t, kind, FrameRequest)
+			var p ModelsListParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 26:
+			assertKind(t, kind, FrameResponse)
+			var r ModelsListResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 27:
+			assertKind(t, kind, FrameRequest)
+			var p SessionCompactParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 28:
+			assertKind(t, kind, FrameResponse)
+			var r SessionCompactResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 29:
+			assertKind(t, kind, FrameRequest)
+			var p SessionDiffParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 30:
+			assertKind(t, kind, FrameResponse)
+			var r SessionDiffResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 31:
+			assertKind(t, kind, FrameRequest)
+			var p SessionRewindParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 32:
+			assertKind(t, kind, FrameResponse)
+			var r SessionRewindResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
 		default:
 			t.Fatalf("unexpected line %d", lineCount)
 		}
@@ -461,8 +501,8 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("scan client/frames.ndjson: %v", err)
 	}
-	if lineCount != 24 {
-		t.Fatalf("expected 24 lines in client/frames.ndjson, got %d", lineCount)
+	if lineCount != 32 {
+		t.Fatalf("expected 32 lines in client/frames.ndjson, got %d", lineCount)
 	}
 }
 

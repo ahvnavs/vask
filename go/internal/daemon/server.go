@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/store"
@@ -36,9 +38,11 @@ type Config struct {
 	ConfigDir            string
 	RunnerBin            string
 	AllowDegradedSandbox bool
+	OllamaBaseURL        string
 	OpenAIBaseURL        string
 	GeminiBaseURL        string
 	AllowEnvFallback     bool
+	HTTPClient           *http.Client
 }
 
 type violationNotice struct {
@@ -131,12 +135,30 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		clients:              make(map[*clientConn]struct{}),
 	}
 
-	d.router = llm.NewRouter(llm.RouterConfig{
+	baseCfg, err := config.Load(cfg.ConfigDir, "", config.CLIOverrides{
+		OllamaBaseURL:    cfg.OllamaBaseURL,
+		HasOllamaBaseURL: cfg.OllamaBaseURL != "",
 		OpenAIBaseURL:    cfg.OpenAIBaseURL,
+		HasOpenAIBaseURL: cfg.OpenAIBaseURL != "",
 		GeminiBaseURL:    cfg.GeminiBaseURL,
+		HasGeminiBaseURL: cfg.GeminiBaseURL != "",
+	})
+	if err != nil {
+		_ = st.Close()
+		_ = vlt.Close()
+		cancel()
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+
+	d.router = llm.NewRouter(llm.RouterConfig{
+		OpenAIBaseURL:    baseCfg.EffectiveOpenAIBaseURL(),
+		GeminiBaseURL:    baseCfg.GeminiBaseURL,
+		DefaultModel:     baseCfg.Model,
 		AllowEnvFallback: cfg.AllowEnvFallback,
+		HTTPClient:       cfg.HTTPClient,
 		Vault:            vlt,
 		Redactor:         red,
+		Profiles:         baseCfg.ToLLMOverrides().Profiles,
 	})
 
 	d.runners = NewRunnerPool(ctx, cfg.RunnerBin, cfg.AllowDegradedSandbox, d.handleSandboxViolation)
@@ -344,14 +366,17 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		return
 	}
 
+	connCtx, connCancel := context.WithCancel(d.ctx)
 	cc := &clientConn{
-		daemon:   d,
-		conn:     unixConn,
-		reader:   ipc.NewNDJSONReader(unixConn),
-		writer:   ipc.NewNDJSONWriter(unixConn),
-		outbound: make(chan *ipc.Frame, clientOutboundBufferSize),
-		done:     make(chan struct{}),
-		subs:     make(map[string]*clientSubscription),
+		daemon:     d,
+		conn:       unixConn,
+		reader:     ipc.NewNDJSONReader(unixConn),
+		writer:     ipc.NewNDJSONWriter(unixConn),
+		outbound:   make(chan *ipc.Frame, clientOutboundBufferSize),
+		done:       make(chan struct{}),
+		connCtx:    connCtx,
+		connCancel: connCancel,
+		subs:       make(map[string]*clientSubscription),
 	}
 
 	d.clientsMu.Lock()
@@ -403,9 +428,11 @@ type clientConn struct {
 	reader *ipc.NDJSONReader
 	writer *ipc.NDJSONWriter
 
-	outbound  chan *ipc.Frame
-	done      chan struct{}
-	closeOnce sync.Once
+	outbound   chan *ipc.Frame
+	done       chan struct{}
+	connCtx    context.Context
+	connCancel context.CancelFunc
+	closeOnce  sync.Once
 
 	mu          sync.Mutex
 	initialized bool
@@ -414,6 +441,9 @@ type clientConn struct {
 
 func (cc *clientConn) close() {
 	cc.closeOnce.Do(func() {
+		if cc.connCancel != nil {
+			cc.connCancel()
+		}
 		close(cc.done)
 		_ = cc.conn.Close()
 
@@ -639,6 +669,10 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			sendErr(ipc.CodeInvalidParams, "key must not be empty")
 			return
 		}
+		if strings.TrimSpace(params.Value) == "" {
+			sendErr(ipc.CodeInvalidParams, "secret value must not be empty")
+			return
+		}
 		if err := cc.daemon.vault.Set(params.Key, params.Value); err != nil {
 			if errors.Is(err, vault.ErrVaultLocked) {
 				sendErr(ipc.CodeVaultLocked, err.Error())
@@ -659,22 +693,98 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			sendErr(ipc.CodeInvalidParams, "workspaceRoot must not be empty")
 			return
 		}
-		sess, err := cc.daemon.store.CreateSession(ctx, store.CreateSessionParams{
-			Title:           params.Title,
-			WorkspaceRoot:   params.WorkspaceRoot,
-			ProviderProfile: params.ProviderProfile,
-			Model:           params.Model,
-			ApprovalPolicy:  params.ApprovalPolicy,
-		})
-		if err != nil {
-			sendErr(ipc.CodeInternalError, err.Error())
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 15*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.createSession(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "models.list":
+		var params ipc.ModelsListParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
 			return
 		}
-		sendOK(ipc.SessionCreateResult{
-			SessionID: sess.SessionID,
-			Status:    sess.Status,
-			LastSeq:   sess.LastSeq,
-		})
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 10*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.listModels(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "session.compact":
+		var params ipc.SessionCompactParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if params.SessionID == "" {
+			sendErr(ipc.CodeInvalidParams, "sessionId must not be empty")
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 120*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.compactSession(reqCtx, params.SessionID, params.Instructions, false, "", "")
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "session.diff":
+		var params ipc.SessionDiffParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.sessionDiff(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "session.rewind":
+		var params ipc.SessionRewindParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.sessionRewind(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
 
 	case "session.list":
 		var params ipc.SessionListParams
@@ -743,6 +853,9 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 				Status:           sess.Status,
 				LastSeq:          sess.LastSeq,
 				PendingApprovals: toPendingSummaries(pending),
+				ProviderProfile:  sess.ProviderProfile,
+				Model:            sess.Model,
+				ApprovalPolicy:   sess.ApprovalPolicy,
 			})
 			return
 		}
@@ -778,6 +891,9 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			Status:           sub.Session.Status,
 			LastSeq:          sub.Session.LastSeq,
 			PendingApprovals: toPendingSummaries(sub.PendingApprovals),
+			ProviderProfile:  sub.Session.ProviderProfile,
+			Model:            sub.Session.Model,
+			ApprovalPolicy:   sub.Session.ApprovalPolicy,
 		})
 
 		if !cc.daemon.tryGo(func() {
@@ -1110,6 +1226,159 @@ func (d *Daemon) decideApproval(ctx context.Context, params ipc.ApprovalDecidePa
 	return &ipc.ApprovalDecideResult{
 		Accepted:   true,
 		ApprovalID: resolved.ApprovalID,
+	}, nil
+}
+
+func (d *Daemon) loadWorkspaceConfig(workspaceRoot string) (config.Config, error) {
+	return config.Load(d.cfg.ConfigDir, workspaceRoot, config.CLIOverrides{
+		OllamaBaseURL:    d.cfg.OllamaBaseURL,
+		HasOllamaBaseURL: d.cfg.OllamaBaseURL != "",
+		OpenAIBaseURL:    d.cfg.OpenAIBaseURL,
+		HasOpenAIBaseURL: d.cfg.OpenAIBaseURL != "",
+		GeminiBaseURL:    d.cfg.GeminiBaseURL,
+		HasGeminiBaseURL: d.cfg.GeminiBaseURL != "",
+	})
+}
+
+func isLocalOpenAICompatProfile(cfg config.Config, profile string) bool {
+	if p, ok := cfg.Profiles[profile]; ok {
+		return p.Provider == "" || p.Provider == string(llm.ProviderOpenAICompat)
+	}
+	return profile == "" || profile == "coding" || profile == "local-only"
+}
+
+func (d *Daemon) resolveSessionDefaults(ctx context.Context, cfg config.Config, reqProfile, reqModel string) (profile, model string) {
+	profile = strings.TrimSpace(reqProfile)
+	if profile == "" {
+		profile = cfg.Provider
+	}
+	if profile == "" {
+		profile = config.DefaultProvider
+	}
+
+	model = strings.TrimSpace(reqModel)
+	if model != "" {
+		return profile, model
+	}
+
+	// If profile matches config's default provider and an explicit model was configured, use it.
+	if cfg.ExplicitModel && strings.TrimSpace(cfg.Model) != "" && (reqProfile == "" || profile == cfg.Provider) {
+		return profile, cfg.Model
+	}
+	if p, ok := cfg.Profiles[profile]; ok && strings.TrimSpace(p.Model) != "" {
+		model = p.Model
+	}
+
+	// Smart local default fallback when no explicit model override is set for a local Ollama profile.
+	if !cfg.HasExplicitModelForProfile(profile) && isLocalOpenAICompatProfile(cfg, profile) {
+		baseURL := cfg.EffectiveOpenAIBaseURL()
+		if p, ok := cfg.Profiles[profile]; ok && strings.TrimSpace(p.BaseURL) != "" {
+			baseURL = p.BaseURL
+		}
+		if models, reachable, err := llm.DiscoverOllamaModels(ctx, baseURL, d.cfg.HTTPClient); err == nil && reachable && len(models) > 0 {
+			preferred := model
+			if preferred == "" {
+				preferred = "qwen2.5-coder:32b"
+			}
+			if selected := llm.SelectFallbackOllamaModel(models, preferred); selected != "" {
+				model = selected
+			}
+		}
+	}
+	return profile, model
+}
+
+func (d *Daemon) createSession(ctx context.Context, params ipc.SessionCreateParams) (*ipc.SessionCreateResult, *ipc.RPCError) {
+	cfg, err := d.loadWorkspaceConfig(params.WorkspaceRoot)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+	}
+
+	profile, model := d.resolveSessionDefaults(ctx, cfg, params.ProviderProfile, params.Model)
+	approval := strings.TrimSpace(params.ApprovalPolicy)
+	if approval == "" {
+		approval = cfg.ApprovalMode
+	}
+
+	sess, err := d.store.CreateSession(ctx, store.CreateSessionParams{
+		Title:           params.Title,
+		WorkspaceRoot:   params.WorkspaceRoot,
+		ProviderProfile: profile,
+		Model:           model,
+		ApprovalPolicy:  approval,
+	})
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+	return &ipc.SessionCreateResult{
+		SessionID:       sess.SessionID,
+		Status:          sess.Status,
+		LastSeq:         sess.LastSeq,
+		ProviderProfile: sess.ProviderProfile,
+		Model:           sess.Model,
+		ApprovalPolicy:  sess.ApprovalPolicy,
+	}, nil
+}
+
+func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, *ipc.RPCError) {
+	cfg, err := d.loadWorkspaceConfig(params.WorkspaceRoot)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+	}
+
+	ollamaURL := llm.NormalizeOllamaBaseURL(cfg.OllamaBaseURL)
+	models, reachable, probeErr := llm.DiscoverOllamaModels(ctx, ollamaURL, d.cfg.HTTPClient)
+
+	defaultProfile, defaultModel := d.resolveSessionDefaults(ctx, cfg, "", "")
+	if defaultModel == "" {
+		if p, ok := cfg.Profiles[defaultProfile]; ok {
+			defaultModel = p.Model
+		}
+	}
+
+	profiles := make([]ipc.ProfileInfo, 0, len(cfg.Profiles))
+	for _, name := range cfg.SortedProfileNames() {
+		p := cfg.Profiles[name]
+		baseURL := p.BaseURL
+		if baseURL == "" {
+			if p.Provider == string(llm.ProviderGemini) {
+				baseURL = cfg.GeminiBaseURL
+			} else {
+				baseURL = cfg.EffectiveOpenAIBaseURL()
+			}
+		}
+		profiles = append(profiles, ipc.ProfileInfo{
+			Name:      name,
+			Provider:  p.Provider,
+			Model:     p.Model,
+			BaseURL:   baseURL,
+			LocalOnly: p.LocalOnly,
+			Default:   name == defaultProfile,
+		})
+	}
+
+	ollamaInfos := make([]ipc.OllamaModelInfo, 0, len(models))
+	for _, m := range models {
+		ollamaInfos = append(ollamaInfos, ipc.OllamaModelInfo{
+			Name:       m.Name,
+			Size:       m.Size,
+			ModifiedAt: m.ModifiedAt,
+		})
+	}
+
+	errMsg := ""
+	if probeErr != nil && !reachable {
+		errMsg = probeErr.Error()
+	}
+
+	return &ipc.ModelsListResult{
+		DefaultProfile:  defaultProfile,
+		DefaultModel:    defaultModel,
+		OllamaBaseURL:   ollamaURL,
+		OllamaReachable: reachable,
+		OllamaError:     errMsg,
+		Profiles:        profiles,
+		OllamaModels:    ollamaInfos,
 	}, nil
 }
 

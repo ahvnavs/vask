@@ -665,3 +665,49 @@ fn grandchild_holding_stdout_is_killed_on_timeout_and_deep_regex_rejected() {
         "expected timed_out=true when grandchild kept stdout open: {exec_res:?}"
     );
 }
+
+#[test]
+fn health_flag_reports_all_sandbox_capabilities() {
+    let bin = env!("CARGO_BIN_EXE_vask-runner");
+    let out = std::process::Command::new(bin)
+        .arg("--health")
+        .output()
+        .expect("run vask-runner --health");
+    assert!(
+        out.status.success(),
+        "vask-runner --health exited with {:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for token in [
+        "ok vask-runner=",
+        "ipc=1.0",
+        "landlockAbi=",
+        "seccomp=",
+        "gitReadOnlyProtected=",
+        "netNamespace=",
+    ] {
+        assert!(
+            stdout.contains(token),
+            "expected {token:?} in --health output, got: {stdout:?}"
+        );
+    }
+    let fields: std::collections::HashMap<&str, &str> = stdout
+        .split_whitespace()
+        .filter_map(|tok| tok.split_once('='))
+        .collect();
+    assert!(
+        fields
+            .get("landlockAbi")
+            .and_then(|v| v.parse::<i32>().ok())
+            .is_some(),
+        "landlockAbi must parse as integer: {stdout:?}"
+    );
+    for bool_key in ["seccomp", "gitReadOnlyProtected", "netNamespace"] {
+        assert!(
+            matches!(fields.get(bool_key).copied(), Some("true" | "false")),
+            "{bool_key} must be true or false: {stdout:?}"
+        );
+    }
+}

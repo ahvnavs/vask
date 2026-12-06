@@ -74,6 +74,11 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
 - `auth.unlock`: Params `{ "passphrase": string }`. Returns `{ "unlocked": true }`.
 - `auth.set` (alias `secret.set`): Params `{ "key": string, "value": string }`. Returns `{ "stored": true }`. **Secret values are never returned in any RPC response or event.**
 
+#### `models.list` (Request: Client -> Daemon)
+Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) plus live local Ollama model discovery (`GET <ollama_base_url>/api/tags`, 1.5s timeout).
+- Params: `{ "workspaceRoot"?: string }`
+- Result: `{ "defaultProfile": string, "defaultModel": string, "ollamaBaseUrl": string, "ollamaReachable": boolean, "ollamaError"?: string, "profiles": [{ "name", "provider", "model", "baseUrl"?, "localOnly"?, "default"? }], "ollamaModels": [{ "name", "size"?, "modifiedAt"? }] }`
+
 ---
 
 ### 2.2 Session & Op Lifecycle
@@ -93,7 +98,7 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
   }
 }
 ```
-**Result:** `{ "sessionId": "ses_01J...", "status": "idle", "lastSeq": 1 }`
+**Result:** `{ "sessionId": "ses_01J...", "status": "idle", "lastSeq": 1, "providerProfile"?: "coding", "model"?: "qwen2.5-coder:32b", "approvalPolicy"?: "ask" }`
 
 #### `session.attach` (Request: Client -> Daemon)
 Attaches the client to a session for replay + live streaming.
@@ -124,9 +129,12 @@ Attaches the client to a session for replay + live streaming.
 ```
 Following `session.attach` with `subscribe: true`, `vaskd` emits `event.emitted` notifications for all stored events with `seq > afterSeq`, then streams live events seamlessly.
 
-#### `session.detach` / `session.list` (Requests: Client -> Daemon)
+#### `session.detach` / `session.list` / `session.compact` / `session.diff` / `session.rewind` (Requests: Client -> Daemon)
 - `session.detach`: Params `{ "sessionId": string }`. Unsubscribes this client connection **without interrupting the running turn**.
 - `session.list`: Params `{ "limit"?: number, "status"?: string }`. Returns `{ "sessions": [{ "sessionId", "title", "workspaceRoot", "status", "lastSeq", "updatedAt" }] }`.
+- `session.compact`: Params `{ "sessionId": string, "instructions"?: string }`. Summarizes older completed turns using the active LLM provider into a durable `session.compacted` event without splitting tool-call/result pairs or dropping recent `thoughtSignature` metadata. Returns `{ "compacted": boolean, "sessionId": string, "compactedThroughSeq": number, "summary"?: string, "estimatedTokensBefore": number, "estimatedTokensAfter": number }`.
+- `session.diff`: Params `{ "sessionId": string, "maxBytes"?: number }`. Returns a bounded unified diff comparing pre-patch turn snapshots against current workspace files (or read-only `git diff` fallback): `{ "sessionId": string, "source": "snapshots" | "git" | "none", "diff": string, "truncated": boolean, "files": [{ "path", "status", "bytesDelta"? }] }`.
+- `session.rewind`: Params `{ "sessionId": string, "turns"?: number, "force"?: boolean }`. Reverts workspace edits patched after the target turn via `vask-runner` `fs.patch` (failing with `-32022` `ERR_PATCH_CONFLICT` if externally modified unless `force: true`) and appends a durable `session.rewound` event. Returns `{ "sessionId": string, "rewoundTurns": number, "targetTurnId"?: string, "rewoundToSeq": number, "restoredFiles": string[], "deletedFiles": string[], "conflicts"?: [{ "path", "reason" }] }`.
 
 #### `turn.submit` (Request: Client -> Daemon)
 Enqueues a user `Op` onto the session's actor queue.
@@ -216,6 +224,8 @@ Every session state transition uses one canonical envelope:
 | `turn.usage` | `{ "inputTokens", "outputTokens", "cachedTokens", "provider", "model" }` | Token usage accounting |
 | `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly |
 | `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted |
+| `session.compacted` | `{ "compactedThroughSeq", "summary", "estimatedTokensBefore", "estimatedTokensAfter" }` | Older turns compacted into summary while preserving immutable event log |
+| `session.rewound` | `{ "rewoundTurns", "targetTurnId"?, "rewoundToSeq", "restoredFiles"?, "deletedFiles"? }` | Active LLM context and workspace edits rewound to checkpoint |
 | `security.warning` | `{ "code", "message", "degradedCapabilities": string[] }` | Emitted when `--allow-degraded-sandbox` is active or a sandbox feature degrades |
 
 #### `daemon.heartbeat` (Notification: Daemon -> Client)

@@ -31,11 +31,13 @@ fn main() -> ExitCode {
     if show_health {
         let probe = vask_sandbox::probe_sandbox();
         println!(
-            "ok vask-runner={} ipc={} landlockAbi={} seccomp={}",
+            "ok vask-runner={} ipc={} landlockAbi={} seccomp={} gitReadOnlyProtected={} netNamespace={}",
             env!("CARGO_PKG_VERSION"),
             PROTOCOL_VERSION,
             probe.capabilities.landlock_abi,
-            probe.capabilities.seccomp
+            probe.capabilities.seccomp,
+            probe.capabilities.git_read_only_protected,
+            probe.capabilities.net_namespace
         );
         return ExitCode::SUCCESS;
     }

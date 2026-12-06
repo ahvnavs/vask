@@ -170,8 +170,22 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth set failed: %v\nstdout: %s\nstderr: %s", err, out, errOut)
 	}
+	if !strings.Contains(out, "Stored GEMINI_API_KEY in vault.") {
+		t.Fatalf("expected concise confirmation in stdout, got %q", out)
+	}
 	if strings.Contains(out, vaultSecret) || strings.Contains(errOut, vaultSecret) {
 		t.Fatalf("auth set leaked secret to output!")
+	}
+
+	// Empty and whitespace-only secrets must be rejected with non-zero exit code.
+	for _, badSecret := range []string{"", "   \t  \n"} {
+		_, badErrOut, badErr := runVask(badSecret, "auth", "set", "gemini", "--socket", sockPath)
+		if badErr == nil {
+			t.Fatalf("expected auth set to reject empty/whitespace secret %q", badSecret)
+		}
+		if !strings.Contains(badErrOut, "empty") {
+			t.Fatalf("expected clear empty-secret error, got %q", badErrOut)
+		}
 	}
 
 	out, errOut, err = runVask("", "auth", "status", "--socket", sockPath)
@@ -280,7 +294,46 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		t.Fatalf("expected clear non-interactive approval error message, got stderr=%q", errOut)
 	}
 
-	// 7. Stop daemon cleanly via `vask daemon stop`.
+	// 7. Verify `vask models`, `vask diff`, and `vask rewind`.
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"models":[{"name":"llama3.2:latest","size":2019393189}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollamaSrv.Close()
+
+	modelsWS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modelsWS, ".vask.toml"), []byte(fmt.Sprintf("ollama_base_url = %q\n", ollamaSrv.URL)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modelsOut, errOut, err := runVask("", "models", "--socket", sockPath, "--no-autostart", "--workspace", modelsWS)
+	if err != nil {
+		t.Fatalf("vask models failed: %v\nstdout: %s\nstderr: %s", err, modelsOut, errOut)
+	}
+	if !strings.Contains(modelsOut, "llama3.2:latest") || !strings.Contains(modelsOut, "coding") {
+		t.Fatalf("expected llama3.2:latest and coding profile in vask models output, got:\n%s", modelsOut)
+	}
+
+	diffOut, errOut, err := runVask("", "diff", sessID, "--socket", sockPath, "--no-autostart")
+	if err != nil {
+		t.Fatalf("vask diff failed: %v\nstdout: %s\nstderr: %s", err, diffOut, errOut)
+	}
+	if !strings.Contains(diffOut, "+created via vask -p") {
+		t.Fatalf("expected cli_note.txt diff output, got:\n%s", diffOut)
+	}
+
+	rewindOut, errOut, err := runVask("", "rewind", sessID, "--turns", "2", "--socket", sockPath, "--no-autostart")
+	if err != nil {
+		t.Fatalf("vask rewind failed: %v\nstdout: %s\nstderr: %s", err, rewindOut, errOut)
+	}
+	if _, statErr := os.Stat(filepath.Join(wsDir, "cli_note.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected cli_note.txt deleted after vask rewind, stat err=%v", statErr)
+	}
+
+	// 8. Stop daemon cleanly via `vask daemon stop`.
 	out, errOut, err = runVask("", "daemon", "stop", "--socket", sockPath)
 	if err != nil || !strings.Contains(out, "vaskd stopped") {
 		t.Fatalf("daemon stop failed: err=%v out=%q errOut=%q", err, out, errOut)

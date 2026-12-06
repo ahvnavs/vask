@@ -19,8 +19,9 @@ func main() {
 	configDir := flag.String("config-dir", "", "Vault configuration directory (default $XDG_CONFIG_HOME/vask, or <data-dir>/config when --data-dir is set)")
 	runnerBin := flag.String("runner-bin", "", "Path to vask-runner executable")
 	allowDegraded := flag.Bool("allow-degraded-sandbox", false, "Allow degraded sandbox execution when kernel lacks Landlock/seccomp")
-	openAIBaseURL := flag.String("openai-base-url", os.Getenv("VASK_OPENAI_BASE_URL"), "Base URL for OpenAI-compatible provider")
-	geminiBaseURL := flag.String("gemini-base-url", os.Getenv("VASK_GEMINI_BASE_URL"), "Base URL for native Gemini provider")
+	ollamaBaseURL := flag.String("ollama-base-url", "", "Base URL for local Ollama discovery/API")
+	openAIBaseURL := flag.String("openai-base-url", "", "Base URL for OpenAI-compatible provider")
+	geminiBaseURL := flag.String("gemini-base-url", "", "Base URL for native Gemini provider")
 	allowEnvFallback := flag.Bool("allow-env-fallback", false, "Allow reading OPENAI_API_KEY / GEMINI_API_KEY from environment if missing in vault")
 	showVersion := flag.Bool("version", false, "print vaskd version and exit")
 	showHealth := flag.Bool("health", false, "print vaskd daemon health status and exit")
@@ -49,6 +50,7 @@ func main() {
 		ConfigDir:            resolvedConfigDir,
 		RunnerBin:            *runnerBin,
 		AllowDegradedSandbox: *allowDegraded,
+		OllamaBaseURL:        *ollamaBaseURL,
 		OpenAIBaseURL:        *openAIBaseURL,
 		GeminiBaseURL:        *geminiBaseURL,
 		AllowEnvFallback:     *allowEnvFallback,

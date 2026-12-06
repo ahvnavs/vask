@@ -381,6 +381,42 @@ func (c *Client) AuthUnlock(ctx context.Context, passphrase string) (*ipc.AuthUn
 	return &res, nil
 }
 
+// ModelsList queries configured profiles and live Ollama model discovery.
+func (c *Client) ModelsList(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, error) {
+	var res ipc.ModelsListResult
+	if err := c.Call(ctx, "models.list", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SessionCompact summarizes older turns of a session into a durable compaction event.
+func (c *Client) SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
+	var res ipc.SessionCompactResult
+	if err := c.Call(ctx, "session.compact", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SessionDiff returns a bounded unified diff of workspace edits in a session.
+func (c *Client) SessionDiff(ctx context.Context, params ipc.SessionDiffParams) (*ipc.SessionDiffResult, error) {
+	var res ipc.SessionDiffResult
+	if err := c.Call(ctx, "session.diff", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SessionRewind reverts workspace edits and truncates active LLM context back by N turns.
+func (c *Client) SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error) {
+	var res ipc.SessionRewindResult
+	if err := c.Call(ctx, "session.rewind", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // DefaultSocketPath returns the default vaskd UDS path per docs/SPEC-IPC.md.
 func DefaultSocketPath() string {
 	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {

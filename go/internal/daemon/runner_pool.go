@@ -64,6 +64,9 @@ func (p *RunnerPool) Acquire(ctx context.Context, workspaceRoot string) (client 
 	if err := p.daemonCtx.Err(); err != nil {
 		return nil, nil, false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
 	absRoot, err := filepath.Abs(workspaceRoot)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("resolve workspaceRoot %q: %w", workspaceRoot, err)
@@ -76,9 +79,12 @@ func (p *RunnerPool) Acquire(ctx context.Context, workspaceRoot string) (client 
 	if err := p.daemonCtx.Err(); err != nil {
 		return nil, nil, false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
 
 	if slot.runner != nil {
-		pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		pingCtx, cancel := context.WithTimeout(p.daemonCtx, 2*time.Second)
 		_, pingErr := slot.runner.client.Ping(pingCtx)
 		cancel()
 		if pingErr == nil {

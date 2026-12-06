@@ -410,6 +410,7 @@ fn supervise_process_group(
     let mut st = handle.state.lock().unwrap_or_else(|e| e.into_inner());
     let mut sigterm_sent = false;
     let mut sigterm_deadline: Option<Instant> = None;
+    let mut cancel_clamped = false;
 
     loop {
         if (st.finished.is_some() || st.wait_failed) && st.active_pipes == 0 {
@@ -452,9 +453,12 @@ fn supervise_process_group(
                 .unwrap_or_else(|e| e.into_inner());
             st = guard;
         } else if let Some(kill_at) = sigterm_deadline {
-            // If cancel arrived during timeout grace, honor shorter grace if requested.
-            let effective_kill_at = if st.cancel_requested {
-                kill_at.min(now + Duration::from_millis(st.cancel_grace_ms))
+            // If cancel arrived during timeout grace, clamp the deadline once.
+            let effective_kill_at = if st.cancel_requested && !cancel_clamped {
+                cancel_clamped = true;
+                let clamped = kill_at.min(now + Duration::from_millis(st.cancel_grace_ms));
+                sigterm_deadline = Some(clamped);
+                clamped
             } else {
                 kill_at
             };
@@ -491,7 +495,10 @@ fn pump_stream<R: Read, W: Write>(
     let mut utf8_carry: Vec<u8> = Vec::with_capacity(4);
 
     loop {
-        let n = match reader.read(&mut buf) {
+        let max_read = MAX_OUTPUT_CHUNK_BYTES
+            .saturating_sub(utf8_carry.len())
+            .max(1);
+        let n = match reader.read(&mut buf[..max_read]) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -516,9 +523,9 @@ fn pump_stream<R: Read, W: Write>(
         data.extend_from_slice(&buf[..reserved]);
 
         // Emit up to MAX_OUTPUT_CHUNK_BYTES; any remainder stays in utf8_carry for next iteration.
+        let mut overflow = Vec::new();
         let slice = if data.len() > MAX_OUTPUT_CHUNK_BYTES {
-            let overflow = data.split_off(MAX_OUTPUT_CHUNK_BYTES);
-            utf8_carry = overflow;
+            overflow = data.split_off(MAX_OUTPUT_CHUNK_BYTES);
             data.as_slice()
         } else {
             data.as_slice()
@@ -527,6 +534,7 @@ fn pump_stream<R: Read, W: Write>(
         match std::str::from_utf8(slice) {
             Ok(text) => {
                 emit_output_chunk(&call_id, stream, ExecEncoding::Utf8, text, &writer, &seq);
+                utf8_carry = overflow;
             }
             Err(err) => {
                 if err.error_len().is_none() && !truncated.load(Ordering::Acquire) {
@@ -544,9 +552,11 @@ fn pump_stream<R: Read, W: Write>(
                         );
                     }
                     utf8_carry.extend_from_slice(&slice[valid..]);
+                    utf8_carry.extend_from_slice(&overflow);
                 } else {
                     let b64 = base64_encode(slice);
                     emit_output_chunk(&call_id, stream, ExecEncoding::Base64, &b64, &writer, &seq);
+                    utf8_carry = overflow;
                 }
             }
         }

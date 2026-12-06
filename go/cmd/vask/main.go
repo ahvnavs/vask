@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/vask-ai/vask/internal/client"
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/tui"
 )
@@ -26,15 +27,20 @@ type commonOpts struct {
 	RunnerBin            string
 	AllowDegradedSandbox bool
 	AllowEnvFallback     bool
+	OllamaBaseURL        string
 	OpenAIBaseURL        string
 	GeminiBaseURL        string
 	NoAutostart          bool
+
+	setFlags map[string]bool
 }
 
 func defaultCommonOpts() commonOpts {
 	return commonOpts{
+		OllamaBaseURL: os.Getenv("VASK_OLLAMA_BASE_URL"),
 		OpenAIBaseURL: os.Getenv("VASK_OPENAI_BASE_URL"),
 		GeminiBaseURL: os.Getenv("VASK_GEMINI_BASE_URL"),
+		setFlags:      make(map[string]bool),
 	}
 }
 
@@ -45,6 +51,7 @@ func bindCommonFlags(fs *flag.FlagSet, o *commonOpts) {
 	fs.StringVar(&o.RunnerBin, "runner-bin", o.RunnerBin, "Path to vask-runner binary (for autostart/daemon)")
 	fs.BoolVar(&o.AllowDegradedSandbox, "allow-degraded-sandbox", o.AllowDegradedSandbox, "Allow degraded sandbox if kernel lacks Landlock/seccomp")
 	fs.BoolVar(&o.AllowEnvFallback, "allow-env-fallback", o.AllowEnvFallback, "Allow OPENAI_API_KEY / GEMINI_API_KEY env fallback in vaskd")
+	fs.StringVar(&o.OllamaBaseURL, "ollama-base-url", o.OllamaBaseURL, "Base URL for local Ollama model discovery/API")
 	fs.StringVar(&o.OpenAIBaseURL, "openai-base-url", o.OpenAIBaseURL, "Base URL for OpenAI-compatible provider")
 	fs.StringVar(&o.GeminiBaseURL, "gemini-base-url", o.GeminiBaseURL, "Base URL for native Gemini provider")
 	fs.BoolVar(&o.NoAutostart, "no-autostart", o.NoAutostart, "Fail instead of automatically starting vaskd")
@@ -58,10 +65,38 @@ func (o commonOpts) launchOptions() client.DaemonLaunchOptions {
 		RunnerBin:            o.RunnerBin,
 		AllowDegradedSandbox: o.AllowDegradedSandbox,
 		AllowEnvFallback:     o.AllowEnvFallback,
+		OllamaBaseURL:        o.OllamaBaseURL,
 		OpenAIBaseURL:        o.OpenAIBaseURL,
 		GeminiBaseURL:        o.GeminiBaseURL,
 		NoAutostart:          o.NoAutostart,
 	}
+}
+
+func (o commonOpts) resolvedConfigDir() string {
+	if strings.TrimSpace(o.ConfigDir) != "" {
+		return o.ConfigDir
+	}
+	if strings.TrimSpace(o.DataDir) != "" {
+		return filepath.Join(o.DataDir, "config")
+	}
+	return config.DefaultConfigDir()
+}
+
+func (o commonOpts) loadConfig(wsRoot string, provider string, hasProvider bool, model string, hasModel bool, approval string, hasApproval bool) (config.Config, error) {
+	return config.Load(o.resolvedConfigDir(), wsRoot, config.CLIOverrides{
+		Provider:         provider,
+		HasProvider:      hasProvider,
+		Model:            model,
+		HasModel:         model != "" && hasModel,
+		ApprovalMode:     approval,
+		HasApprovalMode:  hasApproval,
+		OllamaBaseURL:    o.OllamaBaseURL,
+		HasOllamaBaseURL: o.setFlags["ollama-base-url"],
+		OpenAIBaseURL:    o.OpenAIBaseURL,
+		HasOpenAIBaseURL: o.setFlags["openai-base-url"],
+		GeminiBaseURL:    o.GeminiBaseURL,
+		HasGeminiBaseURL: o.setFlags["gemini-base-url"],
+	})
 }
 
 func main() {
@@ -95,6 +130,9 @@ func runCLI(args []string) int {
 		}
 		return 2
 	}
+	rootFS.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
 
 	if *showVersion {
 		fmt.Printf("vask %s (ipc %s)\n", appVersion, ipc.ProtocolVersion)
@@ -116,6 +154,12 @@ func runCLI(args []string) int {
 			return runDaemonCmd(opts, rest[1:])
 		case "auth":
 			return runAuthCmd(opts, rest[1:])
+		case "models":
+			return runModelsCmd(opts, rest[1:])
+		case "diff":
+			return runDiffCmd(opts, rest[1:])
+		case "rewind":
+			return runRewindCmd(opts, rest[1:])
 		case "help":
 			printRootUsage()
 			return 0
@@ -137,35 +181,62 @@ func runCLI(args []string) int {
 			OutputFormat: *outputFormat,
 			SessionID:    *sessionID,
 			Provider:     *provider,
+			HasProvider:  opts.setFlags["provider"],
 			Model:        *model,
+			HasModel:     opts.setFlags["model"],
 			Approval:     *approval,
+			HasApproval:  opts.setFlags["approval"],
 			Title:        *title,
 		})
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
-		SessionID: *sessionID,
-		AfterSeq:  *afterSeq,
-		Provider:  *provider,
-		Model:     *model,
-		Approval:  *approval,
-		Title:     *title,
+		SessionID:   *sessionID,
+		AfterSeq:    *afterSeq,
+		Provider:    *provider,
+		HasProvider: opts.setFlags["provider"],
+		Model:       *model,
+		HasModel:    opts.setFlags["model"],
+		Approval:    *approval,
+		HasApproval: opts.setFlags["approval"],
+		Title:       *title,
 	})
 }
 
 type interactiveConfig struct {
-	SessionID string
-	AfterSeq  int64
-	Provider  string
-	Model     string
-	Approval  string
-	Title     string
+	SessionID   string
+	AfterSeq    int64
+	Provider    string
+	HasProvider bool
+	Model       string
+	HasModel    bool
+	Approval    string
+	HasApproval bool
+	Title       string
 }
 
 func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
-	approvalPolicy, ok := normalizeCLIApproval(cfg.Approval)
+	wsRoot, err := os.Getwd()
+	if err != nil {
+		wsRoot = "."
+	}
+	if abs, err := filepath.Abs(wsRoot); err == nil {
+		wsRoot = abs
+	}
+
+	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		return 2
+	}
+
+	approvalArg := cfg.Approval
+	if !cfg.HasApproval {
+		approvalArg = wsCfg.ApprovalMode
+	}
+	approvalPolicy, ok := normalizeCLIApproval(approvalArg)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", cfg.Approval)
+		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", approvalArg)
 		return 2
 	}
 
@@ -178,16 +249,14 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	}
 	defer c.Close()
 
-	profile, modelName := resolveProviderAndModel(cfg.Provider, cfg.Model)
-	wsRoot, err := os.Getwd()
-	if err != nil {
-		wsRoot = "."
+	effProvider := cfg.Provider
+	if !cfg.HasProvider {
+		effProvider = wsCfg.Provider
 	}
-	if abs, err := filepath.Abs(wsRoot); err == nil {
-		wsRoot = abs
-	}
+	profile, modelName := resolveProviderAndModel(effProvider, cfg.Model)
 
 	sessID := cfg.SessionID
+	var createdRes *ipc.SessionCreateResult
 	if sessID == "" {
 		cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
 		created, err := c.SessionCreate(cctx, ipc.SessionCreateParams{
@@ -202,6 +271,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 			fmt.Fprintf(os.Stderr, "session.create failed: %v\n", err)
 			return 1
 		}
+		createdRes = created
 		sessID = created.SessionID
 	} else {
 		// Look up workspace root metadata for an existing session when attaching.
@@ -231,12 +301,28 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	}
 
 	displayModel := modelName
-	if displayModel == "" && cfg.SessionID == "" {
-		displayModel = profileDefaultModel(profile)
-	}
 	displayProfile := profile
-	if cfg.SessionID != "" && cfg.Provider == "" {
-		displayProfile = ""
+	if createdRes != nil {
+		if createdRes.Model != "" {
+			displayModel = createdRes.Model
+		}
+		if createdRes.ProviderProfile != "" {
+			displayProfile = createdRes.ProviderProfile
+		}
+	}
+	if cfg.SessionID != "" {
+		if attachRes.Model != "" {
+			displayModel = attachRes.Model
+		}
+		if !cfg.HasProvider {
+			displayProfile = attachRes.ProviderProfile
+		}
+		if !cfg.HasApproval && attachRes.ApprovalPolicy != "" {
+			approvalPolicy = attachRes.ApprovalPolicy
+		}
+	}
+	if displayModel == "" && cfg.SessionID == "" {
+		displayModel = profileDefaultModel(displayProfile)
 	}
 
 	m := tui.NewModel(tui.Options{
@@ -339,11 +425,17 @@ Usage:
   vask -p "<prompt>" [flags]           Run a single headless turn and exit
   vask sessions [flags]                List persisted sessions
   vask attach <session-id> [flags]     Attach TUI to an existing session
+  vask models [flags]                  List configured profiles and local Ollama models
+  vask diff <session-id> [flags]       Show unified diff of session workspace edits
+  vask rewind <session-id> [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
   vask auth <set|status|lock|unlock>   Manage encrypted provider secrets
 
 Common Flags:
   --socket <path>             vaskd Unix domain socket path
+  --ollama-base-url <url>     Base URL for local Ollama model discovery/API
+  --openai-base-url <url>     Base URL for OpenAI-compatible provider
+  --gemini-base-url <url>     Base URL for native Gemini provider
   --provider <name>           Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)
   --model <name>              Model name override
   --approval <ask|auto>       Approval policy (default: ask)

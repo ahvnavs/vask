@@ -23,8 +23,11 @@ type headlessConfig struct {
 	OutputFormat string
 	SessionID    string
 	Provider     string
+	HasProvider  bool
 	Model        string
+	HasModel     bool
 	Approval     string
+	HasApproval  bool
 	Title        string
 }
 
@@ -55,9 +58,27 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		return 2
 	}
 
-	approvalPolicy, ok := normalizeCLIApproval(cfg.Approval)
+	wsRoot, err := os.Getwd()
+	if err != nil {
+		wsRoot = "."
+	}
+	if abs, err := filepath.Abs(wsRoot); err == nil {
+		wsRoot = abs
+	}
+
+	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		return 2
+	}
+
+	approvalArg := cfg.Approval
+	if !cfg.HasApproval {
+		approvalArg = wsCfg.ApprovalMode
+	}
+	approvalPolicy, ok := normalizeCLIApproval(approvalArg)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", cfg.Approval)
+		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", approvalArg)
 		return 2
 	}
 
@@ -73,14 +94,11 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	}
 	defer c.Close()
 
-	profile, modelName := resolveProviderAndModel(cfg.Provider, cfg.Model)
-	wsRoot, err := os.Getwd()
-	if err != nil {
-		wsRoot = "."
+	effProvider := cfg.Provider
+	if !cfg.HasProvider {
+		effProvider = wsCfg.Provider
 	}
-	if abs, err := filepath.Abs(wsRoot); err == nil {
-		wsRoot = abs
-	}
+	profile, modelName := resolveProviderAndModel(effProvider, cfg.Model)
 
 	sessID := cfg.SessionID
 	var afterSeq int64

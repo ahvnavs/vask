@@ -393,3 +393,68 @@ func TestStreamIdleTimeoutAndOpenAIToolIndexReuse(t *testing.T) {
 		t.Fatalf("expected 2 distinct tool calls on index reuse, got %+v", calls)
 	}
 }
+
+func TestRouterFailFastMissingCloudAPIKeysAndOllamaDiscovery(t *testing.T) {
+	red := vault.NewRedactor()
+	v, err := vault.Open(filepath.Join(t.TempDir(), "cfg"), red)
+	if err != nil {
+		t.Fatalf("vault.Open: %v", err)
+	}
+	defer v.Close()
+
+	var upstreamHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"models":[{"name":"llama3.2:latest","size":2019393189}]}`)
+			return
+		}
+		upstreamHits++
+		http.Error(w, "should not dial without key", http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	router := NewRouter(RouterConfig{
+		OpenAIBaseURL: srv.URL,
+		GeminiBaseURL: srv.URL,
+		Vault:         v,
+		Redactor:      red,
+	})
+
+	// Gemini missing key must fail locally without dialing upstream.
+	if _, _, _, err := router.StreamTurn(context.Background(), "fast", "", TurnRequest{
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	}); err == nil || !strings.Contains(err.Error(), `missing API key for provider "gemini"`) {
+		t.Fatalf("expected fail-fast gemini missing key error, got: %v", err)
+	}
+
+	// Cloud OpenAI profile/prefix missing key must fail locally without dialing upstream.
+	if _, _, _, err := router.StreamTurn(context.Background(), "openai", "gpt-4o", TurnRequest{
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	}); err == nil || !strings.Contains(err.Error(), `missing API key for provider "openai"`) {
+		t.Fatalf("expected fail-fast openai missing key error, got: %v", err)
+	}
+
+	if upstreamHits != 0 {
+		t.Fatalf("expected 0 upstream HTTP calls when cloud API keys are missing, got %d", upstreamHits)
+	}
+
+	// Local Ollama discovery should strip /v1 and parse /api/tags.
+	models, reachable, err := DiscoverOllamaModels(context.Background(), srv.URL+"/v1", nil)
+	if err != nil || !reachable || len(models) != 1 || models[0].Name != "llama3.2:latest" {
+		t.Fatalf("DiscoverOllamaModels = (%+v, reachable=%v, err=%v)", models, reachable, err)
+	}
+
+	selected := SelectFallbackOllamaModel(models, "qwen2.5-coder:32b")
+	if selected != "llama3.2:latest" {
+		t.Fatalf("SelectFallbackOllamaModel = %q, want llama3.2:latest", selected)
+	}
+
+	coderFirst := SelectFallbackOllamaModel([]OllamaModel{
+		{Name: "llama3.2:latest"},
+		{Name: "qwen2.5-coder:7b"},
+	}, "qwen2.5-coder:32b")
+	if coderFirst != "qwen2.5-coder:7b" {
+		t.Fatalf("expected coder preference, got %q", coderFirst)
+	}
+}

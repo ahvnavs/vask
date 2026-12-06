@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +57,22 @@ type (
 		Result *ipc.SessionListResult
 		Err    error
 	}
+	ModelsListedMsg struct {
+		Result *ipc.ModelsListResult
+		Err    error
+	}
+	SessionCompactedMsg struct {
+		Result *ipc.SessionCompactResult
+		Err    error
+	}
+	SessionDiffMsg struct {
+		Result *ipc.SessionDiffResult
+		Err    error
+	}
+	SessionRewoundMsg struct {
+		Result *ipc.SessionRewindResult
+		Err    error
+	}
 	DetachedMsg struct {
 		Err error
 	}
@@ -86,6 +103,7 @@ type Model struct {
 
 	pendingApprovals []ipc.PendingApprovalSummary
 	toolNamesByCall  map[string]string
+	finishedTurns    map[string]bool
 	transcript       *transcript
 
 	vp            viewport.Model
@@ -163,6 +181,7 @@ func NewModel(opts Options) Model {
 		replayCutoff:     opts.InitialLastSeq,
 		pendingApprovals: append([]ipc.PendingApprovalSummary(nil), opts.InitialPending...),
 		toolNamesByCall:  make(map[string]string),
+		finishedTurns:    make(map[string]bool),
 		transcript:       newTranscript(),
 		vp:               vp,
 		ta:               ta,
@@ -240,7 +259,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.transcript.appendError(0, "Failed to submit turn: "+msg.Err.Error())
 			m.refreshViewport()
 		} else if msg.Result != nil {
-			m.activeTurnID = msg.Result.TurnID
+			if !m.finishedTurns[msg.Result.TurnID] {
+				m.activeTurnID = msg.Result.TurnID
+			}
 			m.setStatusNotice("")
 		}
 		return m, nil
@@ -274,6 +295,45 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.transcript.appendNotice(formatSessionsNotice(msg.Result.Sessions))
 		}
 		m.refreshViewport()
+		return m, nil
+
+	case ModelsListedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to list models: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatModelsNotice(msg.Result))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case SessionCompactedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Compaction failed: "+msg.Err.Error())
+			m.refreshViewport()
+		} else if msg.Result != nil && !msg.Result.Compacted {
+			m.transcript.appendNotice("Nothing old enough to compact yet.")
+			m.refreshViewport()
+		} else {
+			m.setStatusNotice("Context compacted.")
+		}
+		return m, nil
+
+	case SessionDiffMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to compute diff: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatDiffNotice(msg.Result))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case SessionRewoundMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Rewind failed: "+msg.Err.Error())
+			m.refreshViewport()
+		} else if msg.Result != nil {
+			m.setStatusNotice(fmt.Sprintf("Rewound %d turn(s) to seq %d.", msg.Result.RewoundTurns, msg.Result.RewoundToSeq))
+		}
 		return m, nil
 
 	case DetachedMsg:
@@ -396,6 +456,51 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, listSessionsCmd(m.backend)
 
+	case "/models":
+		m.transcript.appendNotice("Discovering models & profiles...")
+		m.refreshViewport()
+		return m, listModelsCmd(m.backend, m.workspaceRoot)
+
+	case "/compact":
+		if m.isTurnActive() {
+			m.transcript.appendNotice("Cannot compact while a turn is active.")
+			m.refreshViewport()
+			return m, nil
+		}
+		m.transcript.appendNotice("Compacting older session turns...")
+		m.refreshViewport()
+		return m, compactSessionCmd(m.backend, m.sessionID, arg)
+
+	case "/diff":
+		m.transcript.appendNotice("Computing session workspace diff...")
+		m.refreshViewport()
+		return m, diffSessionCmd(m.backend, m.sessionID)
+
+	case "/rewind":
+		if m.isTurnActive() {
+			m.transcript.appendNotice("Cannot rewind while a turn is active.")
+			m.refreshViewport()
+			return m, nil
+		}
+		turns := 1
+		force := false
+		for _, f := range fields[1:] {
+			if f == "--force" || f == "-f" {
+				force = true
+				continue
+			}
+			n, err := strconv.Atoi(f)
+			if err != nil || n < 1 {
+				m.transcript.appendNotice("Usage: /rewind [turns] [--force]")
+				m.refreshViewport()
+				return m, nil
+			}
+			turns = n
+		}
+		m.transcript.appendNotice(fmt.Sprintf("Rewinding %d turn(s)...", turns))
+		m.refreshViewport()
+		return m, rewindSessionCmd(m.backend, m.sessionID, turns, force)
+
 	case "/model":
 		if arg == "" {
 			m.transcript.appendNotice(fmt.Sprintf("Current model: %s (usage: /model <provider>/<model> or profile name)", m.displayModel()))
@@ -453,6 +558,9 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
+	if ev.Seq > 0 && ev.Seq <= m.lastSeq {
+		return nil
+	}
 	if ev.Seq > m.lastSeq {
 		m.lastSeq = ev.Seq
 	}
@@ -539,6 +647,9 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 		}
 
 	case "turn.completed", "turn.failed":
+		if ev.TurnID != "" {
+			m.finishedTurns[ev.TurnID] = true
+		}
 		m.activeTurnID = ""
 		m.sessionStatus = "idle"
 	}
@@ -772,12 +883,52 @@ func helpText() string {
 		"Slash commands:",
 		"  /help                  Show this help",
 		"  /sessions              List sessions from vaskd",
+		"  /models                List configured profiles and local Ollama models",
 		"  /model <prov>/<model>  Override model or profile for subsequent turns",
+		"  /compact [focus]       Summarize older turns to compact context",
+		"  /diff                  Show unified diff of session workspace edits",
+		"  /rewind [N] [--force]  Revert workspace edits & context back N turns",
 		"  /approval <ask|auto>   Set interactive approval policy",
 		"  /reasoning             Toggle collapsible reasoning output",
 		"  /cancel                Cancel the currently running turn",
 		"  /detach | /quit        Detach cleanly (daemon turn keeps running)",
 	}, "\n")
+}
+
+func formatModelsNotice(res *ipc.ModelsListResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Default: %s/%s", res.DefaultProfile, res.DefaultModel)
+	if res.OllamaReachable {
+		fmt.Fprintf(&b, "\nOllama (%s): reachable (%d model(s))", res.OllamaBaseURL, len(res.OllamaModels))
+		for _, m := range res.OllamaModels {
+			fmt.Fprintf(&b, "\n  - %s", m.Name)
+		}
+	} else {
+		fmt.Fprintf(&b, "\nOllama (%s): unreachable (%s)", res.OllamaBaseURL, res.OllamaError)
+	}
+	if len(res.Profiles) > 0 {
+		b.WriteString("\nProfiles:")
+		for _, p := range res.Profiles {
+			mark := " "
+			if p.Default {
+				mark = "*"
+			}
+			fmt.Fprintf(&b, "\n  %s %-11s %-13s %s", mark, p.Name, p.Provider, p.Model)
+		}
+	}
+	return b.String()
+}
+
+func formatDiffNotice(res *ipc.SessionDiffResult) string {
+	if strings.TrimSpace(res.Diff) == "" {
+		return "No workspace changes recorded for this session."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Workspace diff (%s, %d file(s)):\n%s", res.Source, len(res.Files), strings.TrimRight(res.Diff, "\n"))
+	if res.Truncated {
+		b.WriteString("\n... (diff truncated)")
+	}
+	return b.String()
 }
 
 func formatSessionsNotice(sessions []ipc.SessionSummary) string {
@@ -867,6 +1018,61 @@ func listSessionsCmd(b DaemonBackend) tea.Cmd {
 		defer cancel()
 		res, err := b.SessionList(ctx, ipc.SessionListParams{Limit: 20})
 		return SessionsListedMsg{Result: res, Err: err}
+	}
+}
+
+func listModelsCmd(b DaemonBackend, workspaceRoot string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return ModelsListedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.ModelsList(ctx, ipc.ModelsListParams{WorkspaceRoot: workspaceRoot})
+		return ModelsListedMsg{Result: res, Err: err}
+	}
+}
+
+func compactSessionCmd(b DaemonBackend, sessionID, instructions string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SessionCompactedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		res, err := b.SessionCompact(ctx, ipc.SessionCompactParams{
+			SessionID:    sessionID,
+			Instructions: instructions,
+		})
+		return SessionCompactedMsg{Result: res, Err: err}
+	}
+}
+
+func diffSessionCmd(b DaemonBackend, sessionID string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SessionDiffMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := b.SessionDiff(ctx, ipc.SessionDiffParams{SessionID: sessionID})
+		return SessionDiffMsg{Result: res, Err: err}
+	}
+}
+
+func rewindSessionCmd(b DaemonBackend, sessionID string, turns int, force bool) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SessionRewoundMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := b.SessionRewind(ctx, ipc.SessionRewindParams{
+			SessionID: sessionID,
+			Turns:     turns,
+			Force:     force,
+		})
+		return SessionRewoundMsg{Result: res, Err: err}
 	}
 }
 

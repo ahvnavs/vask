@@ -22,3 +22,11 @@
 {"jsonrpc":"2.0","id":11,"result":{"accepted":true,"approvalId":"apr_1"}}
 {"jsonrpc":"2.0","method":"event.emitted","params":{"sessionId":"ses_1","seq":2,"turnId":"trn_1","opId":"op_1","tsUnixMs":1796502702123,"type":"tool.output_delta","payload":{"callId":"call_1","stream":"stdout","chunk":"ok\n"}}}
 {"jsonrpc":"2.0","method":"daemon.heartbeat","params":{"tsUnixMs":1796502715000,"activeSessions":1}}
+{"jsonrpc":"2.0","id":12,"method":"models.list","params":{"workspaceRoot":"/tmp/repo"}}
+{"jsonrpc":"2.0","id":12,"result":{"defaultProfile":"coding","defaultModel":"llama3.2:latest","ollamaBaseUrl":"http://127.0.0.1:11434","ollamaReachable":true,"profiles":[{"name":"coding","provider":"openai_compat","model":"qwen2.5-coder:32b","baseUrl":"http://127.0.0.1:11434","default":true}],"ollamaModels":[{"name":"llama3.2:latest","size":2019393189}]}}
+{"jsonrpc":"2.0","id":13,"method":"session.compact","params":{"sessionId":"ses_1","instructions":"preserve test paths"}}
+{"jsonrpc":"2.0","id":13,"result":{"compacted":true,"sessionId":"ses_1","compactedThroughSeq":8,"summary":"Created foo.txt and ran tests.","estimatedTokensBefore":25000,"estimatedTokensAfter":900}}
+{"jsonrpc":"2.0","id":14,"method":"session.diff","params":{"sessionId":"ses_1","maxBytes":65536}}
+{"jsonrpc":"2.0","id":14,"result":{"sessionId":"ses_1","source":"snapshots","diff":"--- /dev/null\n+++ b/foo.txt\n@@ -0,0 +1,1 @@\n+hello","truncated":false,"files":[{"path":"foo.txt","status":"added","bytesDelta":5}]}}
+{"jsonrpc":"2.0","id":15,"method":"session.rewind","params":{"sessionId":"ses_1","turns":1}}
+{"jsonrpc":"2.0","id":15,"result":{"sessionId":"ses_1","rewoundTurns":1,"targetTurnId":"trn_1","rewoundToSeq":5,"restoredFiles":[],"deletedFiles":["foo.txt"]}}

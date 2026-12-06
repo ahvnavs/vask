@@ -34,6 +34,12 @@ type fakeBackend struct {
 	approvals    []recordedApproval
 	detached     []string
 	sessionsList *ipc.SessionListResult
+	modelsList   *ipc.ModelsListResult
+	compactRes   *ipc.SessionCompactResult
+	diffRes      *ipc.SessionDiffResult
+	rewindRes    *ipc.SessionRewindResult
+	compactCalls []ipc.SessionCompactParams
+	rewindCalls  []ipc.SessionRewindParams
 }
 
 func newFakeBackend() *fakeBackend {
@@ -48,6 +54,37 @@ func newFakeBackend() *fakeBackend {
 					LastSeq:       5,
 				},
 			},
+		},
+		modelsList: &ipc.ModelsListResult{
+			DefaultProfile:  "coding",
+			DefaultModel:    "llama3.2:latest",
+			OllamaBaseURL:   "http://127.0.0.1:11434",
+			OllamaReachable: true,
+			Profiles: []ipc.ProfileInfo{
+				{Name: "coding", Provider: "openai_compat", Model: "qwen2.5-coder:32b", Default: true},
+			},
+			OllamaModels: []ipc.OllamaModelInfo{
+				{Name: "llama3.2:latest"},
+			},
+		},
+		compactRes: &ipc.SessionCompactResult{
+			Compacted:             true,
+			SessionID:             "ses_01TESTSESSION",
+			CompactedThroughSeq:   10,
+			EstimatedTokensBefore: 30000,
+			EstimatedTokensAfter:  1200,
+		},
+		diffRes: &ipc.SessionDiffResult{
+			SessionID: "ses_01TESTSESSION",
+			Source:    "snapshots",
+			Diff:      "--- a/foo.txt\n+++ b/foo.txt\n@@ -1,1 +1,1 @@\n-old\n+new",
+			Files:     []ipc.DiffFileSummary{{Path: "foo.txt", Status: "modified"}},
+		},
+		rewindRes: &ipc.SessionRewindResult{
+			SessionID:     "ses_01TESTSESSION",
+			RewoundTurns:  1,
+			RewoundToSeq:  4,
+			RestoredFiles: []string{"foo.txt"},
 		},
 	}
 }
@@ -92,6 +129,32 @@ func (f *fakeBackend) ApprovalDecide(_ context.Context, params ipc.ApprovalDecid
 	})
 	f.mu.Unlock()
 	return &ipc.ApprovalDecideResult{Accepted: true, ApprovalID: params.ApprovalID}, nil
+}
+
+func (f *fakeBackend) ModelsList(_ context.Context, _ ipc.ModelsListParams) (*ipc.ModelsListResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.modelsList, nil
+}
+
+func (f *fakeBackend) SessionCompact(_ context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
+	f.mu.Lock()
+	f.compactCalls = append(f.compactCalls, params)
+	defer f.mu.Unlock()
+	return f.compactRes, nil
+}
+
+func (f *fakeBackend) SessionDiff(_ context.Context, _ ipc.SessionDiffParams) (*ipc.SessionDiffResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.diffRes, nil
+}
+
+func (f *fakeBackend) SessionRewind(_ context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error) {
+	f.mu.Lock()
+	f.rewindCalls = append(f.rewindCalls, params)
+	defer f.mu.Unlock()
+	return f.rewindRes, nil
 }
 
 func (f *fakeBackend) Events() <-chan ipc.EventEmittedParams { return f.events }
@@ -442,4 +505,57 @@ func updateModel(t *testing.T, m Model, msg tea.Msg) Model {
 		t.Fatalf("unexpected model type %T", updated)
 	}
 	return res
+}
+
+func TestModelV02SlashCommandsModelsCompactDiffRewind(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 38})
+
+	runSlash := func(line string) {
+		m.ta.SetValue(line)
+		updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = updated.(Model)
+		if cmd == nil {
+			t.Fatalf("expected tea.Cmd for %q", line)
+		}
+		m = updateModel(t, m, cmd())
+	}
+
+	runSlash("/models")
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "llama3.2:latest") || !strings.Contains(view, "reachable") {
+		t.Fatalf("expected /models output in transcript, got:\n%s", view)
+	}
+
+	runSlash("/compact focus on tests")
+	if len(fb.compactCalls) != 1 || fb.compactCalls[0].Instructions != "focus on tests" {
+		t.Fatalf("unexpected compactCalls: %+v", fb.compactCalls)
+	}
+	m = updateModel(t, m, EventMsg{Event: makeEvent(10, "", "session.compacted", map[string]any{
+		"compactedThroughSeq":   10,
+		"estimatedTokensBefore": 30000,
+		"estimatedTokensAfter":  1200,
+	})})
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "Context compacted through seq 10") {
+		t.Fatalf("expected compaction notice in transcript, got:\n%s", view)
+	}
+
+	runSlash("/diff")
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "--- a/foo.txt") || !strings.Contains(view, "+new") {
+		t.Fatalf("expected /diff output in transcript, got:\n%s", view)
+	}
+
+	runSlash("/rewind 2 --force")
+	if len(fb.rewindCalls) != 1 || fb.rewindCalls[0].Turns != 2 || !fb.rewindCalls[0].Force {
+		t.Fatalf("unexpected rewindCalls: %+v", fb.rewindCalls)
+	}
+	m = updateModel(t, m, EventMsg{Event: makeEvent(11, "", "session.rewound", map[string]any{
+		"rewoundTurns":  1,
+		"rewoundToSeq":  4,
+		"restoredFiles": []string{"foo.txt"},
+		"deletedFiles":  []string{},
+	})})
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "Rewound 1 turn(s) to seq 4") {
+		t.Fatalf("expected rewind notice in transcript, got:\n%s", view)
+	}
 }

@@ -14,12 +14,23 @@ import (
 
 // ProfileConfig defines routing parameters for a named provider profile.
 type ProfileConfig struct {
-	Provider  ProviderKind
-	Model     string
-	BaseURL   string
-	SecretKey string
-	EnvVar    string
-	LocalOnly bool
+	Provider      ProviderKind
+	Model         string
+	BaseURL       string
+	SecretKey     string
+	EnvVar        string
+	LocalOnly     bool
+	RequireAPIKey bool
+}
+
+// ResolveOverrides supplies per-workspace or per-request routing overrides without
+// mutating the Router's shared daemon-wide configuration.
+type ResolveOverrides struct {
+	DefaultProfile string
+	DefaultModel   string
+	OpenAIBaseURL  string
+	GeminiBaseURL  string
+	Profiles       map[string]ProfileConfig
 }
 
 // RouterConfig configures the model-neutral LLM Router.
@@ -49,8 +60,13 @@ type Router struct {
 	redactor         *vault.Redactor
 	allowEnvFallback bool
 	defaultModel     string
+	openAIBaseURL    string
+	geminiBaseURL    string
+	httpClient       *http.Client
 	openAICompat     *OpenAICompatProvider
 	gemini           *GeminiProvider
+	extraOpenAI      map[string]*OpenAICompatProvider
+	extraGemini      map[string]*GeminiProvider
 	profiles         map[string]ProfileConfig
 }
 
@@ -78,18 +94,20 @@ func NewRouter(cfg RouterConfig) *Router {
 			EnvVar:    "OPENAI_API_KEY",
 		},
 		"fast": {
-			Provider:  ProviderGemini,
-			Model:     "gemini-2.5-flash",
-			BaseURL:   cfg.GeminiBaseURL,
-			SecretKey: "GEMINI_API_KEY",
-			EnvVar:    "GEMINI_API_KEY",
+			Provider:      ProviderGemini,
+			Model:         "gemini-2.5-flash",
+			BaseURL:       cfg.GeminiBaseURL,
+			SecretKey:     "GEMINI_API_KEY",
+			EnvVar:        "GEMINI_API_KEY",
+			RequireAPIKey: true,
 		},
 		"reasoning": {
-			Provider:  ProviderGemini,
-			Model:     "gemini-2.5-pro",
-			BaseURL:   cfg.GeminiBaseURL,
-			SecretKey: "GEMINI_API_KEY",
-			EnvVar:    "GEMINI_API_KEY",
+			Provider:      ProviderGemini,
+			Model:         "gemini-2.5-pro",
+			BaseURL:       cfg.GeminiBaseURL,
+			SecretKey:     "GEMINI_API_KEY",
+			EnvVar:        "GEMINI_API_KEY",
+			RequireAPIKey: true,
 		},
 		"local-only": {
 			Provider:  ProviderOpenAICompat,
@@ -107,6 +125,9 @@ func NewRouter(cfg RouterConfig) *Router {
 		redactor:         red,
 		allowEnvFallback: cfg.AllowEnvFallback,
 		defaultModel:     cfg.DefaultModel,
+		openAIBaseURL:    cfg.OpenAIBaseURL,
+		geminiBaseURL:    cfg.GeminiBaseURL,
+		httpClient:       cfg.HTTPClient,
 		openAICompat: NewOpenAICompatProvider(OpenAICompatConfig{
 			BaseURL:    cfg.OpenAIBaseURL,
 			HTTPClient: cfg.HTTPClient,
@@ -117,13 +138,20 @@ func NewRouter(cfg RouterConfig) *Router {
 			HTTPClient: cfg.HTTPClient,
 			Redactor:   red,
 		}),
-		profiles: profiles,
+		extraOpenAI: make(map[string]*OpenAICompatProvider),
+		extraGemini: make(map[string]*GeminiProvider),
+		profiles:    profiles,
 	}
 }
 
 // StreamTurn resolves the target provider and credentials lazily and initiates streaming.
 func (r *Router) StreamTurn(ctx context.Context, profile, modelOverride string, req TurnRequest) (ProviderKind, string, <-chan StreamChunk, error) {
-	target, err := r.Resolve(profile, modelOverride, req.Model)
+	return r.StreamTurnWithOverrides(ctx, profile, modelOverride, req, ResolveOverrides{})
+}
+
+// StreamTurnWithOverrides resolves the target provider with optional per-workspace overrides and initiates streaming.
+func (r *Router) StreamTurnWithOverrides(ctx context.Context, profile, modelOverride string, req TurnRequest, overrides ResolveOverrides) (ProviderKind, string, <-chan StreamChunk, error) {
+	target, err := r.ResolveWithOverrides(profile, modelOverride, req.Model, overrides)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -138,24 +166,41 @@ func (r *Router) StreamTurn(ctx context.Context, profile, modelOverride string, 
 
 // Resolve selects the concrete Provider, model name, and lazy API key.
 func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedTarget, error) {
+	return r.ResolveWithOverrides(profile, modelOverride, sessionModel, ResolveOverrides{})
+}
+
+// ResolveWithOverrides selects the concrete Provider, model name, and lazy API key using optional overrides.
+func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel string, overrides ResolveOverrides) (ResolvedTarget, error) {
+	if strings.TrimSpace(profile) == "" && strings.TrimSpace(overrides.DefaultProfile) != "" {
+		profile = overrides.DefaultProfile
+	}
+
 	r.mu.RLock()
 	prof, hasProf := r.profiles[profile]
 	r.mu.RUnlock()
-
-	model := strings.TrimSpace(modelOverride)
-	if model == "" {
-		model = strings.TrimSpace(sessionModel)
-	}
-	if model == "" && hasProf {
-		model = prof.Model
-	}
-	if model == "" {
-		model = r.defaultModel
-	}
-	if model == "" {
-		model = "qwen2.5-coder:32b"
+	if ovProf, ok := overrides.Profiles[profile]; ok {
+		prof = ovProf
+		hasProf = true
 	}
 
+	rawModel := strings.TrimSpace(modelOverride)
+	if rawModel == "" {
+		rawModel = strings.TrimSpace(sessionModel)
+	}
+	if rawModel == "" && hasProf {
+		rawModel = prof.Model
+	}
+	if rawModel == "" {
+		rawModel = strings.TrimSpace(overrides.DefaultModel)
+	}
+	if rawModel == "" {
+		rawModel = r.defaultModel
+	}
+	if rawModel == "" {
+		rawModel = "qwen2.5-coder:32b"
+	}
+
+	model := rawModel
 	kind := ProviderOpenAICompat
 	if hasProf && prof.Provider != "" {
 		kind = prof.Provider
@@ -163,6 +208,7 @@ func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedT
 
 	// Allow explicit provider prefix or gemini-* model inference unless strict local-only.
 	localOnly := hasProf && prof.LocalOnly
+	explicitOpenAI := strings.EqualFold(strings.TrimSpace(profile), "openai")
 	switch {
 	case strings.HasPrefix(model, "gemini:"):
 		if localOnly {
@@ -173,6 +219,7 @@ func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedT
 	case strings.HasPrefix(model, "openai:"):
 		kind = ProviderOpenAICompat
 		model = strings.TrimPrefix(model, "openai:")
+		explicitOpenAI = true
 	case strings.HasPrefix(model, "openai_compat:"):
 		kind = ProviderOpenAICompat
 		model = strings.TrimPrefix(model, "openai_compat:")
@@ -183,18 +230,41 @@ func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedT
 		kind = ProviderGemini
 	}
 
+	effectiveBaseURL := ""
+	if hasProf && strings.TrimSpace(prof.BaseURL) != "" {
+		effectiveBaseURL = strings.TrimSpace(prof.BaseURL)
+	}
+
 	var provider Provider
 	var secretKeys []string
 	var envVar string
+	var requireAPIKey bool
+	var missingHintProvider string
 	switch kind {
 	case ProviderGemini:
-		provider = r.gemini
+		if effectiveBaseURL == "" {
+			effectiveBaseURL = strings.TrimSpace(overrides.GeminiBaseURL)
+		}
+		provider = r.geminiForBaseURL(effectiveBaseURL)
 		secretKeys = []string{"GEMINI_API_KEY", "gemini", "google"}
 		envVar = "GEMINI_API_KEY"
+		requireAPIKey = true
+		missingHintProvider = "gemini"
 	case ProviderOpenAICompat:
-		provider = r.openAICompat
+		if effectiveBaseURL == "" {
+			effectiveBaseURL = strings.TrimSpace(overrides.OpenAIBaseURL)
+		}
+		if effectiveBaseURL == "" {
+			effectiveBaseURL = r.openAIBaseURL
+		}
+		if localOnly && isCloudOpenAIURL(effectiveBaseURL) {
+			return ResolvedTarget{}, &ProviderError{Provider: ProviderOpenAICompat, Message: "cloud openai endpoint forbidden in local-only profile"}
+		}
+		provider = r.openAIForBaseURL(effectiveBaseURL)
 		secretKeys = []string{"OPENAI_API_KEY", "openai", "openai_compat"}
 		envVar = "OPENAI_API_KEY"
+		requireAPIKey = explicitOpenAI || (hasProf && prof.RequireAPIKey) || isCloudOpenAIURL(effectiveBaseURL)
+		missingHintProvider = "openai"
 	default:
 		return ResolvedTarget{}, fmt.Errorf("unsupported provider kind %q", kind)
 	}
@@ -206,9 +276,15 @@ func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedT
 		envVar = prof.EnvVar
 	}
 
-	apiKey, err := r.resolveAPIKey(kind, secretKeys, envVar, localOnly)
+	apiKey, err := r.resolveAPIKey(kind, secretKeys, envVar, localOnly, requireAPIKey)
 	if err != nil {
 		return ResolvedTarget{}, err
+	}
+	if requireAPIKey && apiKey == "" {
+		return ResolvedTarget{}, &ProviderError{
+			Provider: kind,
+			Message:  fmt.Sprintf("missing API key for provider %q; run: vask auth set %s", missingHintProvider, missingHintProvider),
+		}
 	}
 
 	return ResolvedTarget{
@@ -218,7 +294,50 @@ func (r *Router) Resolve(profile, modelOverride, sessionModel string) (ResolvedT
 	}, nil
 }
 
-func (r *Router) resolveAPIKey(kind ProviderKind, secretKeys []string, envVar string, localOnly bool) (string, error) {
+func (r *Router) openAIForBaseURL(baseURL string) *OpenAICompatProvider {
+	norm := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if norm == "" || norm == strings.TrimRight(strings.TrimSpace(r.openAIBaseURL), "/") {
+		return r.openAICompat
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.extraOpenAI[norm]; ok {
+		return p
+	}
+	p := NewOpenAICompatProvider(OpenAICompatConfig{
+		BaseURL:    norm,
+		HTTPClient: r.httpClient,
+		Redactor:   r.redactor,
+	})
+	r.extraOpenAI[norm] = p
+	return p
+}
+
+func (r *Router) geminiForBaseURL(baseURL string) *GeminiProvider {
+	norm := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if norm == "" || norm == strings.TrimRight(strings.TrimSpace(r.geminiBaseURL), "/") {
+		return r.gemini
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.extraGemini[norm]; ok {
+		return p
+	}
+	p := NewGeminiProvider(GeminiConfig{
+		BaseURL:    norm,
+		HTTPClient: r.httpClient,
+		Redactor:   r.redactor,
+	})
+	r.extraGemini[norm] = p
+	return p
+}
+
+func isCloudOpenAIURL(baseURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(baseURL))
+	return strings.Contains(u, "api.openai.com")
+}
+
+func (r *Router) resolveAPIKey(kind ProviderKind, secretKeys []string, envVar string, localOnly, requireAPIKey bool) (string, error) {
 	if r.vault != nil {
 		for _, k := range secretKeys {
 			val, ok, err := r.vault.Get(k)
@@ -226,7 +345,7 @@ func (r *Router) resolveAPIKey(kind ProviderKind, secretKeys []string, envVar st
 				return val, nil
 			}
 			if errors.Is(err, vault.ErrVaultLocked) {
-				if kind == ProviderGemini {
+				if kind == ProviderGemini || requireAPIKey {
 					return "", vault.ErrVaultLocked
 				}
 				// Local OpenAI-compatible servers (Ollama/vLLM) may run keyless.
