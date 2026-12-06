@@ -95,7 +95,7 @@ func NewRouter(cfg RouterConfig) *Router {
 		},
 		"fast": {
 			Provider:      ProviderGemini,
-			Model:         "gemini-2.5-flash",
+			Model:         "gemini-3.8-flash",
 			BaseURL:       cfg.GeminiBaseURL,
 			SecretKey:     "GEMINI_API_KEY",
 			EnvVar:        "GEMINI_API_KEY",
@@ -103,7 +103,7 @@ func NewRouter(cfg RouterConfig) *Router {
 		},
 		"reasoning": {
 			Provider:      ProviderGemini,
-			Model:         "gemini-2.5-pro",
+			Model:         "gemini-3.8-pro",
 			BaseURL:       cfg.GeminiBaseURL,
 			SecretKey:     "GEMINI_API_KEY",
 			EnvVar:        "GEMINI_API_KEY",

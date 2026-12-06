@@ -23,6 +23,18 @@ const (
 func BuiltinTools() []llm.ToolDefinition {
 	return []llm.ToolDefinition{
 		{
+			Name:        "fs_list",
+			Description: "List files and directories inside a workspace directory (workspace-relative path, defaults to '.').",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"path": { "type": "string", "description": "Workspace-relative directory path (defaults to '.')" },
+					"depth": { "type": "integer", "description": "Maximum traversal depth (default 2, max 4)" },
+					"maxEntries": { "type": "integer", "description": "Maximum number of entries to return (default 200)" }
+				}
+			}`),
+		},
+		{
 			Name:        "fs_read",
 			Description: "Read a file inside the workspace (workspace-relative path).",
 			Parameters: json.RawMessage(`{
@@ -216,6 +228,27 @@ type ToolClassification struct {
 // ClassifyToolCall deterministically maps a proposed tool call to Tier 0, 1, or 2.
 func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSandbox bool) ToolClassification {
 	switch toolName {
+	case "fs_list":
+		var p ipc.FSListParams
+		if trimmed := strings.TrimSpace(string(rawArgs)); trimmed != "" && trimmed != "null" {
+			if err := json.Unmarshal(rawArgs, &p); err != nil {
+				return ToolClassification{
+					Tier:          TierReadOnly,
+					Summary:       "List workspace directory (invalid arguments)",
+					InvalidReason: err.Error(),
+				}
+			}
+		}
+		target := strings.TrimSpace(p.Path)
+		if target == "" {
+			target = "."
+		}
+		return ToolClassification{
+			Tier:           TierReadOnly,
+			SandboxProfile: "read_only",
+			Summary:        "List " + target,
+			Paths:          []string{target},
+		}
 	case "fs_read":
 		var p ipc.FSReadParams
 		if err := json.Unmarshal(rawArgs, &p); err != nil {

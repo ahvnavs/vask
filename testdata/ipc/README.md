@@ -11,6 +11,7 @@ This directory is the **cross-language contract test suite** shared by Go (`go/i
 | `initialize_runner.request.json` | Daemon -> Runner | `initialize` handshake with `allowDegradedSandbox` |
 | `initialize_runner.response.json` | Runner -> Daemon | `initialize` result with `landlockAbi`, `seccomp`, `netNamespace` |
 | `initialize_runner_degraded.response.json` | Runner -> Daemon | Degraded sandbox initialization result (`degradedSandbox: true`) |
+| `fs_list.request.json` / `fs_list.response.json` | Daemon <-> Runner | Depth-bounded `fs.list` directory listing (skipping `.git/`) |
 | `fs_read.request.json` / `fs_read.response.json` | Daemon <-> Runner | Line-bounded `fs.read` + SHA-256 digest |
 | `fs_search.request.json` / `fs_search.response.json` | Daemon <-> Runner | Parallel `fs.search` regex query + matches |
 | `fs_patch.request.json` / `fs_patch.response.json` | Daemon <-> Runner | Multi-op atomic `fs.patch` (`replace`, `create`, `delete`, `rename`) |

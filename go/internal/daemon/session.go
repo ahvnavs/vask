@@ -994,6 +994,30 @@ func (a *sessionActor) executeRunnerTool(
 	tc llm.ToolCall,
 ) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, cancelled bool, transportErr bool) {
 	switch tc.Name {
+	case "fs_list":
+		var params ipc.FSListParams
+		if trimmed := strings.TrimSpace(string(tc.Arguments)); trimmed != "" && trimmed != "null" {
+			if err := json.Unmarshal(tc.Arguments, &params); err != nil {
+				b, _ := json.Marshal(map[string]any{"error": err.Error()})
+				return b, nil, false, "invalid fs_list args", false, false
+			}
+		}
+		if strings.TrimSpace(params.Path) == "" {
+			params.Path = "."
+		}
+		callCtx, cancel := context.WithTimeout(turnCtx, 15*time.Second)
+		res, err := runner.FSList(callCtx, params)
+		cancel()
+		if turnCtx.Err() != nil {
+			return nil, nil, false, "cancelled", true, false
+		}
+		if err != nil {
+			b, _ := json.Marshal(map[string]any{"error": err.Error()})
+			return b, nil, false, err.Error(), false, isRunnerTransportErr(err)
+		}
+		b, _ := json.Marshal(res)
+		return b, nil, true, fmt.Sprintf("listed %s (%d entries)", res.Path, len(res.Entries)), false, false
+
 	case "fs_read":
 		var params ipc.FSReadParams
 		if err := json.Unmarshal(tc.Arguments, &params); err != nil {

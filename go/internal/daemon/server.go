@@ -24,6 +24,7 @@ import (
 	"github.com/vask-ai/vask/internal/mcpclient"
 	"github.com/vask-ai/vask/internal/store"
 	"github.com/vask-ai/vask/internal/vault"
+	"github.com/vask-ai/vask/internal/web"
 )
 
 const (
@@ -43,6 +44,11 @@ type Config struct {
 	OpenAIBaseURL        string
 	GeminiBaseURL        string
 	AllowEnvFallback     bool
+	WebAddr              string
+	HasWebAddr           bool
+	WebAllowRemote       bool
+	HasWebAllowRemote    bool
+	WebTokenPath         string
 	HTTPClient           *http.Client
 }
 
@@ -79,9 +85,13 @@ type Daemon struct {
 	clientsMu sync.Mutex
 	clients   map[*clientConn]struct{}
 
-	listener net.Listener
-	lockFile *os.File
-	pidPath  string
+	listener         net.Listener
+	lockFile         *os.File
+	pidPath          string
+	defaultWorkspace string
+
+	webMu  sync.Mutex
+	webSrv *web.Server
 }
 
 // New initializes all vaskd subsystems without yet binding the Unix socket.
@@ -123,6 +133,11 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		return nil, fmt.Errorf("recover interrupted state: %w", err)
 	}
 
+	wd, _ := os.Getwd()
+	if absWd, werr := filepath.Abs(wd); werr == nil {
+		wd = absWd
+	}
+
 	d := &Daemon{
 		cfg:                  cfg,
 		store:                st,
@@ -135,21 +150,41 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		violationCh:          make(chan violationNotice, 64),
 		sessions:             make(map[string]*sessionActor),
 		clients:              make(map[*clientConn]struct{}),
+		defaultWorkspace:     wd,
 	}
 
 	baseCfg, err := config.Load(cfg.ConfigDir, "", config.CLIOverrides{
-		OllamaBaseURL:    cfg.OllamaBaseURL,
-		HasOllamaBaseURL: cfg.OllamaBaseURL != "",
-		OpenAIBaseURL:    cfg.OpenAIBaseURL,
-		HasOpenAIBaseURL: cfg.OpenAIBaseURL != "",
-		GeminiBaseURL:    cfg.GeminiBaseURL,
-		HasGeminiBaseURL: cfg.GeminiBaseURL != "",
+		OllamaBaseURL:     cfg.OllamaBaseURL,
+		HasOllamaBaseURL:  cfg.OllamaBaseURL != "",
+		OpenAIBaseURL:     cfg.OpenAIBaseURL,
+		HasOpenAIBaseURL:  cfg.OpenAIBaseURL != "",
+		GeminiBaseURL:     cfg.GeminiBaseURL,
+		HasGeminiBaseURL:  cfg.GeminiBaseURL != "",
+		WebAddr:           cfg.WebAddr,
+		HasWebAddr:        cfg.HasWebAddr || cfg.WebAddr != "",
+		WebAllowRemote:    cfg.WebAllowRemote,
+		HasWebAllowRemote: cfg.HasWebAllowRemote || cfg.WebAllowRemote,
 	})
 	if err != nil {
 		_ = st.Close()
 		_ = vlt.Close()
 		cancel()
 		return nil, fmt.Errorf("load config: %w", err)
+	}
+
+	if strings.TrimSpace(baseCfg.WebAddr) != "" {
+		webSrv, werr := web.NewServer(ctx, web.Config{
+			Addr:        baseCfg.WebAddr,
+			AllowRemote: baseCfg.WebAllowRemote,
+			TokenPath:   cfg.WebTokenPath,
+		}, d)
+		if werr != nil {
+			_ = st.Close()
+			_ = vlt.Close()
+			cancel()
+			return nil, fmt.Errorf("start web server: %w", werr)
+		}
+		d.webSrv = webSrv
 	}
 
 	d.router = llm.NewRouter(llm.RouterConfig{
@@ -177,6 +212,13 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 	}
 	d.tryGo(d.violationWorker)
 	return d, nil
+}
+
+func (d *Daemon) isClosing() bool {
+	d.wgMu.RLock()
+	c := d.closing
+	d.wgMu.RUnlock()
+	return c
 }
 
 func (d *Daemon) tryGo(fn func()) bool {
@@ -336,6 +378,14 @@ func (d *Daemon) Close() error {
 	d.sessionsMu.Unlock()
 
 	d.wg.Wait()
+
+	d.webMu.Lock()
+	webSrv := d.webSrv
+	d.webSrv = nil
+	d.webMu.Unlock()
+	if webSrv != nil {
+		_ = webSrv.Close()
+	}
 
 	if d.runners != nil {
 		d.runners.CloseAll()
@@ -1024,6 +1074,22 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			return
 		}
 		res, rpcErr := cc.daemon.decideApproval(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "web.status":
+		sendOK(cc.daemon.webStatus())
+
+	case "web.ensure":
+		var params ipc.WebEnsureParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.ensureWebServer(params)
 		if rpcErr != nil {
 			sendErr(rpcErr.Code, rpcErr.Message)
 			return

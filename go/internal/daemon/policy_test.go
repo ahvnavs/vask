@@ -11,8 +11,16 @@ import (
 )
 
 func TestPolicyClassificationAndApprovalMatrix(t *testing.T) {
-	// Tier 0: fs_read and fs_search are always auto-allowed.
-	c := ClassifyToolCall("fs_read", json.RawMessage(`{"path":"main.go"}`), false)
+	// Tier 0: fs_list, fs_read, and fs_search are always auto-allowed.
+	c := ClassifyToolCall("fs_list", json.RawMessage(`{"path":"."}`), false)
+	if c.Tier != TierReadOnly || NeedsApproval(c.Tier, "ask", false) {
+		t.Fatalf("fs_list classification = %+v", c)
+	}
+	c = ClassifyToolCall("fs_list", json.RawMessage(`{}`), false)
+	if c.Tier != TierReadOnly || c.InvalidReason != "" || len(c.Paths) != 1 || c.Paths[0] != "." {
+		t.Fatalf("fs_list empty-args classification = %+v", c)
+	}
+	c = ClassifyToolCall("fs_read", json.RawMessage(`{"path":"main.go"}`), false)
 	if c.Tier != TierReadOnly || NeedsApproval(c.Tier, "ask", false) {
 		t.Fatalf("fs_read classification = %+v", c)
 	}

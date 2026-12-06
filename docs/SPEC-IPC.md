@@ -87,6 +87,14 @@ Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) pl
   - Params: `{ "workspaceRoot"?: string }`
   - Result: `{ "reloaded": true, "servers": [...], "warnings"?: string[] }`
 
+#### `web.status` / `web.ensure` (Requests: Client -> Daemon)
+- `web.status`: Reports whether the embedded local Web UI HTTP/WebSocket gateway is active.
+  - Params: `{}`
+  - Result: `{ "enabled": bool, "addr"?: string, "url"?: string, "tokenPath"?: string }`
+- `web.ensure`: Starts the localhost-only Web UI gateway inside `vaskd` if not already running (strictly rejecting non-loopback addresses over RPC) and optionally issues a single-use short-lived login code. Never returns vault secrets.
+  - Params: `{ "addr"?: string, "issueLoginCode"?: bool }`
+  - Result: `{ "enabled": true, "addr": string, "url": string, "tokenPath": string, "loginCode"?: string }`
+
 ---
 
 ### 2.2 Session & Op Lifecycle
@@ -243,7 +251,7 @@ Sent every `15s` on idle streams: `{ "tsUnixMs": number, "activeSessions": numbe
 
 ## 3. Daemon <-> Runner Protocol (`vaskd` <-> `vask-runner`)
 
-`vask-runner` runs as a **long-lived per-workspace process** for low-latency `fs.read`, `fs.search`, and `fs.patch`, while spawning a **fresh sandboxed child process per `exec.run`**. It holds **zero LLM credentials**.
+`vask-runner` runs as a **long-lived per-workspace process** for low-latency `fs.list`, `fs.read`, `fs.search`, and `fs.patch`, while spawning a **fresh sandboxed child process per `exec.run`**. It holds **zero LLM credentials**.
 
 ### 3.1 Handshake & Health
 
@@ -290,6 +298,11 @@ Params `{}`. Result `{ "ok": true, "uptimeMs": number }`.
 ### 3.2 Filesystem, Search, and Patch Operations
 
 All path parameters are **workspace-relative** (verified against `workspaceRoot` after symlink canonicalization). Any traversal outside `workspaceRoot` or attempt to write `.git/**` without explicit Tier 2 override fails with `-32021` (`ERR_SANDBOX_PATH_DENIED`).
+
+#### `fs.list` (Request: Daemon -> Runner)
+Depth- and count-bounded workspace directory listing (skips `.git/` by default; never follows symlinks outside `workspaceRoot`).
+- **Params**: `{ "path": string, "depth"?: number, "maxEntries"?: number }` (`path` defaults to `"."`, `depth` default `2` max `4`, `maxEntries` default `200`)
+- **Result**: `{ "path": string, "entries": [{ "path": string, "name": string, "kind": "file" | "dir", "size"?: number }], "truncated": bool }`
 
 #### `fs.read` (Request: Daemon -> Runner)
 - **Params**: `{ "path": string, "startLine"?: number, "endLine"?: number, "maxBytes"?: number }`
@@ -355,7 +368,7 @@ Emitted if Landlock, `seccomp`, or egress rules block an attempted syscall or pa
 | Operation | Default Timeout | Hard Ceiling | Behavior on Expiry |
 | :--- | :--- | :--- | :--- |
 | `initialize` / `ping` | `5s` | `15s` | Close transport & surface startup error |
-| `fs.read` / `fs.search` / `fs.patch` | `10s` | `60s` | Cancel request & return `-32024` (`ERR_TIMEOUT`) |
+| `fs.list` / `fs.read` / `fs.search` / `fs.patch` | `10s` | `60s` | Cancel request & return `-32024` (`ERR_TIMEOUT`) |
 | `exec.run` | `120s` | `1800s` | Process-group `SIGTERM` -> `SIGKILL`, return `timedOut: true` |
 | LLM provider stream idle | `60s` between chunks | `300s` | Retry per backoff policy or emit `turn.failed` |
 

@@ -435,6 +435,24 @@ func (c *Client) SessionRewind(ctx context.Context, params ipc.SessionRewindPara
 	return &res, nil
 }
 
+// WebStatus queries whether the embedded Web UI HTTP/WebSocket gateway is active.
+func (c *Client) WebStatus(ctx context.Context) (*ipc.WebStatusResult, error) {
+	var res ipc.WebStatusResult
+	if err := c.Call(ctx, "web.status", ipc.WebStatusParams{}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// WebEnsure ensures the localhost Web UI gateway is active in vaskd and optionally issues a single-use login code.
+func (c *Client) WebEnsure(ctx context.Context, params ipc.WebEnsureParams) (*ipc.WebEnsureResult, error) {
+	var res ipc.WebEnsureResult
+	if err := c.Call(ctx, "web.ensure", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // DefaultSocketPath returns the default vaskd UDS path per docs/SPEC-IPC.md.
 func DefaultSocketPath() string {
 	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {

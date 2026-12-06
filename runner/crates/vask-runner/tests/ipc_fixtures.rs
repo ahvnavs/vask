@@ -36,7 +36,7 @@ fn golden_json_fixtures_round_trip() {
         .collect();
     files.sort();
 
-    assert_eq!(files.len(), 18, "expected 18 .json fixtures: {files:?}");
+    assert_eq!(files.len(), 20, "expected 20 .json fixtures: {files:?}");
 
     for name in &files {
         let raw = fs::read(dir.join(name)).expect("read fixture");
@@ -70,6 +70,16 @@ fn golden_json_fixtures_round_trip() {
                 let r = round_trip_typed::<InitializeRunnerResult>(
                     frame.result.as_ref().expect("result"),
                 );
+                Frame::response(frame.id, r).unwrap()
+            }
+            "fs_list.request.json" => {
+                assert_eq!(kind, FrameKind::Request);
+                let p = round_trip_typed::<FsListParams>(frame.params.as_ref().expect("params"));
+                Frame::request(frame.id, frame.method.unwrap(), Some(p)).unwrap()
+            }
+            "fs_list.response.json" => {
+                assert_eq!(kind, FrameKind::Response);
+                let r = round_trip_typed::<FsListResult>(frame.result.as_ref().expect("result"));
                 Frame::response(frame.id, r).unwrap()
             }
             "fs_read.request.json" => {

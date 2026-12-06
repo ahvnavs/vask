@@ -28,6 +28,8 @@ type DaemonLaunchOptions struct {
 	OllamaBaseURL        string
 	OpenAIBaseURL        string
 	GeminiBaseURL        string
+	WebAddr              string
+	WebAllowRemote       bool
 	LogPath              string
 	DaemonBin            string
 	NoAutostart          bool
@@ -204,6 +206,12 @@ func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, s
 	}
 	if opts.GeminiBaseURL != "" {
 		args = append(args, "--gemini-base-url", opts.GeminiBaseURL)
+	}
+	if opts.WebAddr != "" {
+		args = append(args, "--web-addr", opts.WebAddr)
+	}
+	if opts.WebAllowRemote {
+		args = append(args, "--web-allow-remote")
 	}
 
 	cmd := exec.Command(daemonBin, args...)

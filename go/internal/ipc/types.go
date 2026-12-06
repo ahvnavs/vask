@@ -96,6 +96,35 @@ type FSReadResult struct {
 	TotalLines int    `json:"totalLines"`
 }
 
+type FSListParams struct {
+	Path       string `json:"path"`
+	Depth      *int   `json:"depth,omitempty"`
+	MaxEntries *int   `json:"maxEntries,omitempty"`
+}
+
+type FSListEntry struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	Size *int64 `json:"size,omitempty"`
+}
+
+type FSListResult struct {
+	Path      string        `json:"path"`
+	Entries   []FSListEntry `json:"entries"`
+	Truncated bool          `json:"truncated"`
+}
+
+// MarshalJSON ensures nil Entries serializes as `[]` rather than `null`.
+func (r FSListResult) MarshalJSON() ([]byte, error) {
+	type alias FSListResult
+	out := alias(r)
+	if out.Entries == nil {
+		out.Entries = []FSListEntry{}
+	}
+	return json.Marshal(out)
+}
+
 type FSSearchParams struct {
 	Query         string  `json:"query"`
 	Mode          string  `json:"mode"`

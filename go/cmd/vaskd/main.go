@@ -23,9 +23,16 @@ func main() {
 	openAIBaseURL := flag.String("openai-base-url", "", "Base URL for OpenAI-compatible provider")
 	geminiBaseURL := flag.String("gemini-base-url", "", "Base URL for native Gemini provider")
 	allowEnvFallback := flag.Bool("allow-env-fallback", false, "Allow reading OPENAI_API_KEY / GEMINI_API_KEY from environment if missing in vault")
+	webAddr := flag.String("web-addr", "", "Enable embedded Web UI HTTP/WebSocket gateway on address (e.g. 127.0.0.1:8787)")
+	webAllowRemote := flag.Bool("web-allow-remote", false, "Allow binding --web-addr to non-loopback addresses (token auth still required)")
 	showVersion := flag.Bool("version", false, "print vaskd version and exit")
 	showHealth := flag.Bool("health", false, "print vaskd daemon health status and exit")
 	flag.Parse()
+
+	setFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
 
 	if *showVersion {
 		fmt.Printf("vaskd %s (ipc %s)\n", daemon.DaemonVersion, ipc.ProtocolVersion)
@@ -54,6 +61,10 @@ func main() {
 		OpenAIBaseURL:        *openAIBaseURL,
 		GeminiBaseURL:        *geminiBaseURL,
 		AllowEnvFallback:     *allowEnvFallback,
+		WebAddr:              *webAddr,
+		HasWebAddr:           setFlags["web-addr"],
+		WebAllowRemote:       *webAllowRemote,
+		HasWebAllowRemote:    setFlags["web-allow-remote"],
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vaskd startup error: %v\n", err)

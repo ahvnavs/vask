@@ -437,3 +437,29 @@ func (r MCPReloadResult) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(out)
 }
+
+// WebStatusParams is the params payload for `web.status`.
+type WebStatusParams struct{}
+
+// WebStatusResult is the result payload for `web.status`.
+type WebStatusResult struct {
+	Enabled   bool   `json:"enabled"`
+	Addr      string `json:"addr,omitempty"`
+	URL       string `json:"url,omitempty"`
+	TokenPath string `json:"tokenPath,omitempty"`
+}
+
+// WebEnsureParams is the params payload for `web.ensure`.
+type WebEnsureParams struct {
+	Addr           string `json:"addr,omitempty"`
+	IssueLoginCode bool   `json:"issueLoginCode,omitempty"`
+}
+
+// WebEnsureResult is the result payload for `web.ensure`.
+type WebEnsureResult struct {
+	Enabled   bool   `json:"enabled"`
+	Addr      string `json:"addr"`
+	URL       string `json:"url"`
+	TokenPath string `json:"tokenPath"`
+	LoginCode string `json:"loginCode,omitempty"`
+}

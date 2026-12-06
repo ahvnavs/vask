@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -397,5 +398,270 @@ url = %q
 	out, errOut, err = runVask("", "daemon", "stop", "--socket", sockPath)
 	if err != nil || !strings.Contains(out, "vaskd stopped") {
 		t.Fatalf("daemon stop failed: err=%v out=%q errOut=%q", err, out, errOut)
+	}
+}
+
+func TestVaskCLIAcpAndWebEndToEnd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS + Landlock/seccomp E2E test requires Linux")
+	}
+	vaskBin, vaskdBin, runnerBin := buildTestBinaries(t)
+
+	var (
+		llmMu   sync.Mutex
+		turnNum int
+		stepNum int
+	)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.ReadAll(r.Body)
+
+		llmMu.Lock()
+		stepNum++
+		curStep := stepNum
+		curTurn := turnNum
+		llmMu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if curTurn <= 1 {
+			if curStep == 1 {
+				tc, _ := json.Marshal(map[string]any{
+					"choices": []any{
+						map[string]any{
+							"delta": map[string]any{
+								"tool_calls": []any{
+									map[string]any{
+										"index": 0,
+										"id":    "call_acp_patch",
+										"type":  "function",
+										"function": map[string]any{
+											"name":      "fs_patch",
+											"arguments": `{"dryRun":false,"operations":[{"op":"create","path":"acp_note.txt","content":"created via vask acp\n"}]}`,
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", tc)
+				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				return
+			}
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ACP patch complete.\"},\"finish_reason\":\"stop\"}]}\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+
+		// Turn 2: stream a chunk and wait for cancellation.
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"waiting...\"},\"finish_reason\":null}]}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	defer mockLLM.Close()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+	dataDir := filepath.Join(tmp, "data")
+	cfgDir := filepath.Join(tmp, "cfg")
+	stateDir := filepath.Join(tmp, "state")
+
+	baseEnv := append(os.Environ(),
+		"VASKD_BIN="+vaskdBin,
+		"XDG_STATE_HOME="+stateDir,
+	)
+
+	// 1. `vask web` auto-starts vaskd with localhost Web UI and prints login URL & tokenPath.
+	webCmd := exec.Command(vaskBin, "web",
+		"--socket", sockPath,
+		"--data-dir", dataDir,
+		"--config-dir", cfgDir,
+		"--runner-bin", runnerBin,
+		"--openai-base-url", mockLLM.URL,
+		"--addr", "127.0.0.1:0",
+		"--json",
+	)
+	webCmd.Dir = wsDir
+	webCmd.Env = baseEnv
+	webOut, err := webCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask web failed: %v\n%s", err, string(webOut))
+	}
+	var webRes struct {
+		Enabled   bool   `json:"enabled"`
+		Addr      string `json:"addr"`
+		URL       string `json:"url"`
+		LoginURL  string `json:"loginUrl"`
+		TokenPath string `json:"tokenPath"`
+	}
+	if err := json.Unmarshal(webOut, &webRes); err != nil || !webRes.Enabled || webRes.URL == "" || webRes.LoginURL == "" {
+		t.Fatalf("unexpected vask web JSON: err=%v raw=%s", err, string(webOut))
+	}
+	defer func() {
+		stopCmd := exec.Command(vaskBin, "daemon", "stop", "--socket", sockPath)
+		stopCmd.Env = baseEnv
+		_ = stopCmd.Run()
+	}()
+
+	tokBytes, err := os.ReadFile(webRes.TokenPath)
+	if err != nil {
+		t.Fatalf("read web token: %v", err)
+	}
+	tok := strings.TrimSpace(string(tokBytes))
+	statusReq, _ := http.NewRequest(http.MethodGet, strings.TrimRight(webRes.URL, "/")+"/api/status", nil)
+	statusReq.Header.Set("Authorization", "Bearer "+tok)
+	statusResp, err := http.DefaultClient.Do(statusReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = statusResp.Body.Close()
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated /api/status = %d, want 200", statusResp.StatusCode)
+	}
+
+	// 2. Spawn `vask acp` over stdio and run initialize -> session/new -> session/prompt -> permission -> session/cancel.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	acpCmd := exec.CommandContext(ctx, vaskBin, "acp",
+		"--socket", sockPath,
+		"--no-autostart",
+		"--provider", "coding",
+		"--model", "mock-model",
+		"--approval", "ask",
+	)
+	acpCmd.Dir = wsDir
+	acpCmd.Env = baseEnv
+
+	stdinPipe, err := acpCmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdoutPipe, err := acpCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderrBuf bytes.Buffer
+	acpCmd.Stderr = &stderrBuf
+	if err := acpCmd.Start(); err != nil {
+		t.Fatalf("start vask acp: %v", err)
+	}
+
+	writer := ipc.NewNDJSONWriter(stdinPipe)
+	reader := ipc.NewNDJSONReader(stdoutPipe)
+
+	readUntil := func(wantID int64) (*ipc.Frame, []*ipc.Frame) {
+		var notifs []*ipc.Frame
+		for {
+			f, kind, rerr := reader.ReadFrame()
+			if rerr != nil {
+				t.Fatalf("acp ReadFrame: %v (stderr=%s)", rerr, stderrBuf.String())
+			}
+			if kind == ipc.FrameNotification {
+				notifs = append(notifs, f)
+				continue
+			}
+			if kind == ipc.FrameRequest && f.Method == "session/request_permission" {
+				resp, _ := ipc.NewResponse(f.ID, map[string]any{
+					"outcome": map[string]any{"outcome": "selected", "optionId": "allow_once"},
+				})
+				if werr := writer.WriteFrame(resp); werr != nil {
+					t.Fatal(werr)
+				}
+				continue
+			}
+			if id, ok := f.ID.Int64(); ok && id == wantID {
+				return f, notifs
+			}
+		}
+	}
+
+	req, _ := ipc.NewRequest(ipc.IntID(1), "initialize", map[string]any{"protocolVersion": 1})
+	_ = writer.WriteFrame(req)
+	if r1, _ := readUntil(1); r1.Error != nil {
+		t.Fatalf("acp initialize failed: %+v", r1.Error)
+	}
+
+	req, _ = ipc.NewRequest(ipc.IntID(2), "session/new", map[string]any{"cwd": wsDir})
+	_ = writer.WriteFrame(req)
+	r2, _ := readUntil(2)
+	if r2.Error != nil {
+		t.Fatalf("acp session/new failed: %+v", r2.Error)
+	}
+	var sessOut struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(r2.Result, &sessOut)
+	if sessOut.SessionID == "" {
+		t.Fatalf("empty sessionId from acp session/new: %s", string(r2.Result))
+	}
+
+	llmMu.Lock()
+	turnNum = 1
+	llmMu.Unlock()
+
+	req, _ = ipc.NewRequest(ipc.IntID(3), "session/prompt", map[string]any{
+		"sessionId": sessOut.SessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": "Create acp_note.txt"}},
+	})
+	_ = writer.WriteFrame(req)
+	r3, notifs3 := readUntil(3)
+	if r3.Error != nil || !strings.Contains(string(r3.Result), "end_turn") {
+		t.Fatalf("acp session/prompt failed: resp=%+v", r3)
+	}
+	var sawUpdate bool
+	for _, n := range notifs3 {
+		if n.Method == "session/update" && strings.Contains(string(n.Params), "ACP patch complete.") {
+			sawUpdate = true
+		}
+	}
+	if !sawUpdate {
+		t.Fatalf("expected streamed session/update with final message, got %d notifs", len(notifs3))
+	}
+	if data, err := os.ReadFile(filepath.Join(wsDir, "acp_note.txt")); err != nil || string(data) != "created via vask acp\n" {
+		t.Fatalf("expected acp_note.txt created by vask-runner, got %q err=%v", string(data), err)
+	}
+
+	// Second turn cancelled via session/cancel.
+	llmMu.Lock()
+	turnNum = 2
+	llmMu.Unlock()
+	req, _ = ipc.NewRequest(ipc.IntID(4), "session/prompt", map[string]any{
+		"sessionId": sessOut.SessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": "Wait"}},
+	})
+	_ = writer.WriteFrame(req)
+	// Wait until first agent_message_chunk arrives before sending session/cancel.
+	for {
+		f, kind, rerr := reader.ReadFrame()
+		if rerr != nil {
+			t.Fatalf("ReadFrame waiting for chunk: %v", rerr)
+		}
+		if kind == ipc.FrameNotification && strings.Contains(string(f.Params), "waiting...") {
+			break
+		}
+	}
+	cNotif, _ := ipc.NewNotification("session/cancel", map[string]any{"sessionId": sessOut.SessionID})
+	_ = writer.WriteFrame(cNotif)
+	r4, _ := readUntil(4)
+	if r4.Error != nil || !strings.Contains(string(r4.Result), "cancelled") {
+		t.Fatalf("expected cancelled stopReason on session/cancel, got %+v", r4)
+	}
+
+	_ = stdinPipe.Close()
+	if err := acpCmd.Wait(); err != nil {
+		t.Fatalf("vask acp exited with error: %v\nstderr=%s", err, stderrBuf.String())
 	}
 }

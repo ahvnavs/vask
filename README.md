@@ -3,8 +3,8 @@
 **vask** is a clean-room, local-first, sandboxed AI coding agent built with a two-binary **Go** control plane + TUI (`vaskd`, `vask`) and a **Rust** OS-isolated execution runner (`vask-runner`) communicating over versioned NDJSON JSON-RPC 2.0.
 
 - **`vaskd`** — Headless control-plane daemon owning session actors, SQLite WAL event persistence, keyring-free XChaCha20-Poly1305 encrypted secret vault, LLM provider routing (`openai_compat`, `gemini`), and tiered tool policy.
-- **`vask`** — Bubble Tea v2 interactive TUI, headless `-p` scripting CLI, and daemon/vault management client.
-- **`vask-runner`** — Long-lived per-workspace Rust worker for bounded `fs.read`, `fs.search`, and atomic `fs.patch`, spawning a fresh Landlock + `seccomp-bpf` sandboxed child process for every `exec.run`.
+- **`vask`** — Bubble Tea v2 interactive TUI, headless `-p` scripting CLI, stdio ACP bridge (`vask acp`), and daemon/vault/web management client.
+- **`vask-runner`** — Long-lived per-workspace Rust worker for bounded `fs.list`, `fs.read`, `fs.search`, and atomic `fs.patch`, spawning a fresh Landlock + `seccomp-bpf` sandboxed child process for every `exec.run`.
 
 ---
 
@@ -86,7 +86,7 @@ Optional `~/.config/vask/AGENTS.md` and workspace `AGENTS.md` (read strictly via
 vask
 
 # Specify provider/model and approval mode
-vask --provider fast --model gemini-2.5-flash --approval ask
+vask --provider fast --model gemini-3.8-flash --approval ask
 ```
 
 **TUI Keybindings & Slash Commands:**
@@ -112,9 +112,11 @@ vask rewind <session-id> --turns 1
 vask attach <session-id> --after-seq 0
 vask models
 
-# Manage the background daemon and vault lock state
+# Manage the background daemon, Web UI, ACP bridge, and vault lock state
 vask daemon status
 vask daemon stop
+vask web                             # Start/attach localhost Web UI & print one-time login link
+vask acp                             # Run stdio Agent Client Protocol bridge for editors
 vask auth lock --passphrase
 vask auth unlock
 

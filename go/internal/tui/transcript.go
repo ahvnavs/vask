@@ -68,6 +68,7 @@ type usageInfo struct {
 type transcript struct {
 	entries       []*transcriptEntry
 	toolsByCallID map[string]*toolCardState
+	turnUsage     map[string]*usageInfo
 	activeAsst    *transcriptEntry
 	activeReason  *transcriptEntry
 }
@@ -75,6 +76,7 @@ type transcript struct {
 func newTranscript() *transcript {
 	return &transcript{
 		toolsByCallID: make(map[string]*toolCardState),
+		turnUsage:     make(map[string]*usageInfo),
 	}
 }
 
@@ -349,11 +351,20 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 	case "turn.usage":
 		var u usageInfo
 		if json.Unmarshal(ev.Payload, &u) == nil {
-			t.entries = append(t.entries, &transcriptEntry{
-				Kind:   entryUsage,
-				TurnID: ev.TurnID,
-				Usage:  &u,
-			})
+			agg := t.turnUsage[ev.TurnID]
+			if agg == nil {
+				agg = &usageInfo{}
+				t.turnUsage[ev.TurnID] = agg
+			}
+			agg.InputTokens += u.InputTokens
+			agg.OutputTokens += u.OutputTokens
+			agg.CachedTokens += u.CachedTokens
+			if u.Provider != "" {
+				agg.Provider = u.Provider
+			}
+			if u.Model != "" {
+				agg.Model = u.Model
+			}
 		}
 
 	case "turn.completed":
@@ -363,11 +374,23 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 			FinalText  string `json:"finalText"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil {
-			t.appendNotice(fmt.Sprintf("Turn completed in %dms", p.DurationMs))
+			agg := t.turnUsage[ev.TurnID]
+			delete(t.turnUsage, ev.TurnID)
+			if agg != nil {
+				t.entries = append(t.entries, &transcriptEntry{
+					Kind:       entryUsage,
+					TurnID:     ev.TurnID,
+					Usage:      agg,
+					DurationMs: p.DurationMs,
+				})
+			} else {
+				t.appendNotice(fmt.Sprintf("Turn completed in %dms", p.DurationMs))
+			}
 		}
 
 	case "turn.failed":
 		t.closeStepBuilders()
+		delete(t.turnUsage, ev.TurnID)
 		var p struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
@@ -437,6 +460,21 @@ func summarizeToolArgs(tool string, raw json.RawMessage) string {
 		return ""
 	}
 	switch tool {
+	case "fs_list":
+		var p struct {
+			Path  string `json:"path"`
+			Depth *int   `json:"depth"`
+		}
+		if json.Unmarshal(raw, &p) == nil {
+			target := p.Path
+			if target == "" {
+				target = "."
+			}
+			if p.Depth != nil {
+				return fmt.Sprintf("%s (depth=%d)", target, *p.Depth)
+			}
+			return target
+		}
 	case "fs_read":
 		var p struct {
 			Path      string `json:"path"`
@@ -562,10 +600,12 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 				continue
 			}
 			u := e.Usage
-			blocks = append(blocks, theme.UsageText.Render(
-				fmt.Sprintf("usage [%s/%s]: in=%d out=%d cached=%d",
-					u.Provider, u.Model, u.InputTokens, u.OutputTokens, u.CachedTokens),
-			))
+			line := fmt.Sprintf("usage [%s/%s]: in=%d out=%d cached=%d",
+				u.Provider, u.Model, u.InputTokens, u.OutputTokens, u.CachedTokens)
+			if e.DurationMs > 0 {
+				line = fmt.Sprintf("Turn completed in %dms · %s", e.DurationMs, line)
+			}
+			blocks = append(blocks, theme.UsageText.Render(line))
 
 		case entryNotice:
 			blocks = append(blocks, theme.SystemNotice.Width(width).Render("• "+e.Text))

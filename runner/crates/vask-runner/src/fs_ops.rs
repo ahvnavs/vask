@@ -2,19 +2,21 @@
 
 use crate::crypto::sha256_hex;
 use crate::ipc::{
-    CODE_INVALID_PARAMS, CODE_PATCH_CONFLICT, ERR_NAME_PATCH_CONFLICT, FsPatchFileResult,
-    FsPatchHunk, FsPatchOperation, FsPatchParams, FsPatchResult, FsReadParams, FsReadResult,
-    FsSearchMatch, FsSearchParams, FsSearchResult, MAX_FRAME_BYTES, RpcError, SearchMode,
+    CODE_INVALID_PARAMS, CODE_PATCH_CONFLICT, ERR_NAME_PATCH_CONFLICT, FsEntryKind, FsListEntry,
+    FsListParams, FsListResult, FsPatchFileResult, FsPatchHunk, FsPatchOperation, FsPatchParams,
+    FsPatchResult, FsReadParams, FsReadResult, FsSearchMatch, FsSearchParams, FsSearchResult,
+    MAX_FRAME_BYTES, RpcError, SearchMode,
 };
 use crate::path_guard::{WorkspaceRoot, path_denied, path_to_slash};
 use crate::regex_engine::{CompiledRegex, match_glob};
 use memchr::memmem;
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::CString;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +24,10 @@ use std::time::Instant;
 
 const DEFAULT_READ_MAX_BYTES: usize = 256 * 1024;
 const HARD_MAX_READ_BYTES: usize = MAX_FRAME_BYTES / 2;
+const DEFAULT_LIST_DEPTH: usize = 2;
+const MAX_LIST_DEPTH: usize = 4;
+const DEFAULT_LIST_MAX_ENTRIES: usize = 200;
+const HARD_MAX_LIST_ENTRIES: usize = 2000;
 const HARD_MAX_SEARCH_RESULTS: usize = 5000;
 const HARD_MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const HARD_MAX_SEARCH_TOTAL_BYTES: usize = 4 * 1024 * 1024;
@@ -149,6 +155,256 @@ pub fn handle_fs_read(
         truncated,
         total_lines,
     })
+}
+
+pub fn handle_fs_list(
+    root: &WorkspaceRoot,
+    params: FsListParams,
+) -> Result<FsListResult, RpcError> {
+    let max_depth = match params.depth {
+        Some(0) => {
+            return Err(RpcError::new(
+                CODE_INVALID_PARAMS,
+                "Invalid params: depth must be >= 1",
+            ));
+        }
+        Some(d) => (d as usize).min(MAX_LIST_DEPTH),
+        None => DEFAULT_LIST_DEPTH,
+    };
+    let max_entries = match params.max_entries {
+        Some(0) => {
+            return Err(RpcError::new(
+                CODE_INVALID_PARAMS,
+                "Invalid params: maxEntries must be positive",
+            ));
+        }
+        Some(n) => usize::try_from(n)
+            .unwrap_or(HARD_MAX_LIST_ENTRIES)
+            .min(HARD_MAX_LIST_ENTRIES),
+        None => DEFAULT_LIST_MAX_ENTRIES,
+    };
+
+    let raw_path = if params.path.is_empty() {
+        "."
+    } else {
+        params.path.as_str()
+    };
+    let resolved = root.resolve_existing(raw_path, true)?;
+    let root_dir_fd = root.open_dir_beneath(&resolved.rel, raw_path)?;
+
+    if crate::path_guard::is_git_rel_path(&resolved.rel) {
+        return Ok(FsListResult {
+            path: resolved.rel_display,
+            entries: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    let mut entries = Vec::new();
+    let mut visited_dirs = HashSet::new();
+    if let Ok(st) = fstat_fd(root_dir_fd.as_raw_fd()) {
+        visited_dirs.insert((st.st_dev, st.st_ino));
+    }
+
+    let start_rel = if resolved.rel == Path::new(".") {
+        PathBuf::new()
+    } else {
+        resolved.rel.clone()
+    };
+
+    let mut queue = VecDeque::new();
+    queue.push_back((root_dir_fd, start_rel, 1usize));
+
+    while let Some((dir_fd, dir_rel, depth)) = queue.pop_front() {
+        let Ok(dir_stream) = DirStream::from_owned_fd(dir_fd) else {
+            continue;
+        };
+        let parent_raw_fd = dir_stream.dir_fd();
+        let names = dir_stream.read_sorted_names();
+
+        for name in names {
+            if name == ".git" {
+                continue;
+            }
+            let Ok(c_name) = CString::new(name.as_bytes()) else {
+                continue;
+            };
+            let Ok(sym_st) = fstatat_nofollow(parent_raw_fd, &c_name) else {
+                continue;
+            };
+
+            let file_type = sym_st.st_mode & libc::S_IFMT;
+            let entry_rel = dir_rel.join(&name);
+            let entry_rel_slash = path_to_slash(&entry_rel);
+
+            let (is_real_dir, kind, size) = if file_type == libc::S_IFLNK {
+                // Verify symlink target remains strictly inside workspaceRoot and outside .git,
+                // never following symlinks outside the workspace or descending into dir symlinks.
+                let Ok(target_res) = root.resolve_existing(&entry_rel_slash, false) else {
+                    continue;
+                };
+                if crate::path_guard::is_git_rel_path(&target_res.rel) {
+                    continue;
+                }
+                if let Ok(file) = root.open_read_beneath(&target_res.rel, &entry_rel_slash)
+                    && let Ok(st) = fstat_fd(file.as_raw_fd())
+                {
+                    let target_ft = st.st_mode & libc::S_IFMT;
+                    if target_ft == libc::S_IFDIR {
+                        (false, FsEntryKind::Dir, None)
+                    } else if target_ft == libc::S_IFREG {
+                        (
+                            false,
+                            FsEntryKind::File,
+                            Some(u64::try_from(st.st_size).unwrap_or(0)),
+                        )
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            } else if file_type == libc::S_IFDIR {
+                (true, FsEntryKind::Dir, None)
+            } else if file_type == libc::S_IFREG {
+                (
+                    false,
+                    FsEntryKind::File,
+                    Some(u64::try_from(sym_st.st_size).unwrap_or(0)),
+                )
+            } else {
+                continue;
+            };
+
+            if entries.len() >= max_entries {
+                return Ok(FsListResult {
+                    path: resolved.rel_display,
+                    entries,
+                    truncated: true,
+                });
+            }
+
+            entries.push(FsListEntry {
+                path: entry_rel_slash,
+                name,
+                kind,
+                size,
+            });
+
+            if is_real_dir
+                && depth < max_depth
+                && visited_dirs.insert((sym_st.st_dev, sym_st.st_ino))
+                && let Ok(child_fd) = openat_dir_nofollow(parent_raw_fd, &c_name)
+            {
+                queue.push_back((child_fd, entry_rel, depth + 1));
+            }
+        }
+    }
+
+    Ok(FsListResult {
+        path: resolved.rel_display,
+        entries,
+        truncated: false,
+    })
+}
+
+struct DirStream {
+    ptr: *mut libc::DIR,
+}
+
+impl DirStream {
+    fn from_owned_fd(fd: OwnedFd) -> io::Result<Self> {
+        let raw = fd.into_raw_fd();
+        // SAFETY: `raw` is a valid, open directory file descriptor; `fdopendir` takes
+        // ownership on success. On failure we reconstruct `OwnedFd` to close it without leaking.
+        let ptr = unsafe { libc::fdopendir(raw) };
+        if ptr.is_null() {
+            let err = io::Error::last_os_error();
+            // SAFETY: `fdopendir` failed, so `raw` is still owned by us.
+            let _ = unsafe { OwnedFd::from_raw_fd(raw) };
+            return Err(err);
+        }
+        Ok(Self { ptr })
+    }
+
+    fn dir_fd(&self) -> libc::c_int {
+        // SAFETY: `self.ptr` is a valid open `DIR*` until `Drop` calls `closedir`.
+        unsafe { libc::dirfd(self.ptr) }
+    }
+
+    fn read_sorted_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: `self.ptr` is a valid open `DIR*`. `readdir` returns NULL at end-of-stream.
+            let ent = unsafe { libc::readdir(self.ptr) };
+            if ent.is_null() {
+                break;
+            }
+            // SAFETY: `ent` is non-null and `d_name` is a NUL-terminated C string.
+            let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let name = cname.to_string_lossy();
+            if name == "." || name == ".." {
+                continue;
+            }
+            names.push(name.into_owned());
+        }
+        names.sort();
+        names
+    }
+}
+
+impl Drop for DirStream {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` is a valid `DIR*` opened by `fdopendir` and closed once here.
+        unsafe {
+            let _ = libc::closedir(self.ptr);
+        }
+    }
+}
+
+fn fstat_fd(fd: libc::c_int) -> io::Result<libc::stat> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fd` is a valid open descriptor and `st` points to writable `libc::stat` storage.
+    let rc = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` succeeded and initialized `st`.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn fstatat_nofollow(dir_fd: libc::c_int, name: &CStr) -> io::Result<libc::stat> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `dir_fd` is a valid directory fd, `name` is NUL-terminated, and `st` is writable.
+    let rc = unsafe {
+        libc::fstatat(
+            dir_fd,
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded and initialized `st`.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn openat_dir_nofollow(dir_fd: libc::c_int, name: &CStr) -> io::Result<OwnedFd> {
+    // SAFETY: `dir_fd` is a valid directory fd and `name` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            dir_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd >= 0` is a newly opened owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 pub fn handle_fs_search(

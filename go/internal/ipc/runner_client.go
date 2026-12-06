@@ -364,6 +364,15 @@ func (rc *RunnerClient) FSRead(ctx context.Context, params FSReadParams) (*FSRea
 	return &result, nil
 }
 
+// FSList executes `fs.list` against vask-runner.
+func (rc *RunnerClient) FSList(ctx context.Context, params FSListParams) (*FSListResult, error) {
+	var result FSListResult
+	if err := rc.Call(ctx, "fs.list", params, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // FSSearch executes `fs.search` against vask-runner.
 func (rc *RunnerClient) FSSearch(ctx context.Context, params FSSearchParams) (*FSSearchResult, error) {
 	var result FSSearchResult

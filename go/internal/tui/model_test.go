@@ -614,3 +614,34 @@ func TestModelV02SlashCommandsModelsCompactDiffRewind(t *testing.T) {
 		t.Fatalf("expected /mcp reload output in transcript, got:\n%s", view)
 	}
 }
+
+func TestModelAggregatesMultiStepUsageIntoSingleTurnCompletedFooter(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 40})
+
+	events := []ipc.EventEmittedParams{
+		makeEvent(1, "trn_agg", "op.accepted", map[string]any{"prompt": "list files"}),
+		makeEvent(2, "trn_agg", "turn.started", map[string]any{"provider": "openai_compat", "model": "qwen2.5-coder:32b"}),
+		makeEvent(3, "trn_agg", "turn.usage", map[string]any{"inputTokens": 120, "outputTokens": 20, "cachedTokens": 5, "provider": "openai_compat", "model": "qwen2.5-coder:32b"}),
+		makeEvent(4, "trn_agg", "tool.proposed", map[string]any{"callId": "c_list", "tool": "fs_list", "tier": 0, "args": map[string]any{"path": "."}}),
+		makeEvent(5, "trn_agg", "tool.completed", map[string]any{"callId": "c_list", "tool": "fs_list", "ok": true, "durationMs": 5, "summary": "listed . (3 entries)"}),
+		makeEvent(6, "trn_agg", "assistant.delta", map[string]any{"channel": "text", "delta": "Found 3 entries."}),
+		makeEvent(7, "trn_agg", "turn.usage", map[string]any{"inputTokens": 180, "outputTokens": 45, "cachedTokens": 10, "provider": "openai_compat", "model": "qwen2.5-coder:32b"}),
+		makeEvent(8, "trn_agg", "turn.completed", map[string]any{"durationMs": 250, "finalText": "Found 3 entries."}),
+	}
+	for _, ev := range events {
+		m = updateModel(t, m, EventMsg{Event: ev})
+	}
+
+	view := stripANSI(m.View().Content)
+	if count := strings.Count(view, "usage ["); count != 1 {
+		t.Fatalf("expected exactly 1 aggregated usage footer line, got %d:\n%s", count, view)
+	}
+	if !strings.Contains(view, "Turn completed in 250ms · usage [openai_compat/qwen2.5-coder:32b]: in=300 out=65 cached=15") {
+		t.Fatalf("expected aggregated usage footer, got:\n%s", view)
+	}
+	if idxTool, idxUsage := strings.Index(view, "fs_list [T0]"), strings.Index(view, "usage ["); idxTool < 0 || idxUsage < idxTool {
+		t.Fatalf("expected usage footer after tool card, got tool=%d usage=%d\n%s", idxTool, idxUsage, view)
+	}
+}

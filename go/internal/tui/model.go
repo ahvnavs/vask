@@ -907,9 +907,9 @@ func normalizeModelArg(arg string) string {
 	case "coding", "local-only":
 		return "openai_compat:qwen2.5-coder:32b"
 	case "fast":
-		return "gemini:gemini-2.5-flash"
+		return "gemini:gemini-3.8-flash"
 	case "reasoning":
-		return "gemini:gemini-2.5-pro"
+		return "gemini:gemini-3.8-pro"
 	}
 	for _, prefix := range []string{"gemini/", "openai/", "openai_compat/"} {
 		if strings.HasPrefix(arg, prefix) {

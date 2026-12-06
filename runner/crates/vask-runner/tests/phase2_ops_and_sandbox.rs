@@ -711,3 +711,249 @@ fn health_flag_reports_all_sandbox_capabilities() {
         );
     }
 }
+
+#[test]
+fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
+    let tw = TempWorkspace::new("fs-list");
+    fs::create_dir_all(tw.ws.join(".git/hooks")).unwrap();
+    fs::write(tw.ws.join(".git/config"), "[core]\n").unwrap();
+    fs::write(tw.ws.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+
+    fs::create_dir_all(tw.ws.join("a/b/c/d/e")).unwrap();
+    fs::write(tw.ws.join("top.txt"), "top\n").unwrap();
+    fs::write(tw.ws.join("a/l2.txt"), "l2\n").unwrap();
+    fs::write(tw.ws.join("a/b/l3.txt"), "l3\n").unwrap();
+    fs::write(tw.ws.join("a/b/c/l4.txt"), "l4\n").unwrap();
+    fs::write(tw.ws.join("a/b/c/d/l5.txt"), "l5\n").unwrap();
+
+    // Symlink pointing outside workspaceRoot must never be followed.
+    fs::write(tw.outside.join("secret.txt"), "secret\n").unwrap();
+    symlink(&tw.outside, tw.ws.join("escape_dir")).unwrap();
+    symlink(tw.outside.join("secret.txt"), tw.ws.join("escape_file.txt")).unwrap();
+
+    let resps = run_session(vec![
+        init_frame(1, &tw.ws),
+        // 1: default depth (2) on "."
+        Frame::request(
+            RpcId::Int(2),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: ".".to_string(),
+                    depth: None,
+                    max_entries: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 2: excessive depth (10) clamped to max 4
+        Frame::request(
+            RpcId::Int(3),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: ".".to_string(),
+                    depth: Some(10),
+                    max_entries: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 3: maxEntries truncation
+        Frame::request(
+            RpcId::Int(4),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: ".".to_string(),
+                    depth: Some(2),
+                    max_entries: Some(1),
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 4: path traversal rejected
+        Frame::request(
+            RpcId::Int(5),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: "../outside".to_string(),
+                    depth: None,
+                    max_entries: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 5: symlink outside workspaceRoot rejected when targeted directly
+        Frame::request(
+            RpcId::Int(6),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: "escape_dir".to_string(),
+                    depth: None,
+                    max_entries: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 6: regular file target returns INVALID_PARAMS
+        Frame::request(
+            RpcId::Int(7),
+            "fs.list",
+            Some(
+                serde_json::to_value(FsListParams {
+                    path: "top.txt".to_string(),
+                    depth: None,
+                    max_entries: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ]);
+    assert_eq!(resps.len(), 7);
+
+    let default_list: FsListResult =
+        serde_json::from_value(resps[1].result.clone().unwrap()).unwrap();
+    let default_paths: Vec<&str> = default_list
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .collect();
+    assert!(!default_list.truncated);
+    assert!(default_paths.contains(&"top.txt"));
+    assert!(default_paths.contains(&"a"));
+    assert!(default_paths.contains(&"a/l2.txt"));
+    assert!(!default_paths.contains(&"a/b/l3.txt"));
+    assert!(
+        !default_paths
+            .iter()
+            .any(|p| p.contains(".git") || p.contains("escape") || p.contains("secret")),
+        ".git and escaping symlinks must be omitted: {default_paths:?}"
+    );
+
+    let max_depth_list: FsListResult =
+        serde_json::from_value(resps[2].result.clone().unwrap()).unwrap();
+    let max_depth_paths: Vec<&str> = max_depth_list
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .collect();
+    assert!(max_depth_paths.contains(&"a/b/c/l4.txt"));
+    assert!(
+        !max_depth_paths.contains(&"a/b/c/d/l5.txt"),
+        "depth must be capped at 4: {max_depth_paths:?}"
+    );
+
+    let trunc_list: FsListResult =
+        serde_json::from_value(resps[3].result.clone().unwrap()).unwrap();
+    assert!(trunc_list.truncated);
+    assert_eq!(trunc_list.entries.len(), 1);
+
+    assert_eq!(
+        resps[4].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+    assert_eq!(
+        resps[5].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
+    assert_eq!(resps[6].error.as_ref().unwrap().code, CODE_INVALID_PARAMS);
+
+    // Additional edge cases: dangling symlinks, symlink loops, .git direct/symlink, depth=0/maxEntries=0, exact maxEntries.
+    let tw_edge = TempWorkspace::new("fs-list-edge");
+    fs::create_dir_all(tw_edge.ws.join(".git/hooks")).unwrap();
+    fs::write(tw_edge.ws.join(".git/config"), "[core]\n").unwrap();
+    fs::create_dir_all(tw_edge.ws.join("sub")).unwrap();
+    fs::write(tw_edge.ws.join("sub/only.txt"), "ok\n").unwrap();
+    // Dangling symlink and internal symlink loop.
+    symlink(tw_edge.ws.join("does_not_exist"), tw_edge.ws.join("dangling_link")).unwrap();
+    symlink(tw_edge.ws.join(".."), tw_edge.ws.join("sub/escape_parent")).unwrap();
+    symlink(tw_edge.ws.join("sub"), tw_edge.ws.join("sub/loop_self")).unwrap();
+    symlink(tw_edge.ws.join(".git"), tw_edge.ws.join("git_dir_link")).unwrap();
+    symlink(tw_edge.ws.join("."), tw_edge.ws.join("root_link")).unwrap();
+
+    let edge_resps = run_session(vec![
+        init_frame(1, &tw_edge.ws),
+        // 1: exact maxEntries == 2 (sub + root_link), dangling & git links ignored -> truncated must be false
+        Frame::request(
+            RpcId::Int(2),
+            "fs.list",
+            Some(serde_json::json!({"depth": 1, "maxEntries": 2})),
+        )
+        .unwrap(),
+        // 2: direct dangling symlink -> CODE_SANDBOX_PATH_DENIED
+        Frame::request(
+            RpcId::Int(3),
+            "fs.list",
+            Some(serde_json::json!({"path": "dangling_link"})),
+        )
+        .unwrap(),
+        // 3: direct .git and symlink to .git -> empty entries
+        Frame::request(
+            RpcId::Int(4),
+            "fs.list",
+            Some(serde_json::json!({"path": ".git"})),
+        )
+        .unwrap(),
+        Frame::request(
+            RpcId::Int(5),
+            "fs.list",
+            Some(serde_json::json!({"path": "git_dir_link"})),
+        )
+        .unwrap(),
+        // 4: depth=0 and maxEntries=0 -> CODE_INVALID_PARAMS
+        Frame::request(
+            RpcId::Int(6),
+            "fs.list",
+            Some(serde_json::json!({"path": ".", "depth": 0})),
+        )
+        .unwrap(),
+        Frame::request(
+            RpcId::Int(7),
+            "fs.list",
+            Some(serde_json::json!({"path": ".", "maxEntries": 0})),
+        )
+        .unwrap(),
+        // 5: symlink to "." on fs.read returns INVALID_PARAMS (not a regular file), not path not found
+        Frame::request(
+            RpcId::Int(8),
+            "fs.read",
+            Some(serde_json::json!({"path": "root_link"})),
+        )
+        .unwrap(),
+    ]);
+    assert_eq!(edge_resps.len(), 8);
+
+    let exact_list: FsListResult =
+        serde_json::from_value(edge_resps[1].result.clone().unwrap()).unwrap();
+    assert!(!exact_list.truncated, "exact maxEntries with dangling/git skipped must not be truncated: {exact_list:?}");
+    assert_eq!(exact_list.path, ".");
+    assert_eq!(exact_list.entries.len(), 2);
+
+    assert_eq!(edge_resps[2].error.as_ref().unwrap().code, CODE_SANDBOX_PATH_DENIED);
+
+    let git_direct: FsListResult =
+        serde_json::from_value(edge_resps[3].result.clone().unwrap()).unwrap();
+    assert!(git_direct.entries.is_empty());
+    let git_sym: FsListResult =
+        serde_json::from_value(edge_resps[4].result.clone().unwrap()).unwrap();
+    assert!(git_sym.entries.is_empty());
+
+    assert_eq!(edge_resps[5].error.as_ref().unwrap().code, CODE_INVALID_PARAMS);
+    assert_eq!(edge_resps[6].error.as_ref().unwrap().code, CODE_INVALID_PARAMS);
+    let root_link_read_err = edge_resps[7].error.as_ref().unwrap();
+    assert_eq!(root_link_read_err.code, CODE_INVALID_PARAMS);
+    assert!(
+        root_link_read_err.message.contains("not a regular file"),
+        "expected not a regular file, got: {}",
+        root_link_read_err.message
+    );
+}

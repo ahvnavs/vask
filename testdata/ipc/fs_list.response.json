@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "path": ".",
+    "entries": [
+      {
+        "path": "README.md",
+        "name": "README.md",
+        "kind": "file",
+        "size": 1024
+      },
+      {
+        "path": "go",
+        "name": "go",
+        "kind": "dir"
+      },
+      {
+        "path": "go/go.mod",
+        "name": "go.mod",
+        "kind": "file",
+        "size": 512
+      }
+    ],
+    "truncated": false
+  }
+}

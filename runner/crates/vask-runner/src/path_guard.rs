@@ -119,7 +119,7 @@ impl WorkspaceRoot {
         };
 
         Ok(ResolvedPath {
-            rel: if rel == Path::new(".") {
+            rel: if canonical_rel.as_os_str().is_empty() {
                 PathBuf::from(".")
             } else {
                 canonical_rel.to_path_buf()
@@ -279,6 +279,50 @@ impl WorkspaceRoot {
             Err(err) => Err(RpcError::new(
                 crate::ipc::CODE_INVALID_PARAMS,
                 format!("cannot open {raw_for_err}: {err}"),
+            )),
+        }
+    }
+
+    /// Opens an existing directory beneath `workspaceRoot` using `openat2(RESOLVE_BENEATH)`
+    /// (falling back to `O_NOFOLLOW` if `openat2` returns `ENOSYS`).
+    pub fn open_dir_beneath(&self, rel: &Path, raw_for_err: &str) -> Result<OwnedFd, RpcError> {
+        if rel == Path::new(".") || rel.as_os_str().is_empty() {
+            return self
+                .dir_fd
+                .try_clone()
+                .map_err(|e| path_denied(raw_for_err, format!("clone workspace fd: {e}")));
+        }
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        match openat2_beneath(&self.dir_fd, rel, flags, 0) {
+            Ok(fd) => Ok(fd),
+            Err(err) if is_escape_errno(&err) => Err(path_denied(
+                raw_for_err,
+                format!("openat2 blocked path: {err}"),
+            )),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Err(err_not_found(raw_for_err)),
+            Err(err) if err.raw_os_error() == Some(libc::ENOTDIR) => Err(RpcError::new(
+                crate::ipc::CODE_INVALID_PARAMS,
+                format!("Invalid params: {raw_for_err} is not a directory"),
+            )),
+            Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
+                open_beneath_nofollow(&self.dir_fd, rel, flags, 0).map_err(|e| {
+                    if is_escape_errno(&e) {
+                        path_denied(raw_for_err, format!("symlink traversal denied: {e}"))
+                    } else if e.kind() == io::ErrorKind::NotFound {
+                        err_not_found(raw_for_err)
+                    } else if e.raw_os_error() == Some(libc::ENOTDIR) {
+                        RpcError::new(
+                            crate::ipc::CODE_INVALID_PARAMS,
+                            format!("Invalid params: {raw_for_err} is not a directory"),
+                        )
+                    } else {
+                        err_not_found_or_io(raw_for_err, e)
+                    }
+                })
+            }
+            Err(err) => Err(RpcError::new(
+                crate::ipc::CODE_INVALID_PARAMS,
+                format!("cannot open directory {raw_for_err}: {err}"),
             )),
         }
     }

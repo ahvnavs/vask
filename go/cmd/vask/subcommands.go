@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"golang.org/x/term"
 
+	"github.com/vask-ai/vask/internal/acp"
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
@@ -898,4 +901,151 @@ func printMCPServersTable(servers []ipc.MCPServerInfo, warnings []string) {
 	for _, w := range warnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
+}
+
+func runWebCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask web", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	addr := fs.String("addr", "", "Local HTTP/WebSocket address (default from web_addr or 127.0.0.1:8787)")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
+
+	targetAddr := strings.TrimSpace(*addr)
+	if targetAddr == "" {
+		if cfg, err := config.Load(opts.resolvedConfigDir(), "", config.CLIOverrides{}); err == nil && strings.TrimSpace(cfg.WebAddr) != "" {
+			targetAddr = strings.TrimSpace(cfg.WebAddr)
+		}
+	}
+	if targetAddr == "" {
+		targetAddr = "127.0.0.1:8787"
+	}
+
+	launchOpts := opts.launchOptions()
+	launchOpts.WebAddr = targetAddr
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, err := client.EnsureDaemonRunning(ctx, launchOpts)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	if _, err := c.Initialize(ctx, "vask-cli", appVersion); err != nil {
+		fmt.Fprintf(os.Stderr, "initialize failed: %v\n", err)
+		return 1
+	}
+
+	res, err := c.WebEnsure(ctx, ipc.WebEnsureParams{
+		Addr:           targetAddr,
+		IssueLoginCode: true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "web.ensure failed: %v\n", err)
+		return 1
+	}
+
+	loginURL := res.URL
+	if res.LoginCode != "" {
+		loginURL = strings.TrimRight(res.URL, "/") + "/?login_code=" + res.LoginCode
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{
+			"enabled":   res.Enabled,
+			"addr":      res.Addr,
+			"url":       res.URL,
+			"loginUrl":  loginURL,
+			"tokenPath": res.TokenPath,
+		})
+		return 0
+	}
+
+	fmt.Printf("Web UI URL:     %s\n", res.URL)
+	fmt.Printf("One-time login: %s\n", loginURL)
+	fmt.Printf("Token file:     %s (mode 0600)\n", res.TokenPath)
+	return 0
+}
+
+func runACPCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask acp", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	provider := fs.String("provider", "", "Default provider or profile")
+	model := fs.String("model", "", "Default model override")
+	approval := fs.String("approval", "ask", "Default approval policy: ask|auto")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
+	}
+
+	effProvider := *provider
+	effModel := *model
+	effApproval := *approval
+	if wsCfg, cfgErr := opts.loadConfig(cwd, *provider, opts.setFlags["provider"], *model, opts.setFlags["model"], *approval, opts.setFlags["approval"]); cfgErr == nil {
+		if !opts.setFlags["provider"] {
+			effProvider = wsCfg.Provider
+		}
+		if !opts.setFlags["approval"] {
+			effApproval = wsCfg.ApprovalMode
+		}
+	}
+	profile, resolvedModel := resolveProviderAndModel(effProvider, effModel)
+	approvalPolicy, ok := normalizeCLIApproval(effApproval)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", effApproval)
+		return 2
+	}
+
+	srv, err := acp.NewServer(os.Stdin, os.Stdout, acp.Config{
+		Connect: func(ctx context.Context) (acp.DaemonClient, error) {
+			return client.EnsureDaemonRunning(ctx, opts.launchOptions())
+		},
+		DefaultCwd:   cwd,
+		AgentVersion: appVersion,
+		Provider:     profile,
+		Model:        resolvedModel,
+		ApprovalMode: approvalPolicy,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "acp init error: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(os.Stderr, "acp server error: %v\n", err)
+		return 1
+	}
+	return 0
 }

@@ -48,6 +48,8 @@ type Config struct {
 	GeminiBaseURL     string
 	AutoCompactTokens int64
 	AgentsMDMaxBytes  int
+	WebAddr           string
+	WebAllowRemote    bool
 	Profiles          map[string]ProfileConfig
 	MCPServers        map[string]MCPServerConfig
 	MCPWarnings       []string
@@ -76,6 +78,12 @@ type CLIOverrides struct {
 
 	GeminiBaseURL    string
 	HasGeminiBaseURL bool
+
+	WebAddr    string
+	HasWebAddr bool
+
+	WebAllowRemote    bool
+	HasWebAllowRemote bool
 }
 
 // DefaultConfigDir returns the default user configuration directory ($XDG_CONFIG_HOME/vask or ~/.config/vask).
@@ -106,14 +114,14 @@ func DefaultConfig() Config {
 			},
 			"fast": {
 				Provider:      string(llm.ProviderGemini),
-				Model:         "gemini-2.5-flash",
+				Model:         "gemini-3.8-flash",
 				SecretKey:     "GEMINI_API_KEY",
 				EnvVar:        "GEMINI_API_KEY",
 				RequireAPIKey: true,
 			},
 			"reasoning": {
 				Provider:      string(llm.ProviderGemini),
-				Model:         "gemini-2.5-pro",
+				Model:         "gemini-3.8-pro",
 				SecretKey:     "GEMINI_API_KEY",
 				EnvVar:        "GEMINI_API_KEY",
 				RequireAPIKey: true,
@@ -140,6 +148,8 @@ type rawTOMLConfig struct {
 	AutoCompactTokens          int64                    `toml:"auto_compact_tokens"`
 	AutoCompactThresholdTokens int64                    `toml:"auto_compact_threshold_tokens"`
 	AgentsMDMaxBytes           int                      `toml:"agents_md_max_bytes"`
+	WebAddr                    string                   `toml:"web_addr"`
+	WebAllowRemote             bool                     `toml:"web_allow_remote"`
 	Profiles                   map[string]ProfileConfig `toml:"profiles"`
 	MCPServers                 []rawMCPServerConfig     `toml:"mcp_servers"`
 	MCP                        rawMCPBlock              `toml:"mcp"`
@@ -203,6 +213,12 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 	}
 	if cli.HasGeminiBaseURL && strings.TrimSpace(cli.GeminiBaseURL) != "" {
 		cfg.GeminiBaseURL = strings.TrimSpace(cli.GeminiBaseURL)
+	}
+	if cli.HasWebAddr {
+		cfg.WebAddr = strings.TrimSpace(cli.WebAddr)
+	}
+	if cli.HasWebAllowRemote {
+		cfg.WebAllowRemote = cli.WebAllowRemote
 	}
 
 	normApproval, ok := normalizeApproval(cfg.ApprovalMode)
@@ -322,6 +338,18 @@ func mergeTOMLFile(cfg *Config, path, workspaceRoot string, isWorkspace bool) er
 	}
 	if meta.IsDefined("agents_md_max_bytes") {
 		cfg.AgentsMDMaxBytes = raw.AgentsMDMaxBytes
+	}
+	if meta.IsDefined("web_addr") {
+		if isWorkspace {
+			return fmt.Errorf("workspace .vask.toml cannot set web_addr")
+		}
+		cfg.WebAddr = strings.TrimSpace(raw.WebAddr)
+	}
+	if meta.IsDefined("web_allow_remote") {
+		if isWorkspace {
+			return fmt.Errorf("workspace .vask.toml cannot set web_allow_remote")
+		}
+		cfg.WebAllowRemote = raw.WebAllowRemote
 	}
 
 	for name, p := range raw.Profiles {

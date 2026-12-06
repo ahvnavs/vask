@@ -1,11 +1,11 @@
 use crate::exec_ops::{ExecRegistry, start_exec_run};
-use crate::fs_ops::{handle_fs_patch, handle_fs_read, handle_fs_search};
+use crate::fs_ops::{handle_fs_list, handle_fs_patch, handle_fs_read, handle_fs_search};
 use crate::ipc::{
     CODE_INVALID_PARAMS, CODE_INVALID_REQUEST, CODE_METHOD_NOT_FOUND, CODE_PROTOCOL_MISMATCH,
     CODE_SANDBOX_UNAVAILABLE, ERR_NAME_PROTOCOL_MISMATCH, ERR_NAME_SANDBOX_UNAVAILABLE,
-    ExecCancelParams, ExecRunParams, Frame, FrameError, FrameKind, FsPatchParams, FsReadParams,
-    FsSearchParams, InitializeRunnerParams, InitializeRunnerResult, PROTOCOL_VERSION, RpcError,
-    RpcId, RunnerCapabilities, RunnerPingResult, read_ndjson_frame, write_ndjson_frame,
+    ExecCancelParams, ExecRunParams, Frame, FrameError, FrameKind, FsListParams, FsPatchParams,
+    FsReadParams, FsSearchParams, InitializeRunnerParams, InitializeRunnerResult, PROTOCOL_VERSION,
+    RpcError, RpcId, RunnerCapabilities, RunnerPingResult, read_ndjson_frame, write_ndjson_frame,
 };
 use crate::path_guard::WorkspaceRoot;
 use serde_json::json;
@@ -198,6 +198,12 @@ impl RunnerServer {
                         let p: FsReadParams = parse_params(params, "fs.read")?;
                         let root = self.require_workspace_root()?;
                         let res = handle_fs_read(root, p)?;
+                        to_json_some(res)
+                    }
+                    "fs.list" => {
+                        let p: FsListParams = parse_params(params, "fs.list")?;
+                        let root = self.require_workspace_root()?;
+                        let res = handle_fs_list(root, p)?;
                         to_json_some(res)
                     }
                     "fs.search" => {

@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "fs.list",
+  "params": {
+    "path": ".",
+    "depth": 2,
+    "maxEntries": 200
+  }
+}

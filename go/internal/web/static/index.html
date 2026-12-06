@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vask — Local Control Plane</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="auth-gate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>vask</h1>
+        <span class="badge badge-muted">Local Web UI</span>
+      </div>
+      <p class="muted">
+        Enter your per-daemon web token from <code>$XDG_STATE_HOME/vask/web.token</code>,
+        or run <code>vask web</code> for a one-time login link.
+      </p>
+      <form id="login-form" class="stack">
+        <label for="token-input">Web Token</label>
+        <input id="token-input" type="password" autocomplete="off" placeholder="64-character hex token" required>
+        <div id="login-error" class="error-text hidden"></div>
+        <button type="submit" class="btn btn-primary">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-row">
+          <span class="brand-dot"></span>
+          <span class="brand-name">vask</span>
+          <span id="daemon-version" class="badge badge-muted">v0.3</span>
+        </div>
+        <button id="refresh-sessions-btn" class="btn btn-ghost btn-sm" title="Refresh sessions">Refresh</button>
+      </div>
+
+      <form id="new-session-form" class="new-session-box">
+        <div class="section-label">New Session</div>
+        <input id="new-ws-input" type="text" placeholder="Workspace path" required>
+        <input id="new-title-input" type="text" placeholder="Title (optional)">
+        <div class="row-2">
+          <select id="new-profile-select" title="Provider profile">
+            <option value="">default profile</option>
+          </select>
+          <select id="new-approval-select" title="Approval policy">
+            <option value="ask">ask</option>
+            <option value="auto">auto (T1)</option>
+          </select>
+        </div>
+        <input id="new-model-input" type="text" placeholder="Model override (optional)">
+        <button type="submit" class="btn btn-primary btn-sm">+ Create Session</button>
+      </form>
+
+      <div class="section-label sidebar-list-title">Sessions</div>
+      <div id="sessions-list" class="sessions-list"></div>
+    </aside>
+
+    <main class="main-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span id="active-session-badge" class="badge badge-muted">no session</span>
+          <span id="active-ws-badge" class="badge badge-muted"></span>
+          <span id="active-model-badge" class="badge badge-info"></span>
+          <span id="sandbox-badge" class="badge badge-ok">Sandbox Ready</span>
+          <span id="ws-status-badge" class="badge badge-muted">disconnected</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="toggle-reasoning-btn" class="btn btn-ghost btn-sm">Reasoning: Off</button>
+          <button id="diff-drawer-btn" class="btn btn-ghost btn-sm">Diff</button>
+          <button id="models-drawer-btn" class="btn btn-ghost btn-sm">Models &amp; MCP</button>
+          <button id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+        </div>
+      </header>
+
+      <div id="transcript" class="transcript">
+        <div class="empty-state muted">Select or create a session to begin.</div>
+      </div>
+
+      <section id="approval-banner" class="approval-banner hidden" aria-live="polite">
+        <div class="approval-top">
+          <span id="approval-tier-badge" class="badge"></span>
+          <strong id="approval-tool"></strong>
+          <span id="approval-summary" class="approval-summary"></span>
+        </div>
+        <div id="approval-details" class="approval-details muted"></div>
+        <div class="approval-actions">
+          <button id="approve-once-btn" class="btn btn-primary btn-sm">Allow once</button>
+          <button id="approve-session-btn" class="btn btn-secondary btn-sm">Allow session</button>
+          <button id="deny-btn" class="btn btn-danger btn-sm">Deny</button>
+          <span id="tier2-note" class="muted hidden">Session grant disabled on Tier 2</span>
+        </div>
+      </section>
+
+      <form id="composer-form" class="composer">
+        <textarea id="prompt-input" rows="3" placeholder="Ask vask... (Enter to send, Shift+Enter for newline)"></textarea>
+        <div class="composer-actions">
+          <button id="cancel-turn-btn" type="button" class="btn btn-danger btn-sm" disabled>Cancel</button>
+          <button id="send-turn-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+        </div>
+      </form>
+    </main>
+
+    <aside id="side-drawer" class="drawer hidden">
+      <div class="drawer-header">
+        <h2 id="drawer-title">Drawer</h2>
+        <div class="drawer-header-actions">
+          <button id="drawer-refresh-btn" class="btn btn-ghost btn-sm">Refresh</button>
+          <button id="drawer-close-btn" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

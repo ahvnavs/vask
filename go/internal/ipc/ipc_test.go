@@ -56,8 +56,8 @@ func TestGoldenJSONFixtures(t *testing.T) {
 			jsonFiles = append(jsonFiles, entry.Name())
 		}
 	}
-	if len(jsonFiles) != 18 {
-		t.Fatalf("expected 18 .json fixtures in testdata/ipc, found %d: %v", len(jsonFiles), jsonFiles)
+	if len(jsonFiles) != 20 {
+		t.Fatalf("expected 20 .json fixtures in testdata/ipc, found %d: %v", len(jsonFiles), jsonFiles)
 	}
 
 	for _, name := range jsonFiles {
@@ -96,6 +96,16 @@ func TestGoldenJSONFixtures(t *testing.T) {
 				if name == "initialize_runner.response.json" && r.DegradedReason != nil {
 					t.Fatalf("expected degradedReason == nil, got %q", *r.DegradedReason)
 				}
+				rebuilt, err = NewResponse(frame.ID, r)
+			case "fs_list.request.json":
+				assertKind(t, kind, FrameRequest)
+				var p FSListParams
+				mustUnmarshalStrict(t, frame.Params, &p)
+				rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+			case "fs_list.response.json":
+				assertKind(t, kind, FrameResponse)
+				var r FSListResult
+				mustUnmarshalStrict(t, frame.Result, &r)
 				rebuilt, err = NewResponse(frame.ID, r)
 			case "fs_read.request.json":
 				assertKind(t, kind, FrameRequest)

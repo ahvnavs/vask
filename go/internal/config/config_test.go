@@ -201,3 +201,44 @@ env = { LEAK = "vault:MY_TOKEN" }
 		t.Fatalf("expected untrusted workspace server after Untrust, got %+v", cfg4.MCPServers["ws_tool"])
 	}
 }
+
+func TestGeminiDefaultsAndWebAddrWorkspaceSafety(t *testing.T) {
+	def := DefaultConfig()
+	if def.Profiles["fast"].Model != "gemini-3.8-flash" {
+		t.Fatalf("fast default model = %q, want gemini-3.8-flash", def.Profiles["fast"].Model)
+	}
+	if def.Profiles["reasoning"].Model != "gemini-3.8-pro" {
+		t.Fatalf("reasoning default model = %q, want gemini-3.8-pro", def.Profiles["reasoning"].Model)
+	}
+	if def.WebAddr != "" {
+		t.Fatalf("expected WebAddr disabled by default, got %q", def.WebAddr)
+	}
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "usercfg")
+	wsDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte("web_addr = \"127.0.0.1:8787\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load user web_addr: %v", err)
+	}
+	if cfg.WebAddr != "127.0.0.1:8787" {
+		t.Fatalf("WebAddr = %q, want 127.0.0.1:8787", cfg.WebAddr)
+	}
+
+	// Workspace .vask.toml must never be permitted to set web_addr or web_allow_remote.
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask.toml"), []byte("web_addr = \"0.0.0.0:9999\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cfgDir, wsDir, CLIOverrides{}); err == nil || !strings.Contains(err.Error(), "web_addr") {
+		t.Fatalf("expected workspace web_addr rejection, got %v", err)
+	}
+}

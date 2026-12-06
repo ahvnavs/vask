@@ -162,6 +162,10 @@ func runCLI(args []string) int {
 			return runDiffCmd(opts, rest[1:])
 		case "rewind":
 			return runRewindCmd(opts, rest[1:])
+		case "web":
+			return runWebCmd(opts, rest[1:])
+		case "acp":
+			return runACPCmd(opts, rest[1:])
 		case "help":
 			printRootUsage()
 			return 0
@@ -411,9 +415,9 @@ func resolveProviderAndModel(provider, model string) (profile, resolvedModel str
 func profileDefaultModel(profile string) string {
 	switch profile {
 	case "fast":
-		return "gemini-2.5-flash"
+		return "gemini-3.8-flash"
 	case "reasoning":
-		return "gemini-2.5-pro"
+		return "gemini-3.8-pro"
 	default:
 		return "qwen2.5-coder:32b"
 	}
@@ -432,6 +436,8 @@ Usage:
   vask diff <session-id> [flags]       Show unified diff of session workspace edits
   vask rewind <session-id> [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
+  vask web [flags]                     Ensure Web UI is running and print login URL
+  vask acp [flags]                     Run stdio Agent Client Protocol (ACP) bridge
   vask auth <set|status|lock|unlock>   Manage encrypted provider secrets
 
 Common Flags:
