@@ -35,6 +35,8 @@ type fakeBackend struct {
 	detached     []string
 	sessionsList *ipc.SessionListResult
 	modelsList   *ipc.ModelsListResult
+	mcpList      *ipc.MCPListResult
+	mcpReload    *ipc.MCPReloadResult
 	compactRes   *ipc.SessionCompactResult
 	diffRes      *ipc.SessionDiffResult
 	rewindRes    *ipc.SessionRewindResult
@@ -65,6 +67,37 @@ func newFakeBackend() *fakeBackend {
 			},
 			OllamaModels: []ipc.OllamaModelInfo{
 				{Name: "llama3.2:latest"},
+			},
+		},
+		mcpList: &ipc.MCPListResult{
+			Servers: []ipc.MCPServerInfo{
+				{
+					Name:      "demo",
+					Transport: "stdio",
+					Source:    "user",
+					Enabled:   true,
+					Trusted:   true,
+					Status:    "connected",
+					Tools: []ipc.MCPToolInfo{
+						{Name: "mcp__demo__echo", OriginalName: "echo", Description: "Echo text", Tier: 1},
+					},
+				},
+			},
+		},
+		mcpReload: &ipc.MCPReloadResult{
+			Reloaded: true,
+			Servers: []ipc.MCPServerInfo{
+				{
+					Name:      "demo",
+					Transport: "stdio",
+					Source:    "user",
+					Enabled:   true,
+					Trusted:   true,
+					Status:    "connected",
+					Tools: []ipc.MCPToolInfo{
+						{Name: "mcp__demo__echo", OriginalName: "echo", Description: "Echo text", Tier: 1},
+					},
+				},
 			},
 		},
 		compactRes: &ipc.SessionCompactResult{
@@ -135,6 +168,18 @@ func (f *fakeBackend) ModelsList(_ context.Context, _ ipc.ModelsListParams) (*ip
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.modelsList, nil
+}
+
+func (f *fakeBackend) MCPList(_ context.Context, _ ipc.MCPListParams) (*ipc.MCPListResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mcpList, nil
+}
+
+func (f *fakeBackend) MCPReload(_ context.Context, _ ipc.MCPReloadParams) (*ipc.MCPReloadResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mcpReload, nil
 }
 
 func (f *fakeBackend) SessionCompact(_ context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
@@ -557,5 +602,15 @@ func TestModelV02SlashCommandsModelsCompactDiffRewind(t *testing.T) {
 	})})
 	if view := stripANSI(m.View().Content); !strings.Contains(view, "Rewound 1 turn(s) to seq 4") {
 		t.Fatalf("expected rewind notice in transcript, got:\n%s", view)
+	}
+
+	runSlash("/mcp")
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "mcp__demo__echo") || !strings.Contains(view, "connected") {
+		t.Fatalf("expected /mcp output in transcript, got:\n%s", view)
+	}
+
+	runSlash("/mcp reload")
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "MCP servers reloaded:") {
+		t.Fatalf("expected /mcp reload output in transcript, got:\n%s", view)
 	}
 }

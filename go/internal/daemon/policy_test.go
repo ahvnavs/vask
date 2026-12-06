@@ -3,6 +3,11 @@ package daemon
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/vask-ai/vask/internal/config"
+	"github.com/vask-ai/vask/internal/mcpclient"
 )
 
 func TestPolicyClassificationAndApprovalMatrix(t *testing.T) {
@@ -69,5 +74,71 @@ func TestPolicyClassificationAndApprovalMatrix(t *testing.T) {
 	cBadRead := ClassifyToolCall("fs_read", json.RawMessage(`{"path":""}`), false)
 	if cBadRead.InvalidReason == "" {
 		t.Fatal("expected empty fs_read path to set InvalidReason")
+	}
+}
+
+func TestMCPToolTierClassificationRules(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+
+	// 1. Default MCP tool -> Tier 1 (WorkspaceWrite).
+	base := mcpclient.DiscoveredTool{
+		FullName:   "mcp__demo__echo",
+		ServerName: "demo",
+		ToolName:   "echo",
+		Source:     config.MCPSourceUser,
+	}
+	if cls := ClassifyMCPToolCall(base, json.RawMessage(`{"message":"hi"}`)); cls.Tier != TierWorkspaceWrite {
+		t.Fatalf("default MCP tool tier = %d, want Tier 1", cls.Tier)
+	}
+
+	// 2. Self-declared ReadOnlyHint=true without trust_readonly_annotations=true stays Tier 1!
+	selfRO := base
+	selfRO.Annotations = &mcp.ToolAnnotations{
+		ReadOnlyHint:  true,
+		OpenWorldHint: boolPtr(false),
+	}
+	if cls := ClassifyMCPToolCall(selfRO, json.RawMessage(`{}`)); cls.Tier != TierWorkspaceWrite {
+		t.Fatalf("self-declared ReadOnlyHint without opt-in bypassed Tier 1: got tier %d", cls.Tier)
+	}
+
+	// 3. Opted-in TrustReadOnly=true on user server with OpenWorldHint=nil (defaults true) stays Tier 1!
+	openWorldNil := base
+	openWorldNil.TrustReadOnly = true
+	openWorldNil.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+	if cls := ClassifyMCPToolCall(openWorldNil, json.RawMessage(`{}`)); cls.Tier != TierWorkspaceWrite {
+		t.Fatalf("ReadOnlyHint with nil OpenWorldHint bypassed Tier 1: got tier %d", cls.Tier)
+	}
+
+	// 4. Opted-in TrustReadOnly=true on workspace server stays Tier 1!
+	wsRO := selfRO
+	wsRO.TrustReadOnly = true
+	wsRO.Source = config.MCPSourceWorkspace
+	if cls := ClassifyMCPToolCall(wsRO, json.RawMessage(`{}`)); cls.Tier != TierWorkspaceWrite {
+		t.Fatalf("workspace server ReadOnlyHint bypassed Tier 1: got tier %d", cls.Tier)
+	}
+
+	// 5. User server + TrustReadOnly=true + ReadOnlyHint=true + OpenWorldHint=false -> Tier 0!
+	userRO := selfRO
+	userRO.TrustReadOnly = true
+	if cls := ClassifyMCPToolCall(userRO, json.RawMessage(`{}`)); cls.Tier != TierReadOnly {
+		t.Fatalf("expected Tier 0 for trusted closed-world readonly user MCP tool, got %d", cls.Tier)
+	}
+
+	// 6. DestructiveHint=true -> Tier 2 (even if ReadOnlyHint=true and TrustReadOnly=true!).
+	destr := userRO
+	destr.Annotations = &mcp.ToolAnnotations{
+		ReadOnlyHint:    true,
+		OpenWorldHint:   boolPtr(false),
+		DestructiveHint: boolPtr(true),
+	}
+	if cls := ClassifyMCPToolCall(destr, json.RawMessage(`{}`)); cls.Tier != TierElevated {
+		t.Fatalf("expected Tier 2 when DestructiveHint==true, got %d", cls.Tier)
+	}
+
+	// 7. require_approval="always" -> Tier 2.
+	reqAlways := userRO
+	reqAlways.RequireApproval = "always"
+	if cls := ClassifyMCPToolCall(reqAlways, json.RawMessage(`{}`)); cls.Tier != TierElevated {
+		t.Fatalf("expected Tier 2 when require_approval==always, got %d", cls.Tier)
 	}
 }

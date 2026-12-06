@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/mcpclient"
 )
 
 const (
@@ -104,6 +107,84 @@ func BuiltinTools() []llm.ToolDefinition {
 				"required": ["argv"]
 			}`),
 		},
+	}
+}
+
+// MergeTools combines built-in runner tools with active MCP tools.
+func MergeTools(mcpTools []mcpclient.DiscoveredTool) []llm.ToolDefinition {
+	base := BuiltinTools()
+	if len(mcpTools) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(mcpTools))
+	for _, t := range base {
+		seen[t.Name] = true
+	}
+	out := make([]llm.ToolDefinition, len(base), len(base)+len(mcpTools))
+	copy(out, base)
+	for _, mt := range mcpTools {
+		if seen[mt.FullName] {
+			continue
+		}
+		seen[mt.FullName] = true
+		desc := strings.TrimSpace(mt.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(mt.Title)
+		}
+		if desc == "" {
+			desc = mt.ToolName
+		}
+		out = append(out, llm.ToolDefinition{
+			Name:        mt.FullName,
+			Description: fmt.Sprintf("[MCP:%s] %s", mt.ServerName, desc),
+			Parameters:  mt.InputSchema,
+		})
+	}
+	return out
+}
+
+// ClassifyMCPToolTier maps an MCP tool to Tier 0, 1, or 2.
+// Default is Tier 1 unless DestructiveHint==true or server require_approval=="always" (Tier 2),
+// or a user-configured server explicitly sets trust_readonly_annotations=true with ReadOnlyHint==true
+// and OpenWorldHint==false (Tier 0).
+func ClassifyMCPToolTier(tool mcpclient.DiscoveredTool) int {
+	if strings.EqualFold(tool.RequireApproval, "always") {
+		return TierElevated
+	}
+	if tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint {
+		return TierElevated
+	}
+	if tool.TrustReadOnly &&
+		tool.Source == config.MCPSourceUser &&
+		tool.Annotations != nil &&
+		tool.Annotations.ReadOnlyHint &&
+		tool.Annotations.OpenWorldHint != nil &&
+		!*tool.Annotations.OpenWorldHint {
+		return TierReadOnly
+	}
+	return TierWorkspaceWrite
+}
+
+// ClassifyMCPToolCall produces a deterministic ToolClassification for an MCP tool call.
+func ClassifyMCPToolCall(tool mcpclient.DiscoveredTool, rawArgs json.RawMessage) ToolClassification {
+	tier := ClassifyMCPToolTier(tool)
+	summary := fmt.Sprintf("MCP %s/%s", tool.ServerName, tool.ToolName)
+	trimmed := strings.TrimSpace(string(rawArgs))
+	if trimmed != "" && trimmed != "null" {
+		var obj map[string]any
+		if err := json.Unmarshal(rawArgs, &obj); err != nil {
+			return ToolClassification{
+				Tier:           TierElevated,
+				SandboxProfile: "mcp:" + tool.ServerName,
+				Summary:        summary + " (invalid arguments)",
+				InvalidReason:  "invalid MCP arguments JSON: " + err.Error(),
+			}
+		}
+	}
+	return ToolClassification{
+		Tier:           tier,
+		SandboxProfile: "mcp:" + tool.ServerName,
+		Summary:        summary,
 	}
 }
 

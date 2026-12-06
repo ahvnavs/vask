@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/vask-ai/vask/internal/client"
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 )
 
@@ -632,4 +633,269 @@ func runRewindCmd(opts commonOpts, args []string) int {
 	fmt.Printf("Rewound %d turn(s) to seq %d (restored=%d, deleted=%d)\n",
 		res.RewoundTurns, res.RewoundToSeq, len(res.RestoredFiles), len(res.DeletedFiles))
 	return 0
+}
+
+func resolveWorkspaceFlag(workspace string) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			ws = cwd
+		}
+	}
+	if ws != "" {
+		if abs, err := filepath.Abs(ws); err == nil {
+			ws = abs
+		}
+	}
+	return ws
+}
+
+func runMCPCmd(opts commonOpts, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: vask mcp <list|reload|test|trust|untrust> [flags]")
+		return 2
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("vask mcp "+sub, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	workspace := fs.String("workspace", "", "Workspace root to inspect .vask.toml (defaults to cwd)")
+	var (
+		asJSON     bool
+		allowVault bool
+	)
+	switch sub {
+	case "list", "reload", "test":
+		fs.BoolVar(&asJSON, "json", false, "Output raw JSON")
+	case "trust":
+		fs.BoolVar(&allowVault, "allow-vault", false, "Permit this workspace MCP server to resolve vault:<KEY> references")
+	}
+
+	reordered, err := reorderFlagsBeforePositional(args[1:], map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
+		"workspace": true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	fs.Visit(func(f *flag.Flag) {
+		opts.setFlags[f.Name] = true
+	})
+
+	ws := resolveWorkspaceFlag(*workspace)
+	cfgDir := opts.resolvedConfigDir()
+
+	switch sub {
+	case "trust":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask mcp trust <server> [--workspace <dir>] [--allow-vault]")
+			return 2
+		}
+		srv, err := config.TrustWorkspaceMCPServer(cfgDir, ws, pos[0], allowVault)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp trust failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Trusted workspace MCP server %q (workspace=%s hash=%s allowVault=%v).\n",
+			srv.Name, srv.WorkspaceRoot, srv.ConfigHash, srv.AllowVaultRefs)
+		// Best-effort reload if daemon is already reachable.
+		sock := opts.SocketPath
+		if sock == "" {
+			sock = client.DefaultSocketPath()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if c, err := client.Dial(ctx, sock); err == nil {
+			if _, ierr := c.Initialize(ctx, "vask-cli", appVersion); ierr == nil {
+				_, _ = c.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: ws})
+			}
+			_ = c.Close()
+		}
+		cancel()
+		return 0
+
+	case "untrust":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask mcp untrust <server> [--workspace <dir>]")
+			return 2
+		}
+		removed, err := config.UntrustWorkspaceMCPServer(cfgDir, ws, pos[0])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp untrust failed: %v\n", err)
+			return 1
+		}
+		if !removed {
+			fmt.Printf("MCP server %q was not in trust store for %s.\n", pos[0], config.CanonicalWorkspaceRoot(ws))
+			return 0
+		}
+		fmt.Printf("Removed trust for workspace MCP server %q.\n", pos[0])
+		sock := opts.SocketPath
+		if sock == "" {
+			sock = client.DefaultSocketPath()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if c, err := client.Dial(ctx, sock); err == nil {
+			if _, ierr := c.Initialize(ctx, "vask-cli", appVersion); ierr == nil {
+				_, _ = c.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: ws})
+			}
+			_ = c.Close()
+		}
+		cancel()
+		return 0
+
+	case "list":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c, _, err := connectAndInit(ctx, opts, "vask-cli")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 1
+		}
+		defer c.Close()
+
+		res, err := c.MCPList(ctx, ipc.MCPListParams{WorkspaceRoot: ws})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp.list failed: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		printMCPServersTable(res.Servers, res.Warnings)
+		return 0
+
+	case "reload":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c, _, err := connectAndInit(ctx, opts, "vask-cli")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 1
+		}
+		defer c.Close()
+
+		res, err := c.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: ws})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp.reload failed: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		fmt.Println("MCP servers reloaded.")
+		printMCPServersTable(res.Servers, res.Warnings)
+		return 0
+
+	case "test":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask mcp test <server> [--workspace <dir>] [--json]")
+			return 2
+		}
+		target := strings.TrimSpace(pos[0])
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c, _, err := connectAndInit(ctx, opts, "vask-cli")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 1
+		}
+		defer c.Close()
+
+		res, err := c.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: ws})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mcp.reload failed: %v\n", err)
+			return 1
+		}
+		var found *ipc.MCPServerInfo
+		for i := range res.Servers {
+			if res.Servers[i].Name == target {
+				found = &res.Servers[i]
+				break
+			}
+		}
+		if found == nil {
+			fmt.Fprintf(os.Stderr, "MCP server %q not found in config.\n", target)
+			return 1
+		}
+		if asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(found)
+			if found.Status != "connected" {
+				return 1
+			}
+			return 0
+		}
+		fmt.Printf("Server: %s (transport=%s source=%s trusted=%v status=%s)\n",
+			found.Name, found.Transport, found.Source, found.Trusted, found.Status)
+		if found.ProtocolVersion != "" {
+			fmt.Printf("Protocol: %s\n", found.ProtocolVersion)
+		}
+		if found.LastError != "" {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", found.LastError)
+		}
+		if found.Status != "connected" {
+			return 1
+		}
+		if len(found.Tools) == 0 {
+			fmt.Println("No tools discovered.")
+			return 0
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "TOOL\tTIER\tDESCRIPTION")
+		for _, t := range found.Tools {
+			desc := strings.ReplaceAll(strings.TrimSpace(t.Description), "\n", " ")
+			if len(desc) > 80 {
+				desc = desc[:77] + "..."
+			}
+			fmt.Fprintf(tw, "%s\tT%d\t%s\n", t.Name, t.Tier, desc)
+		}
+		_ = tw.Flush()
+		return 0
+
+	default:
+		fmt.Fprintf(os.Stderr, "unknown mcp subcommand %q (expected list|reload|test|trust|untrust)\n", sub)
+		return 2
+	}
+}
+
+func printMCPServersTable(servers []ipc.MCPServerInfo, warnings []string) {
+	if len(servers) == 0 {
+		fmt.Println("No MCP servers configured.")
+	} else {
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "SERVER\tTRANSPORT\tSOURCE\tTRUSTED\tSTATUS\tTOOLS\tNOTE")
+		for _, s := range servers {
+			note := s.LastError
+			if note == "" {
+				note = s.UntrustedReason
+			}
+			if len(note) > 60 {
+				note = note[:57] + "..."
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\t%d\t%s\n",
+				s.Name, s.Transport, s.Source, s.Trusted, s.Status, len(s.Tools), note)
+		}
+		_ = tw.Flush()
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 }

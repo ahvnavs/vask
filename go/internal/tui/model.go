@@ -61,6 +61,14 @@ type (
 		Result *ipc.ModelsListResult
 		Err    error
 	}
+	MCPListedMsg struct {
+		Result *ipc.MCPListResult
+		Err    error
+	}
+	MCPReloadedMsg struct {
+		Result *ipc.MCPReloadResult
+		Err    error
+	}
 	SessionCompactedMsg struct {
 		Result *ipc.SessionCompactResult
 		Err    error
@@ -306,6 +314,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, nil
 
+	case MCPListedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to list MCP servers: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatMCPNotice(msg.Result.Servers, msg.Result.Warnings, false))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case MCPReloadedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to reload MCP servers: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatMCPNotice(msg.Result.Servers, msg.Result.Warnings, true))
+		}
+		m.refreshViewport()
+		return m, nil
+
 	case SessionCompactedMsg:
 		if msg.Err != nil {
 			m.transcript.appendError(0, "Compaction failed: "+msg.Err.Error())
@@ -460,6 +486,23 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		m.transcript.appendNotice("Discovering models & profiles...")
 		m.refreshViewport()
 		return m, listModelsCmd(m.backend, m.workspaceRoot)
+
+	case "/mcp":
+		sub := strings.ToLower(strings.TrimSpace(arg))
+		switch sub {
+		case "":
+			m.transcript.appendNotice("Inspecting MCP servers...")
+			m.refreshViewport()
+			return m, listMCPCmd(m.backend, m.workspaceRoot)
+		case "reload":
+			m.transcript.appendNotice("Reloading MCP servers...")
+			m.refreshViewport()
+			return m, reloadMCPCmd(m.backend, m.workspaceRoot)
+		default:
+			m.transcript.appendNotice("Usage: /mcp [reload]")
+			m.refreshViewport()
+			return m, nil
+		}
 
 	case "/compact":
 		if m.isTurnActive() {
@@ -884,6 +927,7 @@ func helpText() string {
 		"  /help                  Show this help",
 		"  /sessions              List sessions from vaskd",
 		"  /models                List configured profiles and local Ollama models",
+		"  /mcp [reload]          List active MCP servers & tools, or reload config",
 		"  /model <prov>/<model>  Override model or profile for subsequent turns",
 		"  /compact [focus]       Summarize older turns to compact context",
 		"  /diff                  Show unified diff of session workspace edits",
@@ -915,6 +959,46 @@ func formatModelsNotice(res *ipc.ModelsListResult) string {
 			}
 			fmt.Fprintf(&b, "\n  %s %-11s %-13s %s", mark, p.Name, p.Provider, p.Model)
 		}
+	}
+	return b.String()
+}
+
+func formatMCPNotice(servers []ipc.MCPServerInfo, warnings []string, reloaded bool) string {
+	var b strings.Builder
+	if reloaded {
+		b.WriteString("MCP servers reloaded:")
+	} else {
+		b.WriteString("MCP servers:")
+	}
+	if len(servers) == 0 {
+		b.WriteString("\n  (none configured)")
+	} else {
+		for _, s := range servers {
+			fmt.Fprintf(&b, "\n  %-18s %-15s %-9s trusted=%-5v status=%s (%d tool(s))",
+				s.Name, s.Transport, s.Source, s.Trusted, s.Status, len(s.Tools))
+			if s.ProtocolVersion != "" {
+				fmt.Fprintf(&b, " [%s]", s.ProtocolVersion)
+			}
+			if s.LastError != "" {
+				fmt.Fprintf(&b, "\n    error: %s", s.LastError)
+			} else if s.UntrustedReason != "" {
+				fmt.Fprintf(&b, "\n    note: %s", s.UntrustedReason)
+			}
+			for _, t := range s.Tools {
+				desc := strings.ReplaceAll(strings.TrimSpace(t.Description), "\n", " ")
+				if len(desc) > 70 {
+					desc = desc[:67] + "..."
+				}
+				if desc != "" {
+					fmt.Fprintf(&b, "\n    - %s [T%d]: %s", t.Name, t.Tier, desc)
+				} else {
+					fmt.Fprintf(&b, "\n    - %s [T%d]", t.Name, t.Tier)
+				}
+			}
+		}
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(&b, "\n  warning: %s", w)
 	}
 	return b.String()
 }
@@ -1030,6 +1114,30 @@ func listModelsCmd(b DaemonBackend, workspaceRoot string) tea.Cmd {
 		defer cancel()
 		res, err := b.ModelsList(ctx, ipc.ModelsListParams{WorkspaceRoot: workspaceRoot})
 		return ModelsListedMsg{Result: res, Err: err}
+	}
+}
+
+func listMCPCmd(b DaemonBackend, workspaceRoot string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return MCPListedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := b.MCPList(ctx, ipc.MCPListParams{WorkspaceRoot: workspaceRoot})
+		return MCPListedMsg{Result: res, Err: err}
+	}
+}
+
+func reloadMCPCmd(b DaemonBackend, workspaceRoot string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return MCPReloadedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := b.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: workspaceRoot})
+		return MCPReloadedMsg{Result: res, Err: err}
 	}
 }
 

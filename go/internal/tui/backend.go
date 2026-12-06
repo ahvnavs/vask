@@ -18,6 +18,8 @@ type DaemonBackend interface {
 	TurnCancel(ctx context.Context, params ipc.TurnCancelParams) (*ipc.TurnCancelResult, error)
 	ApprovalDecide(ctx context.Context, params ipc.ApprovalDecideParams) (*ipc.ApprovalDecideResult, error)
 	ModelsList(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, error)
+	MCPList(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, error)
+	MCPReload(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, error)
 	SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error)
 	SessionDiff(ctx context.Context, params ipc.SessionDiffParams) (*ipc.SessionDiffResult, error)
 	SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error)
@@ -61,6 +63,14 @@ func (b *ClientBackend) ApprovalDecide(ctx context.Context, params ipc.ApprovalD
 
 func (b *ClientBackend) ModelsList(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, error) {
 	return b.c.ModelsList(ctx, params)
+}
+
+func (b *ClientBackend) MCPList(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, error) {
+	return b.c.MCPList(ctx, params)
+}
+
+func (b *ClientBackend) MCPReload(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, error) {
+	return b.c.MCPReload(ctx, params)
 }
 
 func (b *ClientBackend) SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {

@@ -423,7 +423,7 @@ func buildGeminiRequest(req TurnRequest) geminiRequest {
 			decls = append(decls, geminiFunctionDecl{
 				Name:        t.Name,
 				Description: t.Description,
-				Parameters:  t.Parameters,
+				Parameters:  SanitizeGeminiSchema(t.Parameters),
 			})
 		}
 		out.Tools = []geminiTool{{FunctionDeclarations: decls}}

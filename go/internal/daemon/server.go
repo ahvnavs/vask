@@ -21,6 +21,7 @@ import (
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/mcpclient"
 	"github.com/vask-ai/vask/internal/store"
 	"github.com/vask-ai/vask/internal/vault"
 )
@@ -59,6 +60,7 @@ type Daemon struct {
 	redactor             *vault.Redactor
 	router               *llm.Router
 	runners              *RunnerPool
+	mcp                  *mcpclient.Manager
 	allowDegradedSandbox bool
 	startTime            time.Time
 
@@ -162,6 +164,17 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 	})
 
 	d.runners = NewRunnerPool(ctx, cfg.RunnerBin, cfg.AllowDegradedSandbox, d.handleSandboxViolation)
+	d.mcp = mcpclient.NewManager(mcpclient.ManagerConfig{
+		Vault:         vlt,
+		Redactor:      red,
+		DaemonVersion: DaemonVersion,
+		HTTPClient:    cfg.HTTPClient,
+	})
+	if len(baseCfg.MCPServers) > 0 {
+		mcpCtx, mcpCancel := context.WithTimeout(ctx, 15*time.Second)
+		d.mcp.SyncConfig(mcpCtx, "", baseCfg.MCPServers)
+		mcpCancel()
+	}
 	d.tryGo(d.violationWorker)
 	return d, nil
 }
@@ -326,6 +339,9 @@ func (d *Daemon) Close() error {
 
 	if d.runners != nil {
 		d.runners.CloseAll()
+	}
+	if d.mcp != nil {
+		d.mcp.Close()
 	}
 	var errs []error
 	if d.vault != nil {
@@ -604,7 +620,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			RunnerReady:     cc.daemon.runnerReady(),
 			Capabilities: ipc.DaemonCapabilities{
 				Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini)},
-				MCP:       false,
+				MCP:       true,
 				ACP:       false,
 			},
 		})
@@ -716,6 +732,44 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			reqCtx, cancel := context.WithTimeout(cc.connCtx, 10*time.Second)
 			defer cancel()
 			res, rpcErr := cc.daemon.listModels(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "mcp.list":
+		var params ipc.MCPListParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.listMCP(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "mcp.reload":
+		var params ipc.MCPReloadParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.reloadMCP(reqCtx, params)
 			if rpcErr != nil {
 				sendErr(rpcErr.Code, rpcErr.Message)
 				return
@@ -1380,6 +1434,82 @@ func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*
 		Profiles:        profiles,
 		OllamaModels:    ollamaInfos,
 	}, nil
+}
+
+func (d *Daemon) listMCP(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, *ipc.RPCError) {
+	cfg, err := d.loadWorkspaceConfig(params.WorkspaceRoot)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+	}
+	if d.mcp != nil {
+		d.mcp.SyncConfig(ctx, params.WorkspaceRoot, cfg.MCPServers)
+	}
+	servers, warnings := d.buildMCPList(params.WorkspaceRoot, cfg)
+	return &ipc.MCPListResult{
+		Servers:  servers,
+		Warnings: warnings,
+	}, nil
+}
+
+func (d *Daemon) reloadMCP(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, *ipc.RPCError) {
+	cfg, err := d.loadWorkspaceConfig(params.WorkspaceRoot)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+	}
+	if d.mcp != nil {
+		d.mcp.Reload(ctx, params.WorkspaceRoot, cfg.MCPServers)
+	}
+	servers, warnings := d.buildMCPList(params.WorkspaceRoot, cfg)
+	return &ipc.MCPReloadResult{
+		Reloaded: true,
+		Servers:  servers,
+		Warnings: warnings,
+	}, nil
+}
+
+func (d *Daemon) buildMCPList(workspaceRoot string, cfg config.Config) ([]ipc.MCPServerInfo, []string) {
+	var infos []ipc.MCPServerInfo
+	if d.mcp != nil {
+		statuses := d.mcp.StatusList(workspaceRoot)
+		infos = make([]ipc.MCPServerInfo, 0, len(statuses))
+		for _, st := range statuses {
+			tools := make([]ipc.MCPToolInfo, 0, len(st.Tools))
+			for _, t := range st.Tools {
+				tools = append(tools, ipc.MCPToolInfo{
+					Name:         t.FullName,
+					OriginalName: t.ToolName,
+					Title:        t.Title,
+					Description:  t.Description,
+					Tier:         ClassifyMCPToolTier(t),
+				})
+			}
+			infos = append(infos, ipc.MCPServerInfo{
+				Name:            st.Name,
+				Transport:       st.Transport,
+				Source:          st.Source,
+				Enabled:         st.Enabled,
+				Trusted:         st.Trusted,
+				Status:          st.Status,
+				ProtocolVersion: st.ProtocolVersion,
+				LastError:       d.redactor.Redact(st.LastError),
+				UntrustedReason: st.UntrustedReason,
+				Tools:           tools,
+			})
+		}
+	} else {
+		infos = []ipc.MCPServerInfo{}
+	}
+
+	var warnings []string
+	for _, w := range cfg.MCPWarnings {
+		warnings = append(warnings, d.redactor.Redact(w))
+	}
+	if d.mcp != nil {
+		for _, w := range d.mcp.UntrustedWarnings(workspaceRoot) {
+			warnings = append(warnings, d.redactor.Redact(w))
+		}
+	}
+	return infos, warnings
 }
 
 func (d *Daemon) runnerReady() bool {

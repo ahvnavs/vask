@@ -16,6 +16,7 @@ import (
 
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/mcpclient"
 	"github.com/vask-ai/vask/internal/store"
 	"github.com/vask-ai/vask/internal/vault"
 )
@@ -408,7 +409,38 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	}
 
 	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events)
-	tools := BuiltinTools()
+	var mcpTools []mcpclient.DiscoveredTool
+	if a.daemon.mcp != nil {
+		a.daemon.mcp.SyncConfig(turnCtx, sess.WorkspaceRoot, wsCfg.MCPServers)
+		for _, w := range wsCfg.MCPWarnings {
+			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    op.turnID,
+				OpID:      op.opID,
+				Type:      "security.warning",
+				Payload: map[string]any{
+					"code":                 "MCP_SHADOW_BLOCKED",
+					"message":              w,
+					"degradedCapabilities": []string{"mcp"},
+				},
+			})
+		}
+		for _, w := range a.daemon.mcp.UntrustedWarnings(sess.WorkspaceRoot) {
+			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    op.turnID,
+				OpID:      op.opID,
+				Type:      "security.warning",
+				Payload: map[string]any{
+					"code":                 "MCP_UNTRUSTED_SERVER",
+					"message":              w,
+					"degradedCapabilities": []string{"mcp"},
+				},
+			})
+		}
+		mcpTools = a.daemon.mcp.ToolsForWorkspace(sess.WorkspaceRoot)
+	}
+	tools := MergeTools(mcpTools)
 
 	var finalText string
 	for step := 0; step < maxTurnSteps; step++ {
@@ -685,7 +717,18 @@ func (a *sessionActor) handleToolCall(
 	runnerPtr **ipc.RunnerClient,
 	tc llm.ToolCall,
 ) (llm.Message, bool) {
-	cls := ClassifyToolCall(tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+	var cls ToolClassification
+	isMCPTool := false
+	if strings.HasPrefix(tc.Name, "mcp__") && a.daemon.mcp != nil {
+		if mcpTool, found := a.daemon.mcp.LookupTool(sess.WorkspaceRoot, tc.Name); found {
+			cls = ClassifyMCPToolCall(mcpTool, tc.Arguments)
+			isMCPTool = true
+		} else {
+			cls = ClassifyToolCall(tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+		}
+	} else {
+		cls = ClassifyToolCall(tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+	}
 
 	safeArgs := tc.Arguments
 	if !json.Valid(safeArgs) {
@@ -871,21 +914,37 @@ func (a *sessionActor) handleToolCall(
 	})
 
 	start := time.Now()
-	outputJSON, exitCode, ok, summary, cancelled, transportErr := a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
-	if transportErr && !cancelled && turnCtx.Err() == nil {
-		a.daemon.runners.Invalidate(sess.WorkspaceRoot, *runnerPtr)
-		if newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot); rerr == nil {
-			*runnerPtr = newRunner
-			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-				SessionID: a.sessionID,
-				TurnID:    op.turnID,
-				OpID:      op.opID,
-				Type:      "runner.restarted",
-				Payload: map[string]any{
-					"workspaceRoot": sess.WorkspaceRoot,
-				},
-			})
-			outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
+	var (
+		outputJSON json.RawMessage
+		exitCode   *int
+		ok         bool
+		summary    string
+		cancelled  bool
+	)
+	if isMCPTool {
+		mcpRes := a.daemon.mcp.CallTool(turnCtx, sess.WorkspaceRoot, tc.Name, tc.Arguments)
+		outputJSON = mcpRes.OutputJSON
+		ok = !mcpRes.IsError
+		summary = mcpRes.Summary
+		cancelled = mcpRes.Cancelled
+	} else {
+		var transportErr bool
+		outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
+		if transportErr && !cancelled && turnCtx.Err() == nil {
+			a.daemon.runners.Invalidate(sess.WorkspaceRoot, *runnerPtr)
+			if newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot); rerr == nil {
+				*runnerPtr = newRunner
+				_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+					SessionID: a.sessionID,
+					TurnID:    op.turnID,
+					OpID:      op.opID,
+					Type:      "runner.restarted",
+					Payload: map[string]any{
+						"workspaceRoot": sess.WorkspaceRoot,
+					},
+				})
+				outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
+			}
 		}
 	}
 	if cancelled {

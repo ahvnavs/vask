@@ -390,6 +390,24 @@ func (c *Client) ModelsList(ctx context.Context, params ipc.ModelsListParams) (*
 	return &res, nil
 }
 
+// MCPList queries configured MCP servers, trust state, connection status, and discovered tools.
+func (c *Client) MCPList(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, error) {
+	var res ipc.MCPListResult
+	if err := c.Call(ctx, "mcp.list", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// MCPReload reloads MCP server configurations and reconnects cleanly without restarting vaskd.
+func (c *Client) MCPReload(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, error) {
+	var res ipc.MCPReloadResult
+	if err := c.Call(ctx, "mcp.reload", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // SessionCompact summarizes older turns of a session into a durable compaction event.
 func (c *Client) SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
 	var res ipc.SessionCompactResult

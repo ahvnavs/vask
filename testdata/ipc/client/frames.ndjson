@@ -30,3 +30,7 @@
 {"jsonrpc":"2.0","id":14,"result":{"sessionId":"ses_1","source":"snapshots","diff":"--- /dev/null\n+++ b/foo.txt\n@@ -0,0 +1,1 @@\n+hello","truncated":false,"files":[{"path":"foo.txt","status":"added","bytesDelta":5}]}}
 {"jsonrpc":"2.0","id":15,"method":"session.rewind","params":{"sessionId":"ses_1","turns":1}}
 {"jsonrpc":"2.0","id":15,"result":{"sessionId":"ses_1","rewoundTurns":1,"targetTurnId":"trn_1","rewoundToSeq":5,"restoredFiles":[],"deletedFiles":["foo.txt"]}}
+{"jsonrpc":"2.0","id":16,"method":"mcp.list","params":{"workspaceRoot":"/tmp/repo"}}
+{"jsonrpc":"2.0","id":16,"result":{"servers":[{"name":"demo","transport":"stdio","source":"user","enabled":true,"trusted":true,"status":"connected","protocolVersion":"2026-07-28","tools":[{"name":"mcp__demo__echo","originalName":"echo","description":"Echo text","tier":1}]}]}}
+{"jsonrpc":"2.0","id":17,"method":"mcp.reload","params":{"workspaceRoot":"/tmp/repo"}}
+{"jsonrpc":"2.0","id":17,"result":{"reloaded":true,"servers":[{"name":"demo","transport":"stdio","source":"user","enabled":true,"trusted":true,"status":"connected","protocolVersion":"2026-07-28","tools":[{"name":"mcp__demo__echo","originalName":"echo","description":"Echo text","tier":1}]}]}}

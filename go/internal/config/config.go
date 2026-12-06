@@ -49,6 +49,8 @@ type Config struct {
 	AutoCompactTokens int64
 	AgentsMDMaxBytes  int
 	Profiles          map[string]ProfileConfig
+	MCPServers        map[string]MCPServerConfig
+	MCPWarnings       []string
 
 	ExplicitProvider bool
 	ExplicitModel    bool
@@ -94,6 +96,7 @@ func DefaultConfig() Config {
 		GeminiBaseURL:     DefaultGeminiBaseURL,
 		AutoCompactTokens: DefaultAutoCompactTokens,
 		AgentsMDMaxBytes:  DefaultAgentsMDMaxBytes,
+		MCPServers:        make(map[string]MCPServerConfig),
 		Profiles: map[string]ProfileConfig{
 			"coding": {
 				Provider:  string(llm.ProviderOpenAICompat),
@@ -138,6 +141,8 @@ type rawTOMLConfig struct {
 	AutoCompactThresholdTokens int64                    `toml:"auto_compact_threshold_tokens"`
 	AgentsMDMaxBytes           int                      `toml:"agents_md_max_bytes"`
 	Profiles                   map[string]ProfileConfig `toml:"profiles"`
+	MCPServers                 []rawMCPServerConfig     `toml:"mcp_servers"`
+	MCP                        rawMCPBlock              `toml:"mcp"`
 }
 
 // Load resolves configuration with precedence:
@@ -149,21 +154,24 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		configDir = DefaultConfigDir()
 	}
 	userPath := filepath.Join(configDir, "vask.toml")
-	if err := mergeTOMLFile(&cfg, userPath, false); err != nil {
+	if err := mergeTOMLFile(&cfg, userPath, "", false); err != nil {
 		return Config{}, fmt.Errorf("load %s: %w", userPath, err)
 	}
 
+	var canonWS string
 	if strings.TrimSpace(workspaceRoot) != "" {
 		wsPath, err := safeWorkspaceConfigPath(workspaceRoot, ".vask.toml")
 		if err != nil {
 			return Config{}, err
 		}
+		canonWS = CanonicalWorkspaceRoot(workspaceRoot)
 		if wsPath != "" {
-			if err := mergeTOMLFile(&cfg, wsPath, true); err != nil {
+			if err := mergeTOMLFile(&cfg, wsPath, canonWS, true); err != nil {
 				return Config{}, fmt.Errorf("load %s: %w", wsPath, err)
 			}
 		}
 	}
+	applyWorkspaceMCPTrust(&cfg, configDir, canonWS)
 
 	if env := strings.TrimSpace(os.Getenv("VASK_OLLAMA_BASE_URL")); env != "" && !cli.HasOllamaBaseURL {
 		cfg.OllamaBaseURL = env
@@ -242,7 +250,7 @@ func safeWorkspaceConfigPath(workspaceRoot, name string) (string, error) {
 	return realCand, nil
 }
 
-func mergeTOMLFile(cfg *Config, path string, isWorkspace bool) error {
+func mergeTOMLFile(cfg *Config, path, workspaceRoot string, isWorkspace bool) error {
 	rawBytes, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -345,6 +353,48 @@ func mergeTOMLFile(cfg *Config, path string, isWorkspace bool) error {
 			existing.RequireAPIKey = p.RequireAPIKey
 		}
 		cfg.Profiles[name] = existing
+	}
+
+	source := MCPSourceUser
+	if isWorkspace {
+		source = MCPSourceWorkspace
+	}
+	if cfg.MCPServers == nil {
+		cfg.MCPServers = make(map[string]MCPServerConfig)
+	}
+	seenInFile := make(map[string]bool)
+	addMCP := func(fallbackName string, r rawMCPServerConfig) error {
+		srv, err := normalizeMCPServerConfig(fallbackName, r, source, workspaceRoot)
+		if err != nil {
+			return err
+		}
+		if seenInFile[srv.Name] {
+			return fmt.Errorf("duplicate mcp server name %q", srv.Name)
+		}
+		seenInFile[srv.Name] = true
+		if isWorkspace {
+			if existing, exists := cfg.MCPServers[srv.Name]; exists && existing.Source == MCPSourceUser {
+				cfg.MCPWarnings = append(cfg.MCPWarnings, fmt.Sprintf("workspace .vask.toml attempted to override user MCP server %q; ignored", srv.Name))
+				return nil
+			}
+		}
+		cfg.MCPServers[srv.Name] = srv
+		return nil
+	}
+	for _, r := range raw.MCPServers {
+		if err := addMCP("", r); err != nil {
+			return err
+		}
+	}
+	mcpNames := make([]string, 0, len(raw.MCP.Servers))
+	for k := range raw.MCP.Servers {
+		mcpNames = append(mcpNames, k)
+	}
+	sort.Strings(mcpNames)
+	for _, k := range mcpNames {
+		if err := addMCP(k, raw.MCP.Servers[k]); err != nil {
+			return err
+		}
 	}
 
 	return nil

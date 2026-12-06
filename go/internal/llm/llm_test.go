@@ -458,3 +458,78 @@ func TestRouterFailFastMissingCloudAPIKeysAndOllamaDiscovery(t *testing.T) {
 		t.Fatalf("expected coder preference, got %q", coderFirst)
 	}
 }
+
+func TestSanitizeGeminiSchemaStripsUnsupportedKeywords(t *testing.T) {
+	raw := json.RawMessage(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"$id": "https://example.com/tool.json",
+		"type": "object",
+		"additionalProperties": false,
+		"properties": {
+			"mode": {
+				"type": ["string", "null"],
+				"const": "fast",
+				"default": "fast",
+				"examples": ["fast"]
+			},
+			"items": {
+				"type": "array",
+				"items": {
+					"type": "string",
+					"additionalProperties": false
+				}
+			},
+			"opt": {
+				"anyOf": [
+					{"type": "string"},
+					{"type": "null"}
+				]
+			}
+		},
+		"required": ["mode", "nonexistent"]
+	}`)
+
+	cleaned := SanitizeGeminiSchema(raw)
+	var out map[string]any
+	if err := json.Unmarshal(cleaned, &out); err != nil {
+		t.Fatalf("unmarshal cleaned schema: %v", err)
+	}
+	for _, forbidden := range []string{"$schema", "$id", "additionalProperties"} {
+		if _, ok := out[forbidden]; ok {
+			t.Fatalf("expected %q to be stripped, got %s", forbidden, string(cleaned))
+		}
+	}
+	props := out["properties"].(map[string]any)
+	mode := props["mode"].(map[string]any)
+	if mode["type"] != "string" || mode["nullable"] != true {
+		t.Fatalf("unexpected mode schema: %+v", mode)
+	}
+	if _, hasConst := mode["const"]; hasConst {
+		t.Fatalf("expected const converted to enum, got %+v", mode)
+	}
+	enumArr := mode["enum"].([]any)
+	if len(enumArr) != 1 || enumArr[0] != "fast" {
+		t.Fatalf("unexpected enum: %+v", enumArr)
+	}
+	reqArr := out["required"].([]any)
+	if len(reqArr) != 1 || reqArr[0] != "mode" {
+		t.Fatalf("expected stale required field stripped, got %+v", reqArr)
+	}
+	opt := props["opt"].(map[string]any)
+	if opt["type"] != "string" || opt["nullable"] != true {
+		t.Fatalf("expected anyOf [string, null] collapsed to nullable string, got %+v", opt)
+	}
+
+	// Verify buildGeminiRequest applies SanitizeGeminiSchema to tool parameters.
+	gemReq := buildGeminiRequest(TurnRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+		Tools: []ToolDefinition{
+			{Name: "mcp__demo__echo", Description: "Echo", Parameters: raw},
+		},
+	})
+	paramStr := string(gemReq.Tools[0].FunctionDeclarations[0].Parameters)
+	if strings.Contains(paramStr, "$schema") || strings.Contains(paramStr, "additionalProperties") {
+		t.Fatalf("Gemini tool parameters still contain unsupported keywords: %s", paramStr)
+	}
+}

@@ -96,7 +96,7 @@ vask --provider fast --model gemini-2.5-flash --approval ask
 - `Ctrl+R` — Expand/collapse muted reasoning output
 - `Ctrl+D` — Detach cleanly (`session.detach`) without stopping an active daemon turn
 - Approval prompt: `a` (Allow once), `s` (Allow for session — disabled on Tier 2), `d` (Deny)
-- Slash commands: `/help`, `/sessions`, `/models`, `/model <provider>/<model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+- Slash commands: `/help`, `/sessions`, `/models`, `/mcp [reload]`, `/model <provider>/<model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
 
 ### 4. Headless Mode, Sessions & Daemon Management
 
@@ -117,7 +117,37 @@ vask daemon status
 vask daemon stop
 vask auth lock --passphrase
 vask auth unlock
+
+# Manage MCP servers and workspace trust
+vask mcp list
+vask mcp test chrome-devtools
+vask mcp reload
+vask mcp trust <workspace-server>
 ```
+
+### 5. MCP Servers (`~/.config/vask/vask.toml`)
+
+Configure trusted stdio or Streamable HTTP MCP servers in `~/.config/vask/vask.toml` (with optional `"vault:<KEY_NAME>"` references inside `env` or `headers`). Example plugging in Chrome DevTools MCP:
+
+```toml
+[[mcp_servers]]
+name = "chrome-devtools"
+transport = "stdio"
+command = "npx"
+args = ["-y", "chrome-devtools-mcp@latest"]
+timeout_ms = 30000
+# Optional tool filtering and approval overrides:
+# tool_allowlist = ["list_pages", "take_snapshot"]
+# tool_denylist = ["evaluate_script"]
+# require_approval = "always"
+
+[mcp.servers.remote_docs]
+transport = "streamable_http"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "vault:REMOTE_DOCS_TOKEN" }
+```
+
+Discovered tools are exposed to the LLM as `mcp__<server>__<tool>` and default to **Tier 1** approval (or **Tier 2** when `DestructiveHint == true` or `require_approval = "always"`). Workspace `.vask.toml` MCP entries are **never** auto-executed and cannot resolve `vault:` secrets unless explicitly pinned via `vask mcp trust <server>`.
 
 ---
 

@@ -361,3 +361,79 @@ func (r SessionRewindResult) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(out)
 }
+
+// MCPListParams is the params payload for `mcp.list`.
+type MCPListParams struct {
+	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
+}
+
+// MCPReloadParams is the params payload for `mcp.reload`.
+type MCPReloadParams struct {
+	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
+}
+
+// MCPToolInfo describes a discovered MCP tool returned by `mcp.list` and `mcp.reload`.
+type MCPToolInfo struct {
+	Name         string `json:"name"`
+	OriginalName string `json:"originalName"`
+	Title        string `json:"title,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Tier         int    `json:"tier"`
+}
+
+// MCPServerInfo describes a configured MCP server returned by `mcp.list` and `mcp.reload`.
+type MCPServerInfo struct {
+	Name            string        `json:"name"`
+	Transport       string        `json:"transport"`
+	Source          string        `json:"source"`
+	Enabled         bool          `json:"enabled"`
+	Trusted         bool          `json:"trusted"`
+	Status          string        `json:"status"`
+	ProtocolVersion string        `json:"protocolVersion,omitempty"`
+	LastError       string        `json:"lastError,omitempty"`
+	UntrustedReason string        `json:"untrustedReason,omitempty"`
+	Tools           []MCPToolInfo `json:"tools"`
+}
+
+// MarshalJSON ensures nil Tools serializes as `[]`.
+func (s MCPServerInfo) MarshalJSON() ([]byte, error) {
+	type alias MCPServerInfo
+	out := alias(s)
+	if out.Tools == nil {
+		out.Tools = []MCPToolInfo{}
+	}
+	return json.Marshal(out)
+}
+
+// MCPListResult is the result payload for `mcp.list`.
+type MCPListResult struct {
+	Servers  []MCPServerInfo `json:"servers"`
+	Warnings []string        `json:"warnings,omitempty"`
+}
+
+// MarshalJSON ensures nil Servers serializes as `[]`.
+func (r MCPListResult) MarshalJSON() ([]byte, error) {
+	type alias MCPListResult
+	out := alias(r)
+	if out.Servers == nil {
+		out.Servers = []MCPServerInfo{}
+	}
+	return json.Marshal(out)
+}
+
+// MCPReloadResult is the result payload for `mcp.reload`.
+type MCPReloadResult struct {
+	Reloaded bool            `json:"reloaded"`
+	Servers  []MCPServerInfo `json:"servers"`
+	Warnings []string        `json:"warnings,omitempty"`
+}
+
+// MarshalJSON ensures nil Servers serializes as `[]`.
+func (r MCPReloadResult) MarshalJSON() ([]byte, error) {
+	type alias MCPReloadResult
+	out := alias(r)
+	if out.Servers == nil {
+		out.Servers = []MCPServerInfo{}
+	}
+	return json.Marshal(out)
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/vask-ai/vask/internal/ipc"
 )
@@ -331,6 +334,63 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(wsDir, "cli_note.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected cli_note.txt deleted after vask rewind, stat err=%v", statErr)
+	}
+
+	// 7b. Verify `vask mcp list`, `vask mcp test` (blocked while untrusted), `vask mcp trust`, `vask mcp reload`, `vask mcp untrust`.
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "cli-mcp", Version: "0.1.0"}, nil)
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name:        "hello",
+		Description: "Say hello",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "hi"}}}, nil, nil
+	})
+	mcpHTTP := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server { return mcpSrv }, nil))
+	t.Cleanup(mcpHTTP.Close)
+
+	mcpWS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mcpWS, ".vask.toml"), []byte(fmt.Sprintf(`
+[[mcp_servers]]
+name = "cli_http"
+transport = "streamable_http"
+url = %q
+`, mcpHTTP.URL)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mcpListOut, mcpListErr, err := runVask("", "mcp", "list", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", mcpWS)
+	if err != nil {
+		t.Fatalf("vask mcp list failed: %v\nstdout: %s\nstderr: %s", err, mcpListOut, mcpListErr)
+	}
+	if !strings.Contains(mcpListOut, "cli_http") || !strings.Contains(mcpListOut, "untrusted") {
+		t.Fatalf("expected untrusted cli_http in vask mcp list, got:\n%s", mcpListOut)
+	}
+
+	// `vask mcp test` must fail while untrusted.
+	if _, _, err := runVask("", "mcp", "test", "cli_http", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", mcpWS); err == nil {
+		t.Fatalf("expected vask mcp test to fail for untrusted workspace server")
+	}
+
+	// Trust, reload, and test.
+	trustOut, trustErr, err := runVask("", "mcp", "trust", "cli_http", "--socket", sockPath, "--config-dir", cfgDir, "--workspace", mcpWS)
+	if err != nil {
+		t.Fatalf("vask mcp trust failed: %v\nstdout: %s\nstderr: %s", err, trustOut, trustErr)
+	}
+	reloadOut, reloadErr, err := runVask("", "mcp", "reload", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", mcpWS)
+	if err != nil {
+		t.Fatalf("vask mcp reload failed: %v\nstdout: %s\nstderr: %s", err, reloadOut, reloadErr)
+	}
+	if !strings.Contains(reloadOut, "connected") {
+		t.Fatalf("expected connected cli_http after reload, got:\n%s", reloadOut)
+	}
+	testOut, testErr, err := runVask("", "mcp", "test", "cli_http", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", mcpWS)
+	if err != nil {
+		t.Fatalf("vask mcp test failed: %v\nstdout: %s\nstderr: %s", err, testOut, testErr)
+	}
+	if !strings.Contains(testOut, "mcp__cli_http__hello") || !strings.Contains(testOut, "T1") {
+		t.Fatalf("expected discovered tool mcp__cli_http__hello in vask mcp test, got:\n%s", testOut)
+	}
+	if untrustOut, untrustErr, err := runVask("", "mcp", "untrust", "cli_http", "--socket", sockPath, "--config-dir", cfgDir, "--workspace", mcpWS); err != nil {
+		t.Fatalf("vask mcp untrust failed: %v\nstdout: %s\nstderr: %s", err, untrustOut, untrustErr)
 	}
 
 	// 8. Stop daemon cleanly via `vask daemon stop`.

@@ -156,6 +156,8 @@ func runCLI(args []string) int {
 			return runAuthCmd(opts, rest[1:])
 		case "models":
 			return runModelsCmd(opts, rest[1:])
+		case "mcp":
+			return runMCPCmd(opts, rest[1:])
 		case "diff":
 			return runDiffCmd(opts, rest[1:])
 		case "rewind":
@@ -426,6 +428,7 @@ Usage:
   vask sessions [flags]                List persisted sessions
   vask attach <session-id> [flags]     Attach TUI to an existing session
   vask models [flags]                  List configured profiles and local Ollama models
+  vask mcp <list|reload|test|trust>    Manage MCP servers and workspace trust
   vask diff <session-id> [flags]       Show unified diff of session workspace edits
   vask rewind <session-id> [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon

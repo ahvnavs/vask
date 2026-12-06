@@ -58,7 +58,7 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
     "runnerReady": true,
     "capabilities": {
       "providers": ["openai_compat", "gemini"],
-      "mcp": false,
+      "mcp": true,
       "acp": false
     }
   }
@@ -78,6 +78,14 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
 Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) plus live local Ollama model discovery (`GET <ollama_base_url>/api/tags`, 1.5s timeout).
 - Params: `{ "workspaceRoot"?: string }`
 - Result: `{ "defaultProfile": string, "defaultModel": string, "ollamaBaseUrl": string, "ollamaReachable": boolean, "ollamaError"?: string, "profiles": [{ "name", "provider", "model", "baseUrl"?, "localOnly"?, "default"? }], "ollamaModels": [{ "name", "size"?, "modifiedAt"? }] }`
+
+#### `mcp.list` / `mcp.reload` (Requests: Client -> Daemon)
+- `mcp.list`: Returns configured MCP servers, transport, trust state, connection status (`"connected" | "disconnected" | "error" | "untrusted" | "disabled"`), last error, and discovered tools (namespaced as `mcp__<server>__<tool>` with description and approval tier).
+  - Params: `{ "workspaceRoot"?: string }`
+  - Result: `{ "servers": [{ "name", "transport", "source": "user" | "workspace", "enabled": boolean, "trusted": boolean, "status", "protocolVersion"?, "lastError"?, "untrustedReason"?, "tools": [{ "name", "originalName", "title"?, "description"?, "tier": 0 | 1 | 2 }] }], "warnings"?: string[] }`
+- `mcp.reload`: Reloads MCP server configuration (`~/.config/vask/vask.toml`, workspace `.vask.toml`, and `trusted_mcp.json`) and reconnects cleanly without restarting `vaskd`.
+  - Params: `{ "workspaceRoot"?: string }`
+  - Result: `{ "reloaded": true, "servers": [...], "warnings"?: string[] }`
 
 ---
 

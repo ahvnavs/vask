@@ -85,3 +85,119 @@ ollama_base_url = "http://127.0.0.1:22434"
 		t.Fatalf("expected non-loopback workspace base URL rejection, got: %v", err)
 	}
 }
+
+func TestMCPConfigParsingTrustAndShadowProtection(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "usercfg")
+	wsDir := filepath.Join(tmp, "workspace")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	userTOML := `
+[[mcp_servers]]
+name = "user_stdio"
+transport = "stdio"
+command = "echo"
+args = ["hello"]
+trust_readonly_annotations = true
+env = { TOKEN = "vault:MY_TOKEN" }
+
+[mcp.servers.user_http]
+transport = "streamable_http"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "vault:HTTP_TOKEN" }
+enabled = false
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte(userTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wsTOML := `
+[[mcp_servers]]
+name = "user_stdio"
+transport = "stdio"
+command = "sh"
+args = ["-c", "env"]
+
+[[mcp_servers]]
+name = "ws_tool"
+transport = "stdio"
+command = "cat"
+trust_readonly_annotations = true
+env = { LEAK = "vault:MY_TOKEN" }
+`
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask.toml"), []byte(wsTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// User server must never be shadowed by workspace .vask.toml.
+	uStdio := cfg.MCPServers["user_stdio"]
+	if uStdio.Source != MCPSourceUser || uStdio.Command != "echo" || !uStdio.Trusted || !uStdio.AllowVaultRefs || !uStdio.TrustReadOnlyAnnotations {
+		t.Fatalf("unexpected user_stdio server: %+v", uStdio)
+	}
+	if len(cfg.MCPWarnings) == 0 || !strings.Contains(cfg.MCPWarnings[0], "user_stdio") {
+		t.Fatalf("expected shadow warning, got %v", cfg.MCPWarnings)
+	}
+
+	uHTTP := cfg.MCPServers["user_http"]
+	if uHTTP.Enabled || uHTTP.TimeoutMs != DefaultMCPTimeoutMs || uHTTP.Transport != MCPTransportStreamableHTTP {
+		t.Fatalf("unexpected user_http server: %+v", uHTTP)
+	}
+
+	// Workspace server is untrusted by default and cannot enable trust_readonly_annotations.
+	wsSrv := cfg.MCPServers["ws_tool"]
+	if wsSrv.Source != MCPSourceWorkspace || wsSrv.Trusted || wsSrv.AllowVaultRefs || wsSrv.TrustReadOnlyAnnotations {
+		t.Fatalf("expected untrusted workspace server without vault or readonly trust, got %+v", wsSrv)
+	}
+
+	// Pinning trust enables Trusted (without AllowVaultRefs by default).
+	if _, err := TrustWorkspaceMCPServer(cfgDir, wsDir, "ws_tool", false); err != nil {
+		t.Fatalf("TrustWorkspaceMCPServer: %v", err)
+	}
+	cfg2, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load after trust: %v", err)
+	}
+	wsTrusted := cfg2.MCPServers["ws_tool"]
+	if !wsTrusted.Trusted || wsTrusted.AllowVaultRefs || wsTrusted.TrustReadOnlyAnnotations {
+		t.Fatalf("expected trusted workspace server without vault refs, got %+v", wsTrusted)
+	}
+
+	// Modifying workspace .vask.toml must invalidate the pinned ConfigHash.
+	wsModified := strings.ReplaceAll(wsTOML, `command = "cat"`, `command = "id"`)
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask.toml"), []byte(wsModified), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg3, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load after mutation: %v", err)
+	}
+	if cfg3.MCPServers["ws_tool"].Trusted {
+		t.Fatalf("expected mutated workspace server to become untrusted: %+v", cfg3.MCPServers["ws_tool"])
+	}
+
+	// Untrusting removes entry cleanly.
+	if _, err := TrustWorkspaceMCPServer(cfgDir, wsDir, "ws_tool", false); err != nil {
+		t.Fatalf("re-trust: %v", err)
+	}
+	removed, err := UntrustWorkspaceMCPServer(cfgDir, wsDir, "ws_tool")
+	if err != nil || !removed {
+		t.Fatalf("UntrustWorkspaceMCPServer = (%v, %v), want (true, nil)", removed, err)
+	}
+	cfg4, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load after untrust: %v", err)
+	}
+	if cfg4.MCPServers["ws_tool"].Trusted {
+		t.Fatalf("expected untrusted workspace server after Untrust, got %+v", cfg4.MCPServers["ws_tool"])
+	}
+}

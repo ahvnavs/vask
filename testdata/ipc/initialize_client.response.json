@@ -12,7 +12,7 @@
         "openai_compat",
         "gemini"
       ],
-      "mcp": false,
+      "mcp": true,
       "acp": false
     }
   }
