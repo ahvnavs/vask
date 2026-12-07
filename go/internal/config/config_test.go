@@ -241,4 +241,12 @@ func TestGeminiDefaultsAndWebAddrWorkspaceSafety(t *testing.T) {
 	if _, err := Load(cfgDir, wsDir, CLIOverrides{}); err == nil || !strings.Contains(err.Error(), "web_addr") {
 		t.Fatalf("expected workspace web_addr rejection, got %v", err)
 	}
+
+	// Workspace .vask.toml must never disable local_only or switch local-only profile to a cloud provider.
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask.toml"), []byte("[profiles.local-only]\nlocal_only = false\nprovider = \"gemini\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cfgDir, wsDir, CLIOverrides{}); err == nil || !strings.Contains(err.Error(), "local_only") {
+		t.Fatalf("expected workspace local_only override rejection, got %v", err)
+	}
 }

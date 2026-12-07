@@ -666,7 +666,16 @@ pub fn match_glob(pattern: &str, rel_slash_path: &str) -> bool {
     false
 }
 
+const MAX_GLOB_BRACE_DEPTH: usize = 8;
+
 fn expand_braces(pattern: &str) -> Vec<String> {
+    expand_braces_bounded(pattern, 0)
+}
+
+fn expand_braces_bounded(pattern: &str, depth: usize) -> Vec<String> {
+    if depth >= MAX_GLOB_BRACE_DEPTH {
+        return vec![pattern.to_string()];
+    }
     let Some(open) = pattern.find('{') else {
         return vec![pattern.to_string()];
     };
@@ -680,7 +689,7 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for alt in inner.split(',') {
-        for tail in expand_braces(suffix) {
+        for tail in expand_braces_bounded(suffix, depth + 1) {
             if out.len() >= MAX_GLOB_EXPANSIONS {
                 return out;
             }
@@ -706,22 +715,31 @@ fn glob_match_segments(pat: &str, text: &str) -> bool {
 }
 
 fn match_seg_slice(p_segs: &[&str], t_segs: &[&str]) -> bool {
-    if p_segs.is_empty() {
-        return t_segs.is_empty();
-    }
-    if p_segs[0] == "**" {
-        for skip in 0..=t_segs.len() {
-            if match_seg_slice(&p_segs[1..], &t_segs[skip..]) {
-                return true;
-            }
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+
+    while ti < t_segs.len() {
+        if pi < p_segs.len() && p_segs[pi] == "**" {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < p_segs.len()
+            && glob_match_single_segment(p_segs[pi].as_bytes(), t_segs[ti].as_bytes())
+        {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
         }
-        return false;
     }
-    if t_segs.is_empty() {
-        return false;
+    while pi < p_segs.len() && p_segs[pi] == "**" {
+        pi += 1;
     }
-    glob_match_single_segment(p_segs[0].as_bytes(), t_segs[0].as_bytes())
-        && match_seg_slice(&p_segs[1..], &t_segs[1..])
+    pi == p_segs.len()
 }
 
 fn glob_match_single_segment(pat: &[u8], text: &[u8]) -> bool {
@@ -773,5 +791,17 @@ mod tests {
         assert!(!match_glob("*.rs", "go/internal/config/parser.go"));
         assert!(match_glob("go/**/*.go", "go/internal/config/parser.go"));
         assert!(match_glob("*.{go,rs}", "runner/src/main.rs"));
+
+        // Bounded brace depth and iterative ** matching must not overflow or blow up.
+        let deep_braces = "{a,b}".repeat(1000);
+        assert!(!match_glob(&deep_braces, "x"));
+        assert!(match_glob(
+            "**/a/**/a/**/a/**/a/**/a/**/a/x",
+            "a/b/a/b/a/b/a/b/a/b/a/x"
+        ));
+        assert!(!match_glob(
+            "**/a/**/a/**/a/**/a/**/a/**/a/x",
+            "a/b/a/b/a/b/a/b/a/b/a/y"
+        ));
     }
 }

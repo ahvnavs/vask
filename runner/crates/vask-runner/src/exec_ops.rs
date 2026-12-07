@@ -200,7 +200,12 @@ pub fn start_exec_run<'scope, 'env, W: Write + Send + 'env>(
         }
     }
 
-    let cwd_abs = validate_exec_cwd(root, &params.cwd)?;
+    let cwd_abs = validate_exec_cwd(
+        root,
+        &params.cwd,
+        params.allow_git_write,
+        params.sandbox_profile,
+    )?;
     let scratch = ScratchDirGuard::create().map_err(|e| {
         RpcError::new(
             crate::ipc::CODE_INTERNAL_ERROR,

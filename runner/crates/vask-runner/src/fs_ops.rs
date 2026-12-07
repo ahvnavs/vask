@@ -5,25 +5,26 @@ use crate::ipc::{
     CODE_INVALID_PARAMS, CODE_PATCH_CONFLICT, ERR_NAME_PATCH_CONFLICT, FsEntryKind, FsListEntry,
     FsListParams, FsListResult, FsPatchFileResult, FsPatchHunk, FsPatchOperation, FsPatchParams,
     FsPatchResult, FsReadParams, FsReadResult, FsSearchMatch, FsSearchParams, FsSearchResult,
-    MAX_FRAME_BYTES, RpcError, SearchMode,
+    MAX_FRAME_BYTES, RpcError, SandboxProfile, SearchMode,
 };
-use crate::path_guard::{WorkspaceRoot, path_denied, path_to_slash};
+use crate::path_guard::{WorkspaceRoot, is_git_rel_path, path_denied, path_to_slash};
 use crate::regex_engine::{CompiledRegex, match_glob};
 use memchr::memmem;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const DEFAULT_READ_MAX_BYTES: usize = 256 * 1024;
 const HARD_MAX_READ_BYTES: usize = MAX_FRAME_BYTES / 2;
+const HARD_MAX_PATCH_FILE_BYTES: usize = MAX_FRAME_BYTES;
 const DEFAULT_LIST_DEPTH: usize = 2;
 const MAX_LIST_DEPTH: usize = 4;
 const DEFAULT_LIST_MAX_ENTRIES: usize = 200;
@@ -222,13 +223,10 @@ pub fn handle_fs_list(
         let parent_raw_fd = dir_stream.dir_fd();
         let names = dir_stream.read_sorted_names();
 
-        for name in names {
+        for (name, c_name) in names {
             if name == ".git" {
                 continue;
             }
-            let Ok(c_name) = CString::new(name.as_bytes()) else {
-                continue;
-            };
             let Ok(sym_st) = fstatat_nofollow(parent_raw_fd, &c_name) else {
                 continue;
             };
@@ -243,12 +241,10 @@ pub fn handle_fs_list(
                 let Ok(target_res) = root.resolve_existing(&entry_rel_slash, false) else {
                     continue;
                 };
-                if crate::path_guard::is_git_rel_path(&target_res.rel) {
+                if is_git_rel_path(&target_res.rel) {
                     continue;
                 }
-                if let Ok(file) = root.open_read_beneath(&target_res.rel, &entry_rel_slash)
-                    && let Ok(st) = fstat_fd(file.as_raw_fd())
-                {
+                if let Ok(st) = root.stat_beneath(&target_res.rel, &entry_rel_slash) {
                     let target_ft = st.st_mode & libc::S_IFMT;
                     if target_ft == libc::S_IFDIR {
                         (false, FsEntryKind::Dir, None)
@@ -332,7 +328,7 @@ impl DirStream {
         unsafe { libc::dirfd(self.ptr) }
     }
 
-    fn read_sorted_names(&self) -> Vec<String> {
+    fn read_sorted_names(&self) -> Vec<(String, CString)> {
         let mut names = Vec::new();
         loop {
             // SAFETY: `self.ptr` is a valid open `DIR*`. `readdir` returns NULL at end-of-stream.
@@ -342,13 +338,17 @@ impl DirStream {
             }
             // SAFETY: `ent` is non-null and `d_name` is a NUL-terminated C string.
             let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
-            let name = cname.to_string_lossy();
-            if name == "." || name == ".." {
+            let bytes = cname.to_bytes();
+            if bytes == b"." || bytes == b".." {
                 continue;
             }
-            names.push(name.into_owned());
+            let display = String::from_utf8_lossy(bytes).into_owned();
+            names.push((display, cname.to_owned()));
         }
-        names.sort();
+        names.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+        });
         names
     }
 }
@@ -442,6 +442,7 @@ pub fn handle_fs_search(
         &mut files,
     );
     files.sort();
+    files.dedup();
 
     let mut matches = Vec::new();
     let mut total_bytes = 0usize;
@@ -588,29 +589,41 @@ fn collect_workspace_files(
         };
 
         // Resolve symlinks only if target stays strictly inside canonical workspaceRoot.
-        let (is_dir, is_file, real_meta) = if sym_meta.file_type().is_symlink() {
+        let (is_dir, is_file, real_meta, open_rel_opt) = if sym_meta.file_type().is_symlink() {
             let Ok(target_canon) = fs::canonicalize(&path) else {
                 continue;
             };
             if !target_canon.starts_with(canon_root) {
                 continue;
             }
-            if let Ok(canon_rel) = target_canon.strip_prefix(canon_root)
-                && crate::path_guard::is_git_rel_path(canon_rel)
-            {
+            let Ok(canon_rel) = target_canon.strip_prefix(canon_root) else {
+                continue;
+            };
+            if is_git_rel_path(canon_rel) {
                 continue;
             }
             let Ok(m) = fs::metadata(&target_canon) else {
                 continue;
             };
-            (m.is_dir(), m.is_file(), m)
+            (m.is_dir(), m.is_file(), m, Some(canon_rel.to_path_buf()))
         } else {
-            (sym_meta.is_dir(), sym_meta.is_file(), sym_meta)
+            (sym_meta.is_dir(), sym_meta.is_file(), sym_meta, None)
         };
 
         if is_dir {
             if visited_dirs.insert((real_meta.dev(), real_meta.ino())) {
-                collect_workspace_files(canon_root, &path, include_hidden, glob, visited_dirs, out);
+                let next_dir = open_rel_opt
+                    .as_ref()
+                    .map(|rel| canon_root.join(rel))
+                    .unwrap_or(path);
+                collect_workspace_files(
+                    canon_root,
+                    &next_dir,
+                    include_hidden,
+                    glob,
+                    visited_dirs,
+                    out,
+                );
             }
         } else if is_file && let Ok(rel) = path.strip_prefix(canon_root) {
             let rel_slash = path_to_slash(rel);
@@ -619,7 +632,9 @@ fn collect_workspace_files(
             {
                 continue;
             }
-            out.push(rel.to_path_buf());
+            // Store canonical workspace-relative path so open_read_beneath succeeds on both
+            // openat2 and ENOSYS O_NOFOLLOW fallback kernels.
+            out.push(open_rel_opt.unwrap_or_else(|| rel.to_path_buf()));
         }
     }
 }
@@ -650,22 +665,18 @@ enum VirtualEntry {
 enum PlannedMutation {
     WriteFile {
         rel: PathBuf,
-        abs: PathBuf,
         new_bytes: Vec<u8>,
         old_bytes: Option<Vec<u8>>,
         expected_old_sha256: Option<String>,
     },
     Rename {
         old_rel: PathBuf,
-        old_abs: PathBuf,
         new_rel: PathBuf,
-        new_abs: PathBuf,
         old_bytes: Vec<u8>,
         expected_old_sha256: String,
     },
     Delete {
         rel: PathBuf,
-        abs: PathBuf,
         old_bytes: Vec<u8>,
         expected_old_sha256: String,
     },
@@ -691,7 +702,6 @@ pub fn handle_fs_patch(
     // Phase 1: Validate all paths, expectedSha256 preconditions, and hunk contexts against a
     // virtual state map before modifying any file on disk.
     let mut state: BTreeMap<PathBuf, VirtualEntry> = BTreeMap::new();
-    let mut abs_paths: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut file_results: Vec<FsPatchFileResult> = Vec::with_capacity(params.operations.len());
     let mut mutations: Vec<PlannedMutation> = Vec::with_capacity(params.operations.len());
 
@@ -703,8 +713,7 @@ pub fn handle_fs_patch(
                 expected_sha256,
             } => {
                 let target = root.resolve_write_target(path)?;
-                let entry =
-                    load_virtual_entry(root, &target.rel, &target.canonical_abs, path, &mut state)?;
+                let entry = load_virtual_entry(root, &target.rel, path, &mut state)?;
                 match entry {
                     Some(VirtualEntry::Existing { .. }) | Some(VirtualEntry::Created { .. }) => {
                         return Err(patch_conflict(
@@ -734,10 +743,8 @@ pub fn handle_fs_patch(
                         bytes: new_bytes.clone(),
                     },
                 );
-                abs_paths.insert(target.rel.clone(), target.canonical_abs.clone());
                 mutations.push(PlannedMutation::WriteFile {
                     rel: target.rel,
-                    abs: target.canonical_abs,
                     new_bytes,
                     old_bytes: None,
                     expected_old_sha256: None,
@@ -761,10 +768,9 @@ pub fn handle_fs_patch(
                 }
                 let target = root.resolve_write_target(path)?;
                 let entry =
-                    load_virtual_entry(root, &target.rel, &target.canonical_abs, path, &mut state)?
-                        .ok_or_else(|| {
-                            patch_conflict(path, format!("Patch conflict: file not found: {path}"))
-                        })?;
+                    load_virtual_entry(root, &target.rel, path, &mut state)?.ok_or_else(|| {
+                        patch_conflict(path, format!("Patch conflict: file not found: {path}"))
+                    })?;
 
                 let (old_bytes, current_sha) = match entry {
                     VirtualEntry::Existing { bytes, sha256 } => (bytes, sha256),
@@ -805,10 +811,8 @@ pub fn handle_fs_patch(
                         sha256: new_sha.clone(),
                     },
                 );
-                abs_paths.insert(target.rel.clone(), target.canonical_abs.clone());
                 mutations.push(PlannedMutation::WriteFile {
                     rel: target.rel,
-                    abs: target.canonical_abs,
                     new_bytes,
                     old_bytes: Some(old_bytes),
                     expected_old_sha256: Some(current_sha),
@@ -834,13 +838,12 @@ pub fn handle_fs_patch(
                 let dst = root.resolve_write_target(new_path)?;
 
                 let src_entry =
-                    load_virtual_entry(root, &src.rel, &src.canonical_abs, path, &mut state)?
-                        .ok_or_else(|| {
-                            patch_conflict(
-                                path,
-                                format!("Patch conflict: rename source missing: {path}"),
-                            )
-                        })?;
+                    load_virtual_entry(root, &src.rel, path, &mut state)?.ok_or_else(|| {
+                        patch_conflict(
+                            path,
+                            format!("Patch conflict: rename source missing: {path}"),
+                        )
+                    })?;
                 let (old_bytes, current_sha) = match src_entry {
                     VirtualEntry::Existing { bytes, sha256 } => (bytes, sha256),
                     VirtualEntry::Created { bytes } => {
@@ -864,13 +867,7 @@ pub fn handle_fs_patch(
                 }
 
                 if src.rel != dst.rel {
-                    let dst_entry = load_virtual_entry(
-                        root,
-                        &dst.rel,
-                        &dst.canonical_abs,
-                        new_path,
-                        &mut state,
-                    )?;
+                    let dst_entry = load_virtual_entry(root, &dst.rel, new_path, &mut state)?;
                     if matches!(
                         dst_entry,
                         Some(VirtualEntry::Existing { .. } | VirtualEntry::Created { .. })
@@ -890,12 +887,9 @@ pub fn handle_fs_patch(
                         sha256: current_sha.clone(),
                     },
                 );
-                abs_paths.insert(dst.rel.clone(), dst.canonical_abs.clone());
                 mutations.push(PlannedMutation::Rename {
                     old_rel: src.rel,
-                    old_abs: src.canonical_abs,
                     new_rel: dst.rel,
-                    new_abs: dst.canonical_abs,
                     old_bytes,
                     expected_old_sha256: current_sha.clone(),
                 });
@@ -911,13 +905,12 @@ pub fn handle_fs_patch(
             } => {
                 let target = root.resolve_write_target(path)?;
                 let entry =
-                    load_virtual_entry(root, &target.rel, &target.canonical_abs, path, &mut state)?
-                        .ok_or_else(|| {
-                            patch_conflict(
-                                path,
-                                format!("Patch conflict: delete target missing: {path}"),
-                            )
-                        })?;
+                    load_virtual_entry(root, &target.rel, path, &mut state)?.ok_or_else(|| {
+                        patch_conflict(
+                            path,
+                            format!("Patch conflict: delete target missing: {path}"),
+                        )
+                    })?;
                 let (old_bytes, current_sha) = match entry {
                     VirtualEntry::Existing { bytes, sha256 } => (bytes, sha256),
                     VirtualEntry::Created { bytes } => {
@@ -944,7 +937,6 @@ pub fn handle_fs_patch(
                 state.insert(target.rel.clone(), VirtualEntry::Deleted);
                 mutations.push(PlannedMutation::Delete {
                     rel: target.rel,
-                    abs: target.canonical_abs,
                     old_bytes,
                     expected_old_sha256: current_sha,
                 });
@@ -973,44 +965,63 @@ pub fn handle_fs_patch(
     })
 }
 
+fn read_bounded_regular_file(file: &File, raw_for_err: &str) -> Result<Vec<u8>, RpcError> {
+    let meta = file
+        .metadata()
+        .map_err(|e| patch_conflict(raw_for_err, format!("cannot stat {raw_for_err}: {e}")))?;
+    if !meta.is_file() {
+        return Err(patch_conflict(
+            raw_for_err,
+            format!("Patch conflict: {raw_for_err} is not a regular file"),
+        ));
+    }
+    if meta.len() > HARD_MAX_PATCH_FILE_BYTES as u64 {
+        return Err(patch_conflict(
+            raw_for_err,
+            format!("Patch conflict: {raw_for_err} exceeds maximum patch file size"),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take((HARD_MAX_PATCH_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| patch_conflict(raw_for_err, format!("cannot read {raw_for_err}: {e}")))?;
+    if bytes.len() > HARD_MAX_PATCH_FILE_BYTES {
+        return Err(patch_conflict(
+            raw_for_err,
+            format!("Patch conflict: {raw_for_err} exceeds maximum patch file size"),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn load_virtual_entry(
     root: &WorkspaceRoot,
     rel: &Path,
-    abs: &Path,
     raw_for_err: &str,
     state: &mut BTreeMap<PathBuf, VirtualEntry>,
 ) -> Result<Option<VirtualEntry>, RpcError> {
     if let Some(existing) = state.get(rel) {
         return Ok(Some(existing.clone()));
     }
-    match fs::symlink_metadata(abs) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                // Ensure symlink stays inside root and not .git.
-                let _ = root.resolve_write_target(raw_for_err)?;
-            }
-            if !meta.is_file() {
-                return Err(patch_conflict(
-                    raw_for_err,
-                    format!("Patch conflict: {raw_for_err} is not a regular file"),
-                ));
-            }
-            let mut file = root.open_read_beneath(rel, raw_for_err)?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(|e| {
-                patch_conflict(raw_for_err, format!("cannot read {raw_for_err}: {e}"))
-            })?;
-            let sha256 = sha256_hex(&bytes);
-            let entry = VirtualEntry::Existing { bytes, sha256 };
-            state.insert(rel.to_path_buf(), entry.clone());
-            Ok(Some(entry))
+    let st = match root.stat_beneath(rel, raw_for_err) {
+        Ok(st) => st,
+        Err(err) if err.code == CODE_INVALID_PARAMS && err.message.contains("path not found") => {
+            return Ok(None);
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(patch_conflict(
+        Err(err) => return Err(err),
+    };
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(patch_conflict(
             raw_for_err,
-            format!("cannot stat {raw_for_err}: {err}"),
-        )),
+            format!("Patch conflict: {raw_for_err} is not a regular file"),
+        ));
     }
+    let file = root.open_read_beneath(rel, raw_for_err)?;
+    let bytes = read_bounded_regular_file(&file, raw_for_err)?;
+    let sha256 = sha256_hex(&bytes);
+    let entry = VirtualEntry::Existing { bytes, sha256 };
+    state.insert(rel.to_path_buf(), entry.clone());
+    Ok(Some(entry))
 }
 
 fn apply_hunks(old_text: &str, hunks: &[FsPatchHunk], path: &str) -> Result<String, RpcError> {
@@ -1097,16 +1108,16 @@ fn apply_hunks(old_text: &str, hunks: &[FsPatchHunk], path: &str) -> Result<Stri
 
 enum RollbackAction {
     RestoreFile {
-        abs: PathBuf,
+        rel: PathBuf,
         bytes: Vec<u8>,
         mode: Option<u32>,
     },
     RemoveFile {
-        abs: PathBuf,
+        rel: PathBuf,
     },
     MoveBack {
-        from: PathBuf,
-        to: PathBuf,
+        from_rel: PathBuf,
+        to_rel: PathBuf,
         bytes: Vec<u8>,
     },
 }
@@ -1121,7 +1132,7 @@ fn commit_mutations_atomically(
     for mutation in mutations {
         let res = apply_one_mutation(root, mutation, &mut rollbacks, &mut created_dirs);
         if let Err(err) = res {
-            rollback_all(&rollbacks, &created_dirs);
+            rollback_all(root, &rollbacks, &created_dirs);
             return Err(err);
         }
     }
@@ -1137,7 +1148,6 @@ fn apply_one_mutation(
     match mutation {
         PlannedMutation::WriteFile {
             rel,
-            abs,
             new_bytes,
             old_bytes,
             expected_old_sha256,
@@ -1147,13 +1157,11 @@ fn apply_one_mutation(
             let _ = root.resolve_write_target(&rel_str)?;
             let mut preserve_mode: Option<u32> = None;
             if let Some(exp_sha) = expected_old_sha256 {
-                let mut f = root.open_existing_rw_beneath(rel, &rel_str)?;
+                let f = root.open_existing_rw_beneath(rel, &rel_str)?;
                 if let Ok(meta) = f.metadata() {
                     preserve_mode = Some(meta.mode() & 0o7777);
                 }
-                let mut current = Vec::new();
-                f.read_to_end(&mut current)
-                    .map_err(|e| patch_conflict(&rel_str, format!("re-read failed: {e}")))?;
+                let current = read_bounded_regular_file(&f, &rel_str)?;
                 if !sha256_hex(&current).eq_ignore_ascii_case(exp_sha) {
                     return Err(patch_conflict(
                         &rel_str,
@@ -1162,8 +1170,11 @@ fn apply_one_mutation(
                 }
             }
 
-            if let Some(parent) = abs.parent() {
-                ensure_parent_dirs(root.path(), parent, created_dirs)
+            if let Some(parent_rel) = rel.parent()
+                && !parent_rel.as_os_str().is_empty()
+                && parent_rel != Path::new(".")
+            {
+                ensure_parent_dirs(root, parent_rel, created_dirs)
                     .map_err(|e| patch_conflict(&rel_str, format!("create parent dirs: {e}")))?;
             }
 
@@ -1189,19 +1200,17 @@ fn apply_one_mutation(
 
             if let Some(orig) = old_bytes {
                 rollbacks.push(RollbackAction::RestoreFile {
-                    abs: abs.clone(),
+                    rel: rel.clone(),
                     bytes: orig.clone(),
                     mode: preserve_mode,
                 });
             } else {
-                rollbacks.push(RollbackAction::RemoveFile { abs: abs.clone() });
+                rollbacks.push(RollbackAction::RemoveFile { rel: rel.clone() });
             }
         }
         PlannedMutation::Rename {
             old_rel,
-            old_abs,
             new_rel,
-            new_abs,
             old_bytes,
             expected_old_sha256,
         } => {
@@ -1210,10 +1219,8 @@ fn apply_one_mutation(
             let _ = root.resolve_write_target(&old_str)?;
             let _ = root.resolve_write_target(&new_str)?;
 
-            let mut f = root.open_existing_rw_beneath(old_rel, &old_str)?;
-            let mut current = Vec::new();
-            f.read_to_end(&mut current)
-                .map_err(|e| patch_conflict(&old_str, format!("re-read failed: {e}")))?;
+            let f = root.open_existing_rw_beneath(old_rel, &old_str)?;
+            let current = read_bounded_regular_file(&f, &old_str)?;
             if !sha256_hex(&current).eq_ignore_ascii_case(expected_old_sha256) {
                 return Err(patch_conflict(
                     &old_str,
@@ -1221,8 +1228,11 @@ fn apply_one_mutation(
                 ));
             }
 
-            if let Some(parent) = new_abs.parent() {
-                ensure_parent_dirs(root.path(), parent, created_dirs)
+            if let Some(parent_rel) = new_rel.parent()
+                && !parent_rel.as_os_str().is_empty()
+                && parent_rel != Path::new(".")
+            {
+                ensure_parent_dirs(root, parent_rel, created_dirs)
                     .map_err(|e| patch_conflict(&new_str, format!("create parent dirs: {e}")))?;
             }
 
@@ -1252,24 +1262,21 @@ fn apply_one_mutation(
             sync_fd(&old_parent_fd);
 
             rollbacks.push(RollbackAction::MoveBack {
-                from: new_abs.clone(),
-                to: old_abs.clone(),
+                from_rel: new_rel.clone(),
+                to_rel: old_rel.clone(),
                 bytes: old_bytes.clone(),
             });
         }
         PlannedMutation::Delete {
             rel,
-            abs,
             old_bytes,
             expected_old_sha256,
         } => {
             let rel_str = path_to_slash(rel);
             let _ = root.resolve_write_target(&rel_str)?;
-            let mut f = root.open_existing_rw_beneath(rel, &rel_str)?;
+            let f = root.open_existing_rw_beneath(rel, &rel_str)?;
             let preserve_mode = f.metadata().ok().map(|m| m.mode() & 0o7777);
-            let mut current = Vec::new();
-            f.read_to_end(&mut current)
-                .map_err(|e| patch_conflict(&rel_str, format!("re-read failed: {e}")))?;
+            let current = read_bounded_regular_file(&f, &rel_str)?;
             if !sha256_hex(&current).eq_ignore_ascii_case(expected_old_sha256) {
                 return Err(patch_conflict(
                     &rel_str,
@@ -1289,7 +1296,7 @@ fn apply_one_mutation(
             sync_fd(&parent_fd);
 
             rollbacks.push(RollbackAction::RestoreFile {
-                abs: abs.clone(),
+                rel: rel.clone(),
                 bytes: old_bytes.clone(),
                 mode: preserve_mode,
             });
@@ -1299,28 +1306,66 @@ fn apply_one_mutation(
 }
 
 fn ensure_parent_dirs(
-    canon_root: &Path,
-    target_parent: &Path,
+    root: &WorkspaceRoot,
+    target_parent_rel: &Path,
     created_dirs: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
-    let rel = target_parent
-        .strip_prefix(canon_root)
-        .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "parent escapes root"))?;
-    let mut cur = canon_root.to_path_buf();
-    for seg in rel.iter() {
-        cur.push(seg);
-        match fs::symlink_metadata(&cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "parent component is symlink or non-directory",
-                    ));
-                }
+    if is_git_rel_path(target_parent_rel) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot create directory inside .git",
+        ));
+    }
+    let mut cur_fd = root
+        .open_dir_beneath(Path::new("."), ".")
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.message))?;
+    let mut cur_rel = PathBuf::new();
+
+    for comp in target_parent_rel.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid parent directory component",
+            ));
+        };
+        if seg == ".git" {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cannot traverse or create .git parent directory",
+            ));
+        }
+        cur_rel.push(seg);
+        let c_seg = CString::new(seg.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in directory name"))?;
+
+        match openat_dir_nofollow(cur_fd.as_raw_fd(), &c_seg) {
+            Ok(next_fd) => {
+                cur_fd = next_fd;
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&cur)?;
-                created_dirs.push(cur.clone());
+                // SAFETY: `cur_fd` is a valid open directory fd and `c_seg` is NUL-terminated.
+                let rc = unsafe { libc::mkdirat(cur_fd.as_raw_fd(), c_seg.as_ptr(), 0o755) };
+                if rc != 0 {
+                    let mk_err = io::Error::last_os_error();
+                    if mk_err.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(mk_err);
+                    }
+                } else {
+                    created_dirs.push(cur_rel.clone());
+                    sync_fd(&cur_fd);
+                }
+                cur_fd = openat_dir_nofollow(cur_fd.as_raw_fd(), &c_seg)?;
+            }
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ELOOP | libc::ENOTDIR | libc::EACCES | libc::EPERM)
+                ) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("parent component is symlink or non-directory: {e}"),
+                ));
             }
             Err(e) => return Err(e),
         }
@@ -1401,13 +1446,13 @@ fn rename_beneath_dir_fds(
     let err = io::Error::last_os_error();
     if err.raw_os_error() == Some(libc::ENOSYS) {
         if noreplace {
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
             // SAFETY: Probes target existence without following symlinks before fallback renameat.
             let stat_rc = unsafe {
                 libc::fstatat(
                     new_dir_fd.as_raw_fd(),
                     new_name.as_ptr(),
-                    std::ptr::addr_of_mut!(st),
+                    st.as_mut_ptr(),
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
             };
@@ -1439,69 +1484,85 @@ fn sync_fd(dir_fd: &OwnedFd) {
     }
 }
 
-fn write_atomic_via_temp(
-    target_abs: &Path,
-    bytes: &[u8],
-    preserve_mode: Option<u32>,
-) -> io::Result<()> {
-    let parent = target_abs
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent dir"))?;
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".vask-patch-tmp-{}-{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-
-    let write_res = (|| -> io::Result<()> {
-        let mut tmp_file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)?;
-        tmp_file.write_all(bytes)?;
-        if let Some(mode) = preserve_mode {
-            tmp_file.set_permissions(fs::Permissions::from_mode(mode))?;
-        }
-        tmp_file.sync_all()?;
-        drop(tmp_file);
-        fs::rename(&tmp_path, target_abs)?;
-        sync_parent_dir(target_abs);
-        Ok(())
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_res
-}
-
-fn sync_parent_dir(path: &Path) {
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-}
-
-fn rollback_all(rollbacks: &[RollbackAction], created_dirs: &[PathBuf]) {
+fn rollback_all(root: &WorkspaceRoot, rollbacks: &[RollbackAction], created_dirs: &[PathBuf]) {
     for action in rollbacks.iter().rev() {
         match action {
-            RollbackAction::RestoreFile { abs, bytes, mode } => {
-                let _ = write_atomic_via_temp(abs, bytes, *mode);
-            }
-            RollbackAction::RemoveFile { abs } => {
-                let _ = fs::remove_file(abs);
-                sync_parent_dir(abs);
-            }
-            RollbackAction::MoveBack { from, to, bytes } => {
-                if fs::rename(from, to).is_err() {
-                    let _ = write_atomic_via_temp(to, bytes, None);
-                    let _ = fs::remove_file(from);
+            RollbackAction::RestoreFile { rel, bytes, mode } => {
+                let rel_str = path_to_slash(rel);
+                if root.resolve_write_target(&rel_str).is_ok()
+                    && let Ok((parent_fd, target_cstr)) =
+                        root.open_parent_dir_beneath(rel, &rel_str)
+                {
+                    let _ =
+                        write_atomic_beneath_dir_fd(&parent_fd, &target_cstr, bytes, *mode, false);
                 }
-                sync_parent_dir(to);
+            }
+            RollbackAction::RemoveFile { rel } => {
+                let rel_str = path_to_slash(rel);
+                if root.resolve_write_target(&rel_str).is_ok()
+                    && let Ok((parent_fd, target_cstr)) =
+                        root.open_parent_dir_beneath(rel, &rel_str)
+                {
+                    // SAFETY: `parent_fd` is an open directory fd and `target_cstr` is NUL-terminated.
+                    unsafe {
+                        let _ = libc::unlinkat(parent_fd.as_raw_fd(), target_cstr.as_ptr(), 0);
+                    }
+                    sync_fd(&parent_fd);
+                }
+            }
+            RollbackAction::MoveBack {
+                from_rel,
+                to_rel,
+                bytes,
+            } => {
+                let from_str = path_to_slash(from_rel);
+                let to_str = path_to_slash(to_rel);
+                if root.resolve_write_target(&from_str).is_ok()
+                    && root.resolve_write_target(&to_str).is_ok()
+                    && let Ok((from_parent_fd, from_cstr)) =
+                        root.open_parent_dir_beneath(from_rel, &from_str)
+                    && let Ok((to_parent_fd, to_cstr)) =
+                        root.open_parent_dir_beneath(to_rel, &to_str)
+                {
+                    if rename_beneath_dir_fds(
+                        &from_parent_fd,
+                        &from_cstr,
+                        &to_parent_fd,
+                        &to_cstr,
+                        false,
+                    )
+                    .is_err()
+                    {
+                        let _ = write_atomic_beneath_dir_fd(
+                            &to_parent_fd,
+                            &to_cstr,
+                            bytes,
+                            None,
+                            false,
+                        );
+                        // SAFETY: `from_parent_fd` is an open directory fd and `from_cstr` is NUL-terminated.
+                        unsafe {
+                            let _ =
+                                libc::unlinkat(from_parent_fd.as_raw_fd(), from_cstr.as_ptr(), 0);
+                        }
+                    }
+                    sync_fd(&to_parent_fd);
+                    sync_fd(&from_parent_fd);
+                }
             }
         }
     }
-    for dir in created_dirs.iter().rev() {
-        let _ = fs::remove_dir(dir);
+    for dir_rel in created_dirs.iter().rev() {
+        let dir_str = path_to_slash(dir_rel);
+        if !is_git_rel_path(dir_rel)
+            && let Ok((parent_fd, dir_cstr)) = root.open_parent_dir_beneath(dir_rel, &dir_str)
+        {
+            // SAFETY: `parent_fd` is an open directory fd and `dir_cstr` is NUL-terminated.
+            unsafe {
+                let _ =
+                    libc::unlinkat(parent_fd.as_raw_fd(), dir_cstr.as_ptr(), libc::AT_REMOVEDIR);
+            }
+        }
     }
 }
 
@@ -1516,8 +1577,22 @@ fn patch_conflict(path: &str, message: impl Into<String>) -> RpcError {
     )
 }
 
-pub fn validate_exec_cwd(root: &WorkspaceRoot, cwd: &str) -> Result<PathBuf, RpcError> {
+pub fn validate_exec_cwd(
+    root: &WorkspaceRoot,
+    cwd: &str,
+    allow_git_write: bool,
+    profile: SandboxProfile,
+) -> Result<PathBuf, RpcError> {
     let resolved = root.resolve_existing(cwd, true)?;
+    if !allow_git_write
+        && profile != SandboxProfile::UnrestrictedHost
+        && is_git_rel_path(&resolved.rel)
+    {
+        return Err(path_denied(
+            cwd,
+            "exec.run cwd inside .git is denied when allowGitWrite is false",
+        ));
+    }
     let meta = fs::metadata(&resolved.canonical_abs)
         .map_err(|e| path_denied(cwd, format!("cannot stat cwd: {e}")))?;
     if !meta.is_dir() {

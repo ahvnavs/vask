@@ -105,8 +105,8 @@ type Manager struct {
 	syncMu sync.Mutex // serializes SyncConfig / Reload / Close
 
 	mu           sync.RWMutex
-	servers      map[string]*managedServer            // key: scopeKey + "\x00" + name
-	toolsByScope map[string]map[string]toolBinding    // outer key: scopeKey ("" for user, canonWS for workspace)
+	servers      map[string]*managedServer         // key: scopeKey + "\x00" + name
+	toolsByScope map[string]map[string]toolBinding // outer key: scopeKey ("" for user, canonWS for workspace)
 }
 
 type toolBinding struct {
@@ -126,13 +126,13 @@ func NewManager(cfg ManagerConfig) *Manager {
 		ver = "0.1.0"
 	}
 	return &Manager{
-		vault:           cfg.Vault,
-		redactor:        cfg.Redactor,
-		daemonVersion:   ver,
-		httpClient:      cfg.HTTPClient,
-		terminateWait:   termWait,
-		servers:         make(map[string]*managedServer),
-		toolsByScope:    make(map[string]map[string]toolBinding),
+		vault:         cfg.Vault,
+		redactor:      cfg.Redactor,
+		daemonVersion: ver,
+		httpClient:    cfg.HTTPClient,
+		terminateWait: termWait,
+		servers:       make(map[string]*managedServer),
+		toolsByScope:  make(map[string]map[string]toolBinding),
 	}
 }
 

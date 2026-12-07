@@ -874,7 +874,11 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
     fs::create_dir_all(tw_edge.ws.join("sub")).unwrap();
     fs::write(tw_edge.ws.join("sub/only.txt"), "ok\n").unwrap();
     // Dangling symlink and internal symlink loop.
-    symlink(tw_edge.ws.join("does_not_exist"), tw_edge.ws.join("dangling_link")).unwrap();
+    symlink(
+        tw_edge.ws.join("does_not_exist"),
+        tw_edge.ws.join("dangling_link"),
+    )
+    .unwrap();
     symlink(tw_edge.ws.join(".."), tw_edge.ws.join("sub/escape_parent")).unwrap();
     symlink(tw_edge.ws.join("sub"), tw_edge.ws.join("sub/loop_self")).unwrap();
     symlink(tw_edge.ws.join(".git"), tw_edge.ws.join("git_dir_link")).unwrap();
@@ -934,11 +938,17 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
 
     let exact_list: FsListResult =
         serde_json::from_value(edge_resps[1].result.clone().unwrap()).unwrap();
-    assert!(!exact_list.truncated, "exact maxEntries with dangling/git skipped must not be truncated: {exact_list:?}");
+    assert!(
+        !exact_list.truncated,
+        "exact maxEntries with dangling/git skipped must not be truncated: {exact_list:?}"
+    );
     assert_eq!(exact_list.path, ".");
     assert_eq!(exact_list.entries.len(), 2);
 
-    assert_eq!(edge_resps[2].error.as_ref().unwrap().code, CODE_SANDBOX_PATH_DENIED);
+    assert_eq!(
+        edge_resps[2].error.as_ref().unwrap().code,
+        CODE_SANDBOX_PATH_DENIED
+    );
 
     let git_direct: FsListResult =
         serde_json::from_value(edge_resps[3].result.clone().unwrap()).unwrap();
@@ -947,8 +957,14 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
         serde_json::from_value(edge_resps[4].result.clone().unwrap()).unwrap();
     assert!(git_sym.entries.is_empty());
 
-    assert_eq!(edge_resps[5].error.as_ref().unwrap().code, CODE_INVALID_PARAMS);
-    assert_eq!(edge_resps[6].error.as_ref().unwrap().code, CODE_INVALID_PARAMS);
+    assert_eq!(
+        edge_resps[5].error.as_ref().unwrap().code,
+        CODE_INVALID_PARAMS
+    );
+    assert_eq!(
+        edge_resps[6].error.as_ref().unwrap().code,
+        CODE_INVALID_PARAMS
+    );
     let root_link_read_err = edge_resps[7].error.as_ref().unwrap();
     assert_eq!(root_link_read_err.code, CODE_INVALID_PARAMS);
     assert!(
@@ -956,4 +972,82 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
         "expected not a regular file, got: {}",
         root_link_read_err.message
     );
+}
+
+#[test]
+fn nested_git_patch_and_exec_cwd_inside_git_are_denied() {
+    let tw = TempWorkspace::new("nested-git");
+    fs::create_dir_all(tw.ws.join(".git/hooks")).unwrap();
+    fs::create_dir_all(tw.ws.join("vendor/sub/.git/hooks")).unwrap();
+    fs::write(tw.ws.join("vendor/sub/.git/config"), "[core]\n").unwrap();
+
+    let resps = run_session(vec![
+        init_frame(1, &tw.ws),
+        // 1: nested .git fs.patch blocked
+        Frame::request(
+            RpcId::Int(2),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_nested_git_patch".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Create {
+                        path: "vendor/sub/.git/hooks/post-checkout".to_string(),
+                        content: "pwn\n".to_string(),
+                        expected_sha256: None,
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 2: exec.run cwd inside .git blocked when allowGitWrite is false
+        Frame::request(
+            RpcId::Int(3),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_git_cwd".to_string(),
+                    argv: vec!["pwd".to_string()],
+                    cwd: ".git".to_string(),
+                    sandbox_profile: SandboxProfile::WorkspaceWrite,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 5000,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        // 3: exec.run cwd inside nested .git blocked when allowGitWrite is false
+        Frame::request(
+            RpcId::Int(4),
+            "exec.run",
+            Some(
+                serde_json::to_value(ExecRunParams {
+                    call_id: "c_nested_git_cwd".to_string(),
+                    argv: vec!["pwd".to_string()],
+                    cwd: "vendor/sub/.git".to_string(),
+                    sandbox_profile: SandboxProfile::WorkspaceWrite,
+                    network_mode: NetworkMode::Deny,
+                    allow_git_write: false,
+                    env: Default::default(),
+                    timeout_ms: 5000,
+                    max_output_bytes: 65536,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ]);
+    assert_eq!(resps.len(), 4);
+    for (idx, resp) in resps.iter().enumerate().skip(1) {
+        assert_eq!(
+            resp.error.as_ref().unwrap().code,
+            CODE_SANDBOX_PATH_DENIED,
+            "expected CODE_SANDBOX_PATH_DENIED for req {idx}, got {resp:?}"
+        );
+    }
 }

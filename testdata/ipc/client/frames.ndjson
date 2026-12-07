@@ -34,3 +34,7 @@
 {"jsonrpc":"2.0","id":16,"result":{"servers":[{"name":"demo","transport":"stdio","source":"user","enabled":true,"trusted":true,"status":"connected","protocolVersion":"2026-07-28","tools":[{"name":"mcp__demo__echo","originalName":"echo","description":"Echo text","tier":1}]}]}}
 {"jsonrpc":"2.0","id":17,"method":"mcp.reload","params":{"workspaceRoot":"/tmp/repo"}}
 {"jsonrpc":"2.0","id":17,"result":{"reloaded":true,"servers":[{"name":"demo","transport":"stdio","source":"user","enabled":true,"trusted":true,"status":"connected","protocolVersion":"2026-07-28","tools":[{"name":"mcp__demo__echo","originalName":"echo","description":"Echo text","tier":1}]}]}}
+{"jsonrpc":"2.0","id":18,"method":"web.status","params":{}}
+{"jsonrpc":"2.0","id":18,"result":{"enabled":true,"addr":"127.0.0.1:8787","url":"http://127.0.0.1:8787/","tokenPath":"/home/user/.local/state/vask/web.token"}}
+{"jsonrpc":"2.0","id":19,"method":"web.ensure","params":{"addr":"127.0.0.1:8787","issueLoginCode":true}}
+{"jsonrpc":"2.0","id":19,"result":{"enabled":true,"addr":"127.0.0.1:8787","url":"http://127.0.0.1:8787/","tokenPath":"/home/user/.local/state/vask/web.token","loginCode":"0123456789abcdef"}}

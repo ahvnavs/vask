@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	defaultDiffMaxBytes     = 64 * 1024
-	maxCheckpointReadBytes  = 4 * 1024 * 1024
-	diffContextLines        = 3
+	defaultDiffMaxBytes    = 64 * 1024
+	maxCheckpointReadBytes = 4 * 1024 * 1024
+	diffContextLines       = 3
 )
 
 type runnerFileState struct {

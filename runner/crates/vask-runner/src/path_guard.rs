@@ -251,6 +251,61 @@ impl WorkspaceRoot {
         Ok(())
     }
 
+    /// Stats an existing relative path inside `workspaceRoot` via `openat2(RESOLVE_BENEATH)`
+    /// with `O_PATH | O_CLOEXEC` (never opening special files or devices).
+    pub fn stat_beneath(&self, rel: &Path, raw_for_err: &str) -> Result<libc::stat, RpcError> {
+        let fd_owned: Option<OwnedFd> = if rel == Path::new(".") || rel.as_os_str().is_empty() {
+            None
+        } else {
+            let flags = libc::O_PATH | libc::O_CLOEXEC;
+            let fd = match openat2_beneath(&self.dir_fd, rel, flags, 0) {
+                Ok(fd) => fd,
+                Err(err) if is_escape_errno(&err) => {
+                    return Err(path_denied(
+                        raw_for_err,
+                        format!("openat2 blocked path: {err}"),
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Err(err_not_found(raw_for_err));
+                }
+                Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
+                    open_beneath_nofollow(&self.dir_fd, rel, flags, 0).map_err(|e| {
+                        if is_escape_errno(&e) {
+                            path_denied(raw_for_err, format!("symlink traversal denied: {e}"))
+                        } else if e.kind() == io::ErrorKind::NotFound {
+                            err_not_found(raw_for_err)
+                        } else {
+                            err_not_found_or_io(raw_for_err, e)
+                        }
+                    })?
+                }
+                Err(err) => {
+                    return Err(RpcError::new(
+                        crate::ipc::CODE_INVALID_PARAMS,
+                        format!("cannot stat {raw_for_err}: {err}"),
+                    ));
+                }
+            };
+            Some(fd)
+        };
+
+        let raw_fd = fd_owned
+            .as_ref()
+            .map_or(self.dir_fd.as_raw_fd(), |f| f.as_raw_fd());
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `raw_fd` is a valid open fd (or `O_PATH` fd) and `st` is writable `libc::stat`.
+        let rc = unsafe { libc::fstat(raw_fd, st.as_mut_ptr()) };
+        if rc < 0 {
+            return Err(RpcError::new(
+                crate::ipc::CODE_INVALID_PARAMS,
+                format!("cannot stat {raw_for_err}: {}", io::Error::last_os_error()),
+            ));
+        }
+        // SAFETY: `fstat` succeeded and initialized `st`.
+        Ok(unsafe { st.assume_init() })
+    }
+
     /// Opens an existing relative path inside `workspaceRoot` using Linux `openat2(RESOLVE_BENEATH)`
     /// (falling back to `O_NOFOLLOW` if `openat2` returns `ENOSYS`).
     pub fn open_read_beneath(&self, rel: &Path, raw_for_err: &str) -> Result<File, RpcError> {
@@ -287,10 +342,8 @@ impl WorkspaceRoot {
     /// (falling back to `O_NOFOLLOW` if `openat2` returns `ENOSYS`).
     pub fn open_dir_beneath(&self, rel: &Path, raw_for_err: &str) -> Result<OwnedFd, RpcError> {
         if rel == Path::new(".") || rel.as_os_str().is_empty() {
-            return self
-                .dir_fd
-                .try_clone()
-                .map_err(|e| path_denied(raw_for_err, format!("clone workspace fd: {e}")));
+            return open_fresh_dir_dot(&self.dir_fd)
+                .map_err(|e| path_denied(raw_for_err, format!("reopen workspace fd: {e}")));
         }
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
         match openat2_beneath(&self.dir_fd, rel, flags, 0) {
@@ -327,13 +380,15 @@ impl WorkspaceRoot {
         }
     }
 
-    /// Opens or verifies a path beneath `workspaceRoot` for atomic replacement/deletion.
+    /// Opens an existing file beneath `workspaceRoot` read-only with `O_NOFOLLOW | O_NONBLOCK`
+    /// for SHA-256 verification before atomic replacement/deletion.
     pub fn open_existing_rw_beneath(
         &self,
         rel: &Path,
         raw_for_err: &str,
     ) -> Result<File, RpcError> {
-        match openat2_beneath(&self.dir_fd, rel, libc::O_RDWR | libc::O_CLOEXEC, 0) {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        match openat2_beneath(&self.dir_fd, rel, flags, 0) {
             Ok(fd) => Ok(File::from(fd)),
             Err(err) if is_escape_errno(&err) => Err(path_denied(
                 raw_for_err,
@@ -348,7 +403,7 @@ impl WorkspaceRoot {
                 }),
             )),
             Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
-                open_beneath_nofollow(&self.dir_fd, rel, libc::O_RDWR | libc::O_CLOEXEC, 0)
+                open_beneath_nofollow(&self.dir_fd, rel, flags, 0)
                     .map(File::from)
                     .map_err(|e| {
                         if is_escape_errno(&e) {
@@ -403,10 +458,8 @@ impl WorkspaceRoot {
                     }
                 }
             }
-            _ => self
-                .dir_fd
-                .try_clone()
-                .map_err(|e| path_denied(raw_for_err, format!("clone workspace fd: {e}")))?,
+            _ => open_fresh_dir_dot(&self.dir_fd)
+                .map_err(|e| path_denied(raw_for_err, format!("reopen workspace fd: {e}")))?,
         };
         Ok((dir_fd, c_name))
     }
@@ -426,7 +479,7 @@ fn open_beneath_nofollow(
         })
         .collect();
     if comps.is_empty() {
-        return root_fd.try_clone();
+        return open_fresh_dir_dot(root_fd);
     }
     let mut cur_fd = root_fd.try_clone()?;
     for (idx, seg) in comps.iter().enumerate() {
@@ -450,10 +503,8 @@ fn open_beneath_nofollow(
 }
 
 pub fn is_git_rel_path(rel: &Path) -> bool {
-    matches!(
-        rel.components().next(),
-        Some(Component::Normal(seg)) if seg == OsStr::new(".git")
-    )
+    rel.components()
+        .any(|c| matches!(c, Component::Normal(seg) if seg == OsStr::new(".git")))
 }
 
 pub fn path_to_slash(p: &Path) -> String {
@@ -497,6 +548,17 @@ fn is_escape_errno(err: &io::Error) -> bool {
         err.raw_os_error(),
         Some(libc::EXDEV | libc::ELOOP | libc::EPERM)
     )
+}
+
+fn open_fresh_dir_dot(dir_fd: &OwnedFd) -> Result<OwnedFd, io::Error> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    // SAFETY: `dir_fd` is a valid open directory fd and `"."` is a valid NUL-terminated C string.
+    let fd = unsafe { libc::openat(dir_fd.as_raw_fd(), c".".as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd >= 0` is a newly opened owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn open_dir_fd(path: &Path) -> Result<OwnedFd, io::Error> {

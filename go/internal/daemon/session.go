@@ -52,6 +52,9 @@ type sessionActor struct {
 	mu               sync.Mutex
 	activeTurnID     string
 	activeCancel     context.CancelFunc
+	awaitingApproval bool
+	queuedTurnIDs    map[string]bool
+	cancelledQueued  map[string]bool
 	pendingApprovals map[string]chan approvalResolution
 	maintInFlight    bool
 	closed           bool
@@ -85,6 +88,8 @@ func newSessionActor(daemon *Daemon, sessionID string) *sessionActor {
 		daemon:           daemon,
 		sessionID:        sessionID,
 		opQueue:          make(chan queuedOp, opQueueCapacity),
+		queuedTurnIDs:    make(map[string]bool),
+		cancelledQueued:  make(map[string]bool),
 		pendingApprovals: make(map[string]chan approvalResolution),
 	}
 }
@@ -114,6 +119,9 @@ func (a *sessionActor) enqueue(op queuedOp) (int, error) {
 	}
 	select {
 	case a.opQueue <- op:
+		if op.turnID != "" {
+			a.queuedTurnIDs[op.turnID] = true
+		}
 		return len(a.opQueue), nil
 	default:
 		return len(a.opQueue), ipc.NewRPCError(ipc.CodeQueueFull, "session op queue is full")
@@ -123,15 +131,16 @@ func (a *sessionActor) enqueue(op queuedOp) (int, error) {
 func (a *sessionActor) cancelTurn(turnID string) (string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.activeTurnID == "" || a.activeCancel == nil {
-		return "", false
+	if a.activeTurnID != "" && a.activeCancel != nil && (turnID == "" || turnID == a.activeTurnID) {
+		tid := a.activeTurnID
+		a.activeCancel()
+		return tid, true
 	}
-	if turnID != "" && turnID != a.activeTurnID {
-		return "", false
+	if turnID != "" && a.queuedTurnIDs[turnID] {
+		a.cancelledQueued[turnID] = true
+		return turnID, true
 	}
-	tid := a.activeTurnID
-	a.activeCancel()
-	return tid, true
+	return "", false
 }
 
 func (a *sessionActor) resolveApproval(approvalID string, res approvalResolution) bool {
@@ -155,15 +164,23 @@ func (a *sessionActor) runOp(daemonCtx context.Context, op queuedOp) {
 	turnCtx, turnCancel := context.WithCancel(daemonCtx)
 
 	a.mu.Lock()
+	delete(a.queuedTurnIDs, op.turnID)
+	preCancelled := a.cancelledQueued[op.turnID]
+	delete(a.cancelledQueued, op.turnID)
 	a.activeTurnID = op.turnID
 	a.activeCancel = turnCancel
+	a.awaitingApproval = false
 	a.mu.Unlock()
+	if preCancelled {
+		turnCancel()
+	}
 
 	defer func() {
 		turnCancel()
 		a.mu.Lock()
 		a.activeTurnID = ""
 		a.activeCancel = nil
+		a.awaitingApproval = false
 		for k := range a.pendingApprovals {
 			delete(a.pendingApprovals, k)
 		}
@@ -274,6 +291,31 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		doneMs := time.Now().UnixMilli()
 		_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, turnStatus, nil, &doneMs, &code, &cleanMsg)
 
+		idleStatus := "idle"
+		a.mu.Lock()
+		fromStatus := "running"
+		if a.awaitingApproval {
+			fromStatus = "awaiting_approval"
+		}
+		a.awaitingApproval = false
+		a.mu.Unlock()
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID:    a.sessionID,
+			TurnID:       op.turnID,
+			OpID:         op.opID,
+			Type:         "session.state_changed",
+			UpdateStatus: &idleStatus,
+			ClearTurnID:  true,
+			Payload: map[string]any{
+				"from":   fromStatus,
+				"to":     "idle",
+				"reason": turnStatus,
+			},
+		})
+		a.mu.Lock()
+		a.activeTurnID = ""
+		a.activeCancel = nil
+		a.mu.Unlock()
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 			SessionID: a.sessionID,
 			TurnID:    op.turnID,
@@ -283,20 +325,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				"code":      code,
 				"message":   cleanMsg,
 				"retryable": retryable,
-			},
-		})
-		idleStatus := "idle"
-		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-			SessionID:    a.sessionID,
-			TurnID:       op.turnID,
-			OpID:         op.opID,
-			Type:         "session.state_changed",
-			UpdateStatus: &idleStatus,
-			ClearTurnID:  true,
-			Payload: map[string]any{
-				"from":   "running",
-				"to":     "idle",
-				"reason": turnStatus,
 			},
 		})
 	}
@@ -665,16 +693,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		if len(toolCalls) == 0 {
 			doneMs := time.Now().UnixMilli()
 			_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, "completed", nil, &doneMs, nil, nil)
-			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-				SessionID: a.sessionID,
-				TurnID:    op.turnID,
-				OpID:      op.opID,
-				Type:      "turn.completed",
-				Payload: map[string]any{
-					"durationMs": time.Since(turnStart).Milliseconds(),
-					"finalText":  finalText,
-				},
-			})
 			idleStatus := "idle"
 			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 				SessionID:    a.sessionID,
@@ -687,6 +705,20 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 					"from":   "running",
 					"to":     "idle",
 					"reason": "turn_completed",
+				},
+			})
+			a.mu.Lock()
+			a.activeTurnID = ""
+			a.activeCancel = nil
+			a.mu.Unlock()
+			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    op.turnID,
+				OpID:      op.opID,
+				Type:      "turn.completed",
+				Payload: map[string]any{
+					"durationMs": time.Since(turnStart).Milliseconds(),
+					"finalText":  finalText,
 				},
 			})
 			return
@@ -814,6 +846,9 @@ func (a *sessionActor) handleToolCall(
 		})
 
 		awaitStatus := "awaiting_approval"
+		a.mu.Lock()
+		a.awaitingApproval = true
+		a.mu.Unlock()
 		_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, awaitStatus, nil, nil, nil, nil)
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 			SessionID:    a.sessionID,
@@ -866,6 +901,9 @@ func (a *sessionActor) handleToolCall(
 			return llm.Message{}, true
 		}
 
+		a.mu.Lock()
+		a.awaitingApproval = false
+		a.mu.Unlock()
 		runStatus := "running"
 		_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, runStatus, nil, nil, nil, nil)
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
@@ -970,6 +1008,9 @@ func (a *sessionActor) handleToolCall(
 		Payload:   completedPayload,
 	})
 
+	if a.daemon.redactor != nil && len(outputJSON) > 0 {
+		outputJSON = a.daemon.redactor.RedactJSON(outputJSON)
+	}
 	return toolResultMessage(tc, outputJSON, !ok), false
 }
 
@@ -1002,7 +1043,8 @@ func (a *sessionActor) executeRunnerTool(
 				return b, nil, false, "invalid fs_list args", false, false
 			}
 		}
-		if strings.TrimSpace(params.Path) == "" {
+		params.Path = strings.TrimSpace(params.Path)
+		if params.Path == "" {
 			params.Path = "."
 		}
 		callCtx, cancel := context.WithTimeout(turnCtx, 15*time.Second)
@@ -1024,6 +1066,7 @@ func (a *sessionActor) executeRunnerTool(
 			b, _ := json.Marshal(map[string]any{"error": err.Error()})
 			return b, nil, false, "invalid fs_read args", false, false
 		}
+		params.Path = strings.TrimSpace(params.Path)
 		callCtx, cancel := context.WithTimeout(turnCtx, 15*time.Second)
 		res, err := runner.FSRead(callCtx, params)
 		cancel()

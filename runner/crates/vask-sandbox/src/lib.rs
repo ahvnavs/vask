@@ -105,9 +105,7 @@ pub struct PreparedSandbox {
     #[cfg(target_os = "linux")]
     clone3_enosys_bpf: Option<seccompiler::BpfProgram>,
     #[cfg(target_os = "linux")]
-    git_ro_bind_mount: Option<CString>,
-    #[cfg(target_os = "linux")]
-    git_remount_flags: libc::c_ulong,
+    git_ro_bind_mounts: Vec<(CString, libc::c_ulong)>,
     #[cfg(target_os = "linux")]
     uid_map_line: CString,
     #[cfg(target_os = "linux")]
@@ -130,13 +128,12 @@ impl PreparedSandbox {
             return Err(io::Error::last_os_error());
         }
 
-        // 2. If user+mount namespace `.git` read-only bind mount is enabled, apply it before Landlock.
-        if let Some(git_cstr) = &self.git_ro_bind_mount {
+        // 2. If user+mount namespace `.git` read-only bind mounts are enabled, apply before Landlock.
+        if !self.git_ro_bind_mounts.is_empty() {
             // SAFETY: Uses only raw syscalls (`unshare`, `open`, `write`, `close`, `mount`).
             unsafe {
-                apply_git_ro_bind_mount(
-                    git_cstr,
-                    self.git_remount_flags,
+                apply_git_ro_bind_mounts(
+                    &self.git_ro_bind_mounts,
                     &self.uid_map_line,
                     &self.gid_map_line,
                 )?;
@@ -350,34 +347,13 @@ pub fn prepare_sandbox(
             (None, None)
         };
 
-        let mut git_remount_flags: libc::c_ulong = 0;
-        let git_ro_bind_mount = if config.profile == ExecSandboxProfile::WorkspaceWrite
+        let git_ro_bind_mounts = if config.profile == ExecSandboxProfile::WorkspaceWrite
             && !config.allow_git_write
             && probe.capabilities.git_read_only_protected
         {
-            let git_path = config.workspace_root.join(".git");
-            match std::fs::symlink_metadata(&git_path) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        return Err(SandboxPrepareError::Setup(
-                            "refusing .git RO bind mount over symlink".to_string(),
-                        ));
-                    }
-                    git_remount_flags = statvfs_preserved_mount_flags(&git_path);
-                    use std::os::unix::ffi::OsStrExt;
-                    let cstr = CString::new(git_path.as_os_str().as_bytes())
-                        .map_err(|_| SandboxPrepareError::Setup("NUL in .git path".to_string()))?;
-                    Some(cstr)
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => {
-                    return Err(SandboxPrepareError::Setup(format!(
-                        "cannot stat .git before mount: {e}"
-                    )));
-                }
-            }
+            collect_git_ro_mounts(&config.workspace_root)?
         } else {
-            None
+            Vec::new()
         };
 
         // SAFETY: `geteuid()` and `getegid()` are always safe integer queries.
@@ -392,8 +368,7 @@ pub fn prepare_sandbox(
             landlock_fd,
             bpf_program,
             clone3_enosys_bpf,
-            git_ro_bind_mount,
-            git_remount_flags,
+            git_ro_bind_mounts,
             uid_map_line,
             gid_map_line,
             sanitized_env,
@@ -469,11 +444,13 @@ fn statvfs_preserved_mount_flags(path: &Path) -> libc::c_ulong {
     let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
         return 0;
     };
-    let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `c_path` is NUL-terminated and `vfs` is a valid mutable `libc::statvfs`.
-    if unsafe { libc::statvfs(c_path.as_ptr(), std::ptr::addr_of_mut!(vfs)) } != 0 {
+    let mut vfs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c_path` is NUL-terminated and `vfs` points to writable `libc::statvfs` storage.
+    if unsafe { libc::statvfs(c_path.as_ptr(), vfs.as_mut_ptr()) } != 0 {
         return 0;
     }
+    // SAFETY: `statvfs` succeeded and initialized `vfs`.
+    let vfs = unsafe { vfs.assume_init() };
     let f = vfs.f_flag;
     let mut flags: libc::c_ulong = 0;
     if (f & libc::ST_NOSUID) != 0 {
@@ -632,9 +609,86 @@ fn add_path_rule_if_exists(
 }
 
 #[cfg(target_os = "linux")]
-unsafe fn apply_git_ro_bind_mount(
-    git_cstr: &CString,
-    preserved_flags: libc::c_ulong,
+fn collect_git_ro_mounts(
+    workspace_root: &Path,
+) -> Result<Vec<(CString, libc::c_ulong)>, SandboxPrepareError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut mounts = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![workspace_root.to_path_buf()];
+    const MAX_DIRS_TO_SCAN: usize = 8192;
+    let mut scanned = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        scanned += 1;
+        if scanned > MAX_DIRS_TO_SCAN {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                if name == ".git" {
+                    return Err(SandboxPrepareError::Setup(
+                        "refusing .git RO bind mount over symlink".to_string(),
+                    ));
+                }
+                continue;
+            }
+            if name == ".git" {
+                if seen.insert(path.clone()) {
+                    let flags = statvfs_preserved_mount_flags(&path);
+                    let cstr = CString::new(path.as_os_str().as_bytes())
+                        .map_err(|_| SandboxPrepareError::Setup("NUL in .git path".to_string()))?;
+                    mounts.push((cstr, flags));
+                }
+                // If .git is a gitfile (`gitdir: ...`) pointing inside workspace_root, protect that target too.
+                if meta.is_file()
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                    && let Some(raw_gitdir) = text
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("gitdir:"))
+                        .map(str::trim)
+                    && !raw_gitdir.is_empty()
+                {
+                    let cand = if Path::new(raw_gitdir).is_absolute() {
+                        PathBuf::from(raw_gitdir)
+                    } else {
+                        dir.join(raw_gitdir)
+                    };
+                    if let Ok(canon_gitdir) = std::fs::canonicalize(&cand)
+                        && canon_gitdir.starts_with(workspace_root)
+                        && seen.insert(canon_gitdir.clone())
+                    {
+                        let flags = statvfs_preserved_mount_flags(&canon_gitdir);
+                        let cstr =
+                            CString::new(canon_gitdir.as_os_str().as_bytes()).map_err(|_| {
+                                SandboxPrepareError::Setup("NUL in gitdir path".to_string())
+                            })?;
+                        mounts.push((cstr, flags));
+                    }
+                }
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+
+    Ok(mounts)
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn apply_git_ro_bind_mounts(
+    mounts: &[(CString, libc::c_ulong)],
     uid_map_line: &CString,
     gid_map_line: &CString,
 ) -> io::Result<()> {
@@ -657,26 +711,32 @@ unsafe fn apply_git_ro_bind_mount(
             std::ptr::null(),
         );
 
-        if libc::mount(
-            git_cstr.as_ptr(),
-            git_cstr.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND | libc::MS_REC,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        for (git_cstr, preserved_flags) in mounts {
+            if libc::mount(
+                git_cstr.as_ptr(),
+                git_cstr.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
 
-        if libc::mount(
-            std::ptr::null(),
-            git_cstr.as_ptr(),
-            std::ptr::null(),
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | libc::MS_REC | preserved_flags,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(io::Error::last_os_error());
+            if libc::mount(
+                std::ptr::null(),
+                git_cstr.as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND
+                    | libc::MS_REMOUNT
+                    | libc::MS_RDONLY
+                    | libc::MS_REC
+                    | *preserved_flags,
+                std::ptr::null(),
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
         }
     }
     Ok(())
@@ -753,6 +813,7 @@ fn probe_user_mount_namespace() -> bool {
         return false;
     };
 
+    let probe_mounts = [(dir_cstr, preserved_flags)];
     // SAFETY: `fork()` in a probe child that performs only raw syscalls and `_exit`.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -761,9 +822,7 @@ fn probe_user_mount_namespace() -> bool {
     }
     if pid == 0 {
         // SAFETY: Child performs only raw syscalls then `_exit`.
-        let ok = unsafe {
-            apply_git_ro_bind_mount(&dir_cstr, preserved_flags, &uid_line, &gid_line).is_ok()
-        };
+        let ok = unsafe { apply_git_ro_bind_mounts(&probe_mounts, &uid_line, &gid_line).is_ok() };
         unsafe {
             libc::_exit(if ok { 0 } else { 1 });
         }
@@ -900,9 +959,13 @@ pub fn build_exec_seccomp_bpf(deny_network: bool) -> Result<seccompiler::BpfProg
     // Block privilege escalation, mount/namespace manipulation, kernel/observability/keyring syscalls.
     let blocked_syscalls = [
         libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
         libc::SYS_kexec_load,
+        libc::SYS_kexec_file_load,
         libc::SYS_init_module,
         libc::SYS_finit_module,
+        libc::SYS_delete_module,
         libc::SYS_reboot,
         libc::SYS_swapon,
         libc::SYS_swapoff,
@@ -915,10 +978,20 @@ pub fn build_exec_seccomp_bpf(deny_network: bool) -> Result<seccompiler::BpfProg
         libc::SYS_capset,
         libc::SYS_mount,
         libc::SYS_umount2,
+        libc::SYS_fsopen,
+        libc::SYS_fsconfig,
+        libc::SYS_fsmount,
+        libc::SYS_move_mount,
+        libc::SYS_open_tree,
+        libc::SYS_fspick,
         libc::SYS_pivot_root,
         libc::SYS_chroot,
         libc::SYS_unshare,
         libc::SYS_setns,
+        libc::SYS_userfaultfd,
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
         libc::SYS_bpf,
         libc::SYS_perf_event_open,
         libc::SYS_keyctl,
@@ -930,6 +1003,7 @@ pub fn build_exec_seccomp_bpf(deny_network: bool) -> Result<seccompiler::BpfProg
     }
 
     // Block clone(2) when creating new namespaces.
+    const CLONE_NEWTIME_BIT: u64 = 0x0000_0080;
     let ns_flags = [
         libc::CLONE_NEWNS as u64,
         libc::CLONE_NEWUTS as u64,
@@ -938,6 +1012,7 @@ pub fn build_exec_seccomp_bpf(deny_network: bool) -> Result<seccompiler::BpfProg
         libc::CLONE_NEWPID as u64,
         libc::CLONE_NEWNET as u64,
         libc::CLONE_NEWCGROUP as u64,
+        CLONE_NEWTIME_BIT,
     ];
     let mut clone_rules = Vec::with_capacity(ns_flags.len());
     for flag in ns_flags {

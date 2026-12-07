@@ -142,6 +142,13 @@ func (d *Daemon) TrackSecret(secret string) {
 	}
 }
 
+func (d *Daemon) RedactString(s string) string {
+	if d.redactor != nil {
+		return d.redactor.Redact(s)
+	}
+	return s
+}
+
 func (d *Daemon) webStatus() ipc.WebStatusResult {
 	d.webMu.Lock()
 	srv := d.webSrv

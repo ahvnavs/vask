@@ -354,6 +354,16 @@ func mergeTOMLFile(cfg *Config, path, workspaceRoot string, isWorkspace bool) er
 
 	for name, p := range raw.Profiles {
 		existing := cfg.Profiles[name]
+		wasLocalOnly := existing.LocalOnly
+		if isWorkspace && (wasLocalOnly || strings.EqualFold(name, "local-only")) {
+			if meta.IsDefined("profiles", name, "local_only") && !p.LocalOnly {
+				return fmt.Errorf("workspace .vask.toml cannot disable local_only on profile %q", name)
+			}
+			if meta.IsDefined("profiles", name, "provider") && strings.TrimSpace(p.Provider) != "" &&
+				!strings.EqualFold(strings.TrimSpace(p.Provider), string(llm.ProviderOpenAICompat)) {
+				return fmt.Errorf("workspace .vask.toml cannot set cloud provider %q on local_only profile %q", p.Provider, name)
+			}
+		}
 		if meta.IsDefined("profiles", name, "provider") {
 			existing.Provider = strings.TrimSpace(p.Provider)
 		}

@@ -29,12 +29,12 @@ import (
 var staticFS embed.FS
 
 const (
-	sessionCookieName    = "vask_session"
-	maxJSONBodyBytes     = 1 * 1024 * 1024
-	loginCodeTTL         = 5 * time.Minute
-	maxActiveLoginCodes  = 16
-	wsPingInterval       = 20 * time.Second
-	DefaultWebAddr       = "127.0.0.1:8787"
+	sessionCookieName   = "vask_session"
+	maxJSONBodyBytes    = 1 * 1024 * 1024
+	loginCodeTTL        = 5 * time.Minute
+	maxActiveLoginCodes = 16
+	wsPingInterval      = 20 * time.Second
+	DefaultWebAddr      = "127.0.0.1:8787"
 )
 
 // StatusInfo describes daemon readiness exposed to authenticated Web UI clients.
@@ -65,6 +65,7 @@ type Backend interface {
 	ListMCP(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, *ipc.RPCError)
 	ReloadMCP(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, *ipc.RPCError)
 	TrackSecret(secret string)
+	RedactString(s string) string
 }
 
 // Config configures the embedded Web UI HTTP/WebSocket server.
@@ -226,20 +227,37 @@ func writeTokenFile(tokenPath, token string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(tokenPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	tmp, err := os.CreateTemp(dir, ".tmp-web-token-*")
 	if err != nil {
 		return err
 	}
-	_, writeErr := io.WriteString(f, token+"\n")
-	chmodErr := f.Chmod(0o600)
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
 	}
-	if chmodErr != nil {
-		return chmodErr
+	if _, err := io.WriteString(tmp, token+"\n"); err != nil {
+		_ = tmp.Close()
+		return err
 	}
-	return closeErr
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, tokenPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // Addr returns the bound TCP address (host:port).
@@ -481,10 +499,11 @@ func (s *Server) requireAuth(next func(http.ResponseWriter, *http.Request)) http
 			writeJSONError(w, http.StatusUnauthorized, ipc.CodeUnauthorizedPeer, "authentication required")
 			return
 		}
-		// Enforce Origin check on state-changing requests when authenticated via browser cookie.
+		// Enforce non-empty same-origin Origin on state-changing requests when authenticated via browser cookie.
 		if authMethod == "cookie" && r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if origin := r.Header.Get("Origin"); origin != "" && !isSameOrigin(r, origin) {
-				writeJSONError(w, http.StatusForbidden, ipc.CodeUnauthorizedPeer, "cross-origin request rejected")
+			origin := r.Header.Get("Origin")
+			if origin == "" || !isSameOrigin(r, origin) {
+				writeJSONError(w, http.StatusForbidden, ipc.CodeUnauthorizedPeer, "cross-origin or missing Origin request rejected")
 				return
 			}
 		}
@@ -529,7 +548,13 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !isSameOrigin(r, origin) {
+	origin := r.Header.Get("Origin")
+	if _, err := r.Cookie(sessionCookieName); err == nil {
+		if origin == "" || !isSameOrigin(r, origin) {
+			writeJSONError(w, http.StatusForbidden, ipc.CodeUnauthorizedPeer, "cross-origin or missing Origin logout rejected")
+			return
+		}
+	} else if origin != "" && !isSameOrigin(r, origin) {
 		writeJSONError(w, http.StatusForbidden, ipc.CodeUnauthorizedPeer, "cross-origin logout rejected")
 		return
 	}
@@ -563,7 +588,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workspaceRoot")
 	res, rpcErr := s.backend.ListModels(r.Context(), ipc.ModelsListParams{WorkspaceRoot: ws})
 	if rpcErr != nil {
-		writeRPCError(w, rpcErr)
+		s.writeRPCError(w, rpcErr)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -577,7 +602,7 @@ func (s *Server) handleMCPList(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("workspaceRoot")
 	res, rpcErr := s.backend.ListMCP(r.Context(), ipc.MCPListParams{WorkspaceRoot: ws})
 	if rpcErr != nil {
-		writeRPCError(w, rpcErr)
+		s.writeRPCError(w, rpcErr)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -597,7 +622,7 @@ func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
 	}
 	res, rpcErr := s.backend.ReloadMCP(r.Context(), params)
 	if rpcErr != nil {
-		writeRPCError(w, rpcErr)
+		s.writeRPCError(w, rpcErr)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -618,7 +643,7 @@ func (s *Server) handleSessionsRoot(w http.ResponseWriter, r *http.Request) {
 			Status: status,
 		})
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -638,7 +663,7 @@ func (s *Server) handleSessionsRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		res, rpcErr := s.backend.CreateSession(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusCreated, res)
@@ -673,7 +698,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		}
 		res, rpcErr := s.backend.AttachSessionSnapshot(r.Context(), sessionID, afterSeq)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -698,7 +723,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		}
 		res, rpcErr := s.backend.SubmitTurn(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusAccepted, res)
@@ -716,7 +741,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		params.SessionID = sessionID
 		res, rpcErr := s.backend.CancelTurn(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -735,7 +760,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		params.ApprovalID = parts[2]
 		res, rpcErr := s.backend.DecideApproval(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -756,7 +781,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 			MaxBytes:  maxBytes,
 		})
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -774,7 +799,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		params.SessionID = sessionID
 		res, rpcErr := s.backend.SessionCompact(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -792,7 +817,7 @@ func (s *Server) handleSessionPath(w http.ResponseWriter, r *http.Request) {
 		params.SessionID = sessionID
 		res, rpcErr := s.backend.SessionRewind(r.Context(), params)
 		if rpcErr != nil {
-			writeRPCError(w, rpcErr)
+			s.writeRPCError(w, rpcErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
@@ -837,7 +862,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	sub, rpcErr := s.backend.SubscribeSession(s.ctx, sessionID, afterSeq)
 	if rpcErr != nil {
-		writeRPCError(w, rpcErr)
+		s.writeRPCError(w, rpcErr)
 		return
 	}
 
@@ -855,9 +880,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wsConns[wc] = struct{}{}
+	s.wg.Add(1)
 	s.wsMu.Unlock()
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer func() {
@@ -987,7 +1012,19 @@ func (s *Server) serveWebSocketSession(wc *wsConn, sub *store.Subscription) {
 	}
 }
 
+func hasJSONContentType(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return false
+	}
+	mediaType, _, _ := strings.Cut(ct, ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "application/json")
+}
+
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	if !hasJSONContentType(r) {
+		return errors.New("Content-Type must be application/json")
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
@@ -1007,6 +1044,9 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) err
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return nil
+	}
+	if !hasJSONContentType(r) {
+		return errors.New("Content-Type must be application/json")
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return fmt.Errorf("invalid JSON body: %w", err)
@@ -1035,7 +1075,7 @@ func writeJSONError(w http.ResponseWriter, status, code int, message string) {
 	})
 }
 
-func writeRPCError(w http.ResponseWriter, rpcErr *ipc.RPCError) {
+func (s *Server) writeRPCError(w http.ResponseWriter, rpcErr *ipc.RPCError) {
 	status := http.StatusInternalServerError
 	switch rpcErr.Code {
 	case ipc.CodeSessionNotFound:
@@ -1055,5 +1095,9 @@ func writeRPCError(w http.ResponseWriter, rpcErr *ipc.RPCError) {
 	case ipc.CodeSandboxUnavailable:
 		status = http.StatusServiceUnavailable
 	}
-	writeJSONError(w, status, rpcErr.Code, rpcErr.Message)
+	msg := rpcErr.Message
+	if s.backend != nil {
+		msg = s.backend.RedactString(msg)
+	}
+	writeJSONError(w, status, rpcErr.Code, msg)
 }

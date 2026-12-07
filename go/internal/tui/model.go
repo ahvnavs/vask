@@ -38,8 +38,8 @@ type Options struct {
 
 // Async tea.Msg types emitted by tea.Cmd workers.
 type (
-	EventMsg        struct{ Event ipc.EventEmittedParams }
-	StreamClosedMsg struct{}
+	EventMsg         struct{ Event ipc.EventEmittedParams }
+	StreamClosedMsg  struct{}
 	TurnSubmittedMsg struct {
 		Result *ipc.TurnSubmitResult
 		Err    error

@@ -466,8 +466,10 @@
         break;
 
       case "security.warning":
-        el.sandboxBadge.textContent = "DEGRADED";
-        el.sandboxBadge.className = "badge badge-danger";
+        if (p.code === "DEGRADED_SANDBOX" || p.code === "SANDBOX_VIOLATION") {
+          el.sandboxBadge.textContent = "DEGRADED";
+          el.sandboxBadge.className = "badge badge-danger";
+        }
         state.entries.push({
           kind: "warning",
           text: `[${p.code || "SECURITY"}] ${p.message || ""}`,
@@ -745,11 +747,16 @@
       reloadBtn.className = "btn btn-ghost btn-sm";
       reloadBtn.textContent = "Reload MCP";
       reloadBtn.addEventListener("click", async () => {
-        await apiFetch("/api/mcp/reload", {
-          method: "POST",
-          body: JSON.stringify({ workspaceRoot: state.activeSession ? state.activeSession.workspaceRoot : "" }),
-        });
-        loadModelsAndMCPDrawer();
+        try {
+          await apiFetch("/api/mcp/reload", {
+            method: "POST",
+            body: JSON.stringify({ workspaceRoot: state.activeSession ? state.activeSession.workspaceRoot : "" }),
+          });
+          loadModelsAndMCPDrawer();
+        } catch (err) {
+          state.entries.push({ kind: "error", text: `MCP reload failed: ${err.message}` });
+          renderTranscript();
+        }
       });
       mcpRow.appendChild(mcpHdr);
       mcpRow.appendChild(reloadBtn);
@@ -817,19 +824,24 @@
 
   el.newSessionForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const res = await apiFetch("/api/sessions", {
-      method: "POST",
-      body: JSON.stringify({
-        workspaceRoot: el.newWsInput.value.trim(),
-        title: el.newTitleInput.value.trim(),
-        providerProfile: el.newProfileSelect.value,
-        model: el.newModelInput.value.trim(),
-        approvalPolicy: el.newApprovalSelect.value,
-      }),
-    });
-    el.newTitleInput.value = "";
-    await refreshSessions();
-    selectSession(res.sessionId);
+    try {
+      const res = await apiFetch("/api/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          workspaceRoot: el.newWsInput.value.trim(),
+          title: el.newTitleInput.value.trim(),
+          providerProfile: el.newProfileSelect.value,
+          model: el.newModelInput.value.trim(),
+          approvalPolicy: el.newApprovalSelect.value,
+        }),
+      });
+      el.newTitleInput.value = "";
+      await refreshSessions();
+      selectSession(res.sessionId);
+    } catch (err) {
+      state.entries.push({ kind: "error", text: `Create session failed: ${err.message}` });
+      renderTranscript();
+    }
   });
 
   el.composerForm.addEventListener("submit", async (e) => {
@@ -837,10 +849,16 @@
     const prompt = el.promptInput.value.trim();
     if (!prompt || !state.activeSessionId) return;
     el.promptInput.value = "";
-    await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/turns`, {
-      method: "POST",
-      body: JSON.stringify({ prompt }),
-    });
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/turns`, {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      });
+    } catch (err) {
+      el.promptInput.value = prompt;
+      state.entries.push({ kind: "error", text: `Submit turn failed: ${err.message}` });
+      renderTranscript();
+    }
   });
 
   el.promptInput.addEventListener("keydown", (e) => {
@@ -852,10 +870,15 @@
 
   el.cancelTurnBtn.addEventListener("click", async () => {
     if (!state.activeSessionId) return;
-    await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/cancel`, {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch (err) {
+      state.entries.push({ kind: "error", text: `Cancel failed: ${err.message}` });
+      renderTranscript();
+    }
   });
 
   el.approveOnceBtn.addEventListener("click", () => decideApproval("allow_once").catch(() => {}));

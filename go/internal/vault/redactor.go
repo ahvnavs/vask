@@ -17,7 +17,7 @@ var (
 		regexp.MustCompile(`AIza[0-9A-Za-z_-]{20,}`),
 		regexp.MustCompile(`gh[pousr]_[A-Za-z0-9_]{20,}`),
 	}
-	bearerPattern = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?bearer\s+|bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
+	bearerPattern  = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?bearer\s+|bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
 	envPassPattern = regexp.MustCompile(`(VASK_VAULT_PASSPHRASE\s*=\s*)([^\s"']+)`)
 )
 
@@ -58,10 +58,10 @@ func (r *Redactor) Track(secret string) {
 }
 
 // UntrackAll clears all dynamically tracked secret values (e.g., on vault lock).
-//Wait: keeping tracked secrets or clearing? Wait: if a vault locks while a turn error
-//still mentions an older key, actually keeping tracked hashes or clearing?
-//Let's provide ResetSecrets if needed, though keeping known secret patterns during daemon
-//lifetime prevents post-lock leakage; we don't store plaintext secrets outside Redactor or we can clear on Close.
+// Wait: keeping tracked secrets or clearing? Wait: if a vault locks while a turn error
+// still mentions an older key, actually keeping tracked hashes or clearing?
+// Let's provide ResetSecrets if needed, though keeping known secret patterns during daemon
+// lifetime prevents post-lock leakage; we don't store plaintext secrets outside Redactor or we can clear on Close.
 func (r *Redactor) Clear() {
 	if r == nil {
 		return

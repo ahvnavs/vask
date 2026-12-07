@@ -365,4 +365,30 @@ func TestV03Phase1WebGatewayFSListAndEndToEndFlow(t *testing.T) {
 	if leakCount != 0 {
 		t.Fatalf("web token leaked into %d SQLite event row(s)", leakCount)
 	}
+
+	// 10. Second vaskd startup against the same socket path must fail on flock without
+	// removing web.token or the live daemon's UDS socket.
+	tokenBefore, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("read web.token before second daemon attempt: %v", err)
+	}
+	if _, err := New(context.Background(), Config{
+		SocketPath:           sockPath,
+		DataDir:              dataDir,
+		ConfigDir:            cfgDir,
+		RunnerBin:            runnerBin,
+		AllowDegradedSandbox: false,
+		WebAddr:              "127.0.0.1:0",
+		HasWebAddr:           true,
+		WebTokenPath:         tokenPath,
+	}); err == nil {
+		t.Fatalf("expected second daemon.New against same socket path to fail on flock")
+	}
+	tokenAfter, err := os.ReadFile(tokenPath)
+	if err != nil || string(tokenAfter) != string(tokenBefore) {
+		t.Fatalf("expected web.token preserved on failed second daemon start (err=%v)", err)
+	}
+	if _, err := os.Stat(sockPath); err != nil {
+		t.Fatalf("expected live daemon socket preserved on failed second daemon start: %v", err)
+	}
 }

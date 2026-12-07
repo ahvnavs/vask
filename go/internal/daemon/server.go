@@ -87,6 +87,7 @@ type Daemon struct {
 
 	listener         net.Listener
 	lockFile         *os.File
+	ownsSocket       bool
 	pidPath          string
 	defaultWorkspace string
 
@@ -109,12 +110,34 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		cfg.RunnerBin = ResolveRunnerBinary()
 	}
 
+	sockDir := filepath.Dir(cfg.SocketPath)
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create socket dir %q: %w", sockDir, err)
+	}
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		return nil, fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
+	}
+	lockPath := cfg.SocketPath + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open socket lock %q: %w", lockPath, err)
+	}
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lf.Close()
+		return nil, fmt.Errorf("another vaskd instance holds %q: %w", lockPath, err)
+	}
+	releaseLock := func() {
+		_ = unix.Flock(int(lf.Fd()), unix.LOCK_UN)
+		_ = lf.Close()
+	}
+
 	ctx, cancel := context.WithCancel(parentCtx)
 
 	red := vault.NewRedactor()
 	vlt, err := vault.Open(cfg.ConfigDir, red)
 	if err != nil {
 		cancel()
+		releaseLock()
 		return nil, fmt.Errorf("open vault: %w", err)
 	}
 
@@ -123,6 +146,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 	if err != nil {
 		_ = vlt.Close()
 		cancel()
+		releaseLock()
 		return nil, fmt.Errorf("open store: %w", err)
 	}
 
@@ -130,6 +154,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		_ = st.Close()
 		_ = vlt.Close()
 		cancel()
+		releaseLock()
 		return nil, fmt.Errorf("recover interrupted state: %w", err)
 	}
 
@@ -150,6 +175,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		violationCh:          make(chan violationNotice, 64),
 		sessions:             make(map[string]*sessionActor),
 		clients:              make(map[*clientConn]struct{}),
+		lockFile:             lf,
 		defaultWorkspace:     wd,
 	}
 
@@ -169,6 +195,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		_ = st.Close()
 		_ = vlt.Close()
 		cancel()
+		releaseLock()
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 
@@ -182,6 +209,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 			_ = st.Close()
 			_ = vlt.Close()
 			cancel()
+			releaseLock()
 			return nil, fmt.Errorf("start web server: %w", werr)
 		}
 		d.webSrv = webSrv
@@ -293,24 +321,27 @@ func (d *Daemon) SocketPath() string {
 // ListenAndServe binds the 0600 Unix domain socket with PID/flock protection and serves
 // until ctx is cancelled or Close is called.
 func (d *Daemon) ListenAndServe() error {
-	sockDir := filepath.Dir(d.cfg.SocketPath)
-	if err := os.MkdirAll(sockDir, 0o700); err != nil {
-		return fmt.Errorf("create socket dir %q: %w", sockDir, err)
-	}
-	if err := os.Chmod(sockDir, 0o700); err != nil {
-		return fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
-	}
+	if d.lockFile == nil {
+		sockDir := filepath.Dir(d.cfg.SocketPath)
+		if err := os.MkdirAll(sockDir, 0o700); err != nil {
+			return fmt.Errorf("create socket dir %q: %w", sockDir, err)
+		}
+		if err := os.Chmod(sockDir, 0o700); err != nil {
+			return fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
+		}
 
-	lockPath := d.cfg.SocketPath + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("open socket lock %q: %w", lockPath, err)
+		lockPath := d.cfg.SocketPath + ".lock"
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return fmt.Errorf("open socket lock %q: %w", lockPath, err)
+		}
+		if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			_ = lf.Close()
+			return fmt.Errorf("another vaskd instance holds %q: %w", lockPath, err)
+		}
+		d.lockFile = lf
 	}
-	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = lf.Close()
-		return fmt.Errorf("another vaskd instance holds %q: %w", lockPath, err)
-	}
-	d.lockFile = lf
+	d.ownsSocket = true
 
 	// Remove stale socket file now that we hold the exclusive flock.
 	if err := os.Remove(d.cfg.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -404,15 +435,18 @@ func (d *Daemon) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	if d.cfg.SocketPath != "" {
-		_ = os.Remove(d.cfg.SocketPath)
-	}
-	if d.pidPath != "" {
-		_ = os.Remove(d.pidPath)
+	if d.ownsSocket {
+		if d.cfg.SocketPath != "" {
+			_ = os.Remove(d.cfg.SocketPath)
+		}
+		if d.pidPath != "" {
+			_ = os.Remove(d.pidPath)
+		}
 	}
 	if d.lockFile != nil {
 		_ = unix.Flock(int(d.lockFile.Fd()), unix.LOCK_UN)
 		_ = d.lockFile.Close()
+		d.lockFile = nil
 	}
 	return errors.Join(errs...)
 }
@@ -1415,9 +1449,16 @@ func (d *Daemon) createSession(ctx context.Context, params ipc.SessionCreatePara
 	}
 
 	profile, model := d.resolveSessionDefaults(ctx, cfg, params.ProviderProfile, params.Model)
-	approval := strings.TrimSpace(params.ApprovalPolicy)
-	if approval == "" {
+	approval := strings.ToLower(strings.TrimSpace(params.ApprovalPolicy))
+	switch approval {
+	case "":
 		approval = cfg.ApprovalMode
+	case "ask", "tiered-default":
+		approval = "ask"
+	case "auto", "workspace-write":
+		approval = "auto"
+	default:
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("invalid approvalPolicy %q (expected ask, tiered-default, auto, or workspace-write)", params.ApprovalPolicy))
 	}
 
 	sess, err := d.store.CreateSession(ctx, store.CreateSessionParams{

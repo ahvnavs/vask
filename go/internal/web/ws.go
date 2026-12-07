@@ -18,18 +18,18 @@ import (
 )
 
 const (
-	wsGUID            = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	maxWSReadPayload  = 1 * 1024 * 1024 // 1 MiB
-	wsWriteTimeout    = 10 * time.Second
-	wsCloseNormal     = 1000
-	wsClosePolicy     = 1008
-	wsCloseMsgTooBig  = 1009
-	wsOpContinuation  = 0x0
-	wsOpText          = 0x1
-	wsOpBinary        = 0x2
-	wsOpClose         = 0x8
-	wsOpPing          = 0x9
-	wsOpPong          = 0xA
+	wsGUID           = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	maxWSReadPayload = 1 * 1024 * 1024 // 1 MiB
+	wsWriteTimeout   = 10 * time.Second
+	wsCloseNormal    = 1000
+	wsClosePolicy    = 1008
+	wsCloseMsgTooBig = 1009
+	wsOpContinuation = 0x0
+	wsOpText         = 0x1
+	wsOpBinary       = 0x2
+	wsOpClose        = 0x8
+	wsOpPing         = 0x9
+	wsOpPong         = 0xA
 )
 
 var (

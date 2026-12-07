@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -59,6 +60,9 @@ type sessionState struct {
 	waiters        map[string]chan turnOutcome
 	finished       map[string]turnOutcome
 	turnCancels    map[string]context.CancelFunc
+	seenApprovals  map[string]bool
+	permCancels    map[string]context.CancelFunc
+	permTurns      map[string]string
 	replayDone     chan struct{}
 	replayOnce     sync.Once
 }
@@ -72,6 +76,9 @@ func newSessionState(sessionID, workspaceRoot string, replayCutoff int64) *sessi
 		waiters:       make(map[string]chan turnOutcome),
 		finished:      make(map[string]turnOutcome),
 		turnCancels:   make(map[string]context.CancelFunc),
+		seenApprovals: make(map[string]bool),
+		permCancels:   make(map[string]context.CancelFunc),
+		permTurns:     make(map[string]string),
 		replayDone:    make(chan struct{}),
 	}
 }
@@ -595,7 +602,8 @@ func (s *Server) handleSessionLoad(req *ipc.Frame) {
 		return
 	}
 
-	st := newSessionState(params.SessionID, params.Cwd, snap.LastSeq)
+	st := newSessionState(params.SessionID, params.Cwd, math.MaxInt64)
+	_ = snap
 	s.sessionsMu.Lock()
 	s.sessions[params.SessionID] = st
 	s.sessionsMu.Unlock()
@@ -616,9 +624,10 @@ func (s *Server) handleSessionLoad(req *ipc.Frame) {
 
 	st.mu.Lock()
 	st.replayCutoff = attachRes.LastSeq
+	alreadyCaughtUp := st.lastSeq >= attachRes.LastSeq || attachRes.LastSeq <= 1
 	st.mu.Unlock()
 
-	if attachRes.LastSeq <= 1 {
+	if alreadyCaughtUp {
 		st.markReplayDone()
 	} else {
 		// Wait briefly for replay stream to catch up through attachRes.LastSeq.
@@ -755,6 +764,13 @@ func (s *Server) handleSessionCancelRequest(req *ipc.Frame) {
 }
 
 func (s *Server) cancelSessionTurn(sessionID, turnID string) (*ipc.TurnCancelResult, error) {
+	s.sessionsMu.Lock()
+	st := s.sessions[sessionID]
+	s.sessionsMu.Unlock()
+	if st != nil {
+		st.cancelPermsForTurn(turnID)
+	}
+
 	d, err := s.ensureDaemon(s.ctx)
 	if err != nil {
 		return nil, err
@@ -768,6 +784,38 @@ func (s *Server) cancelSessionTurn(sessionID, turnID string) (*ipc.TurnCancelRes
 	})
 }
 
+func (st *sessionState) cancelPermByApproval(approvalID string) {
+	if approvalID == "" {
+		return
+	}
+	st.mu.Lock()
+	cancel := st.permCancels[approvalID]
+	delete(st.permCancels, approvalID)
+	delete(st.permTurns, approvalID)
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (st *sessionState) cancelPermsForTurn(turnID string) {
+	st.mu.Lock()
+	var toCancel []context.CancelFunc
+	for aid, tid := range st.permTurns {
+		if turnID == "" || tid == turnID {
+			if c := st.permCancels[aid]; c != nil {
+				toCancel = append(toCancel, c)
+			}
+			delete(st.permCancels, aid)
+			delete(st.permTurns, aid)
+		}
+	}
+	st.mu.Unlock()
+	for _, c := range toCancel {
+		c()
+	}
+}
+
 func (s *Server) pumpDaemonEvents(d DaemonClient) {
 	for ev := range d.Events() {
 		s.sessionsMu.Lock()
@@ -779,6 +827,12 @@ func (s *Server) pumpDaemonEvents(d DaemonClient) {
 		s.processSessionEvent(d, st, ev)
 	}
 
+	s.daemonMu.Lock()
+	if s.daemon == d {
+		s.daemon = nil
+	}
+	s.daemonMu.Unlock()
+
 	// Wake any in-flight session/prompt waiters if the daemon stream closes unexpectedly.
 	s.sessionsMu.Lock()
 	states := make([]*sessionState, 0, len(s.sessions))
@@ -788,6 +842,7 @@ func (s *Server) pumpDaemonEvents(d DaemonClient) {
 	s.sessionsMu.Unlock()
 	for _, st := range states {
 		st.markReplayDone()
+		st.cancelPermsForTurn("")
 		st.mu.Lock()
 		for tid, ch := range st.waiters {
 			delete(st.waiters, tid)
@@ -977,7 +1032,16 @@ func (s *Server) processSessionEvent(d DaemonClient, st *sessionState, ev ipc.Ev
 			s.dispatchPermissionRequest(d, st, ev.TurnID, p.ApprovalID, p.CallID, toolName, p.Tier, p.Summary)
 		}
 
+	case "approval.resolved":
+		var p struct {
+			ApprovalID string `json:"approvalId"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			st.cancelPermByApproval(p.ApprovalID)
+		}
+
 	case "turn.completed":
+		st.cancelPermsForTurn(ev.TurnID)
 		st.mu.Lock()
 		st.activeTurnID = ""
 		st.streamedInStep = false
@@ -988,13 +1052,14 @@ func (s *Server) processSessionEvent(d DaemonClient, st *sessionState, ev ipc.Ev
 			st.mu.Unlock()
 			ch <- out
 		} else {
-			if ev.TurnID != "" {
+			if !isReplay && ev.TurnID != "" {
 				st.finished[ev.TurnID] = out
 			}
 			st.mu.Unlock()
 		}
 
 	case "turn.failed":
+		st.cancelPermsForTurn(ev.TurnID)
 		var p struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
@@ -1015,7 +1080,7 @@ func (s *Server) processSessionEvent(d DaemonClient, st *sessionState, ev ipc.Ev
 			st.mu.Unlock()
 			ch <- out
 		} else {
-			if ev.TurnID != "" {
+			if !isReplay && ev.TurnID != "" {
 				st.finished[ev.TurnID] = out
 			}
 			st.mu.Unlock()
@@ -1030,7 +1095,30 @@ func (s *Server) dispatchPermissionRequest(
 	tier int,
 	summary string,
 ) {
-	s.tryGo(func() {
+	if approvalID == "" {
+		return
+	}
+	reqCtx, reqCancel := context.WithCancel(s.ctx)
+	st.mu.Lock()
+	if st.seenApprovals[approvalID] {
+		st.mu.Unlock()
+		reqCancel()
+		return
+	}
+	st.seenApprovals[approvalID] = true
+	st.permCancels[approvalID] = reqCancel
+	st.permTurns[approvalID] = turnID
+	st.mu.Unlock()
+
+	if !s.tryGo(func() {
+		defer func() {
+			reqCancel()
+			st.mu.Lock()
+			delete(st.permCancels, approvalID)
+			delete(st.permTurns, approvalID)
+			st.mu.Unlock()
+		}()
+
 		options := []map[string]any{
 			{
 				"optionId": "allow_once",
@@ -1051,9 +1139,6 @@ func (s *Server) dispatchPermissionRequest(
 			"kind":     "reject_once",
 		})
 
-		reqCtx, reqCancel := context.WithCancel(s.ctx)
-		defer reqCancel()
-
 		var resp struct {
 			OptionID string `json:"optionId"`
 			Outcome  struct {
@@ -1072,6 +1157,9 @@ func (s *Server) dispatchPermissionRequest(
 			},
 			"options": options,
 		}, &resp)
+		if reqCtx.Err() != nil {
+			return
+		}
 
 		decision := "deny"
 		if err == nil {
@@ -1103,7 +1191,13 @@ func (s *Server) dispatchPermissionRequest(
 			ApprovalID: approvalID,
 			Decision:   decision,
 		})
-	})
+	}) {
+		reqCancel()
+		st.mu.Lock()
+		delete(st.permCancels, approvalID)
+		delete(st.permTurns, approvalID)
+		st.mu.Unlock()
+	}
 }
 
 func parseACPPrompt(raw json.RawMessage) (string, []ipc.TurnAttachment, error) {

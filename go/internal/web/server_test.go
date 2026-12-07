@@ -135,6 +135,10 @@ func (f *fakeBackend) TrackSecret(secret string) {
 	f.mu.Unlock()
 }
 
+func (f *fakeBackend) RedactString(s string) string {
+	return s
+}
+
 func TestValidateWebAddrRefusesNonLoopbackUnlessAllowed(t *testing.T) {
 	for _, bad := range []string{"0.0.0.0:8787", ":8787", "[::]:8787", "192.168.1.10:8787"} {
 		if err := ValidateWebAddr(bad, false); err == nil {
@@ -247,6 +251,31 @@ func TestWebServerAuthOriginOneTimeCodeAndWSReplay(t *testing.T) {
 	_ = r2.Body.Close()
 	if len(r2.Cookies()) != 0 || !strings.Contains(r2.Header.Get("Location"), "auth_error") {
 		t.Fatalf("expected single-use login_code rejection on replay, got loc=%q cookies=%v", r2.Header.Get("Location"), r2.Cookies())
+	}
+
+	// 4b. Cookie-authenticated POST without Origin must be rejected with 403 (CSRF guard),
+	// and Bearer POST without Content-Type: application/json must be rejected with 400.
+	csrfReq, _ := http.NewRequest(http.MethodPost, srv.URL()+"api/sessions", strings.NewReader(`{"workspaceRoot":"`+tmp+`"}`))
+	csrfReq.AddCookie(sessCookie)
+	csrfReq.Header.Set("Content-Type", "application/json")
+	csrfResp, err := httpClient.Do(csrfReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cookie POST without Origin = %d, want 403", csrfResp.StatusCode)
+	}
+
+	ctReq, _ := http.NewRequest(http.MethodPost, srv.URL()+"api/sessions", strings.NewReader(`{"workspaceRoot":"`+tmp+`"}`))
+	ctReq.Header.Set("Authorization", "Bearer "+token)
+	ctResp, err := httpClient.Do(ctReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ctResp.Body.Close()
+	if ctResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST without Content-Type application/json = %d, want 400", ctResp.StatusCode)
 	}
 
 	// 5. Create session + emit event + verify WS replay & live delivery with matching Origin.
