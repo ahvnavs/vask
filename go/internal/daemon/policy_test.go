@@ -150,3 +150,47 @@ func TestMCPToolTierClassificationRules(t *testing.T) {
 		t.Fatalf("expected Tier 2 when require_approval==always, got %d", cls.Tier)
 	}
 }
+
+func TestSubagentRolePolicyAndToolProfiles(t *testing.T) {
+	parentTools := MergeToolsForRole("", nil)
+	hasSpawn := false
+	for _, td := range parentTools {
+		if td.Name == "agent_spawn" {
+			hasSpawn = true
+		}
+	}
+	if !hasSpawn {
+		t.Fatal("expected parent session to receive agent_spawn tool")
+	}
+
+	for _, role := range []string{"explorer", "coder", "verifier"} {
+		for _, td := range MergeToolsForRole(role, nil) {
+			if td.Name == "agent_spawn" || td.Name == "agent_status" || td.Name == "agent_cancel" {
+				t.Fatalf("role %s must not expose %s (max_depth=1)", role, td.Name)
+			}
+			if (role == "explorer" || role == "verifier") && td.Name == "fs_patch" {
+				t.Fatalf("role %s must not expose fs_patch", role)
+			}
+		}
+	}
+
+	// Explorer restrictions: read-only exec_run allowed (Tier 0), workspace_write/fs_patch/agent_spawn rejected.
+	if cls := ClassifyToolCallForRole("explorer", "exec_run", json.RawMessage(`{"argv":["ls","-la"],"sandboxProfile":"read_only","networkMode":"deny"}`), false); cls.InvalidReason != "" || cls.Tier != TierReadOnly {
+		t.Fatalf("expected explorer read_only exec_run to be Tier 0, got %+v", cls)
+	}
+	if cls := ClassifyToolCallForRole("explorer", "exec_run", json.RawMessage(`{"argv":["go","test"]}`), false); cls.InvalidReason != "" || cls.Tier != TierReadOnly || cls.SandboxProfile != "read_only" {
+		t.Fatalf("expected omitted sandboxProfile on explorer exec_run to default read_only Tier 0, got %+v", cls)
+	}
+	if cls := ClassifyToolCallForRole("explorer", "exec_run", json.RawMessage(`{"argv":["sh","-c","echo hi"],"sandboxProfile":"workspace_write"}`), false); cls.InvalidReason == "" {
+		t.Fatalf("expected explorer workspace_write exec_run to be rejected, got %+v", cls)
+	}
+	if cls := ClassifyToolCallForRole("explorer", "fs_patch", json.RawMessage(`{"operations":[{"op":"create","path":"a.txt","content":"x"}]}`), false); cls.InvalidReason == "" {
+		t.Fatalf("expected explorer fs_patch to be rejected, got %+v", cls)
+	}
+	if cls := ClassifyToolCallForRole("coder", "agent_spawn", json.RawMessage(`{"role":"explorer","goal":"x"}`), false); cls.InvalidReason == "" {
+		t.Fatalf("expected child coder calling agent_spawn to be rejected, got %+v", cls)
+	}
+	if cls := ClassifyToolCallForRole("verifier", "fs_patch", json.RawMessage(`{"operations":[{"op":"create","path":"a.txt","content":"x"}]}`), false); cls.InvalidReason == "" {
+		t.Fatalf("expected verifier fs_patch to be rejected, got %+v", cls)
+	}
+}

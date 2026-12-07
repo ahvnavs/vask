@@ -421,6 +421,68 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 			t.appendNotice(fmt.Sprintf("Rewound %d turn(s) to seq %d (restored=%d, deleted=%d)",
 				p.RewoundTurns, p.RewoundToSeq, len(p.RestoredFiles), len(p.DeletedFiles)))
 		}
+
+	case "subagent.started":
+		var p struct {
+			SubagentID     string `json:"subagentId"`
+			ChildSessionID string `json:"childSessionId"`
+			Role           string `json:"role"`
+			Goal           string `json:"goal"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Subagent started [%s] %s (%s): %s", p.Role, shortID(p.SubagentID), shortID(p.ChildSessionID), p.Goal))
+		}
+
+	case "subagent.approval_needed":
+		var p struct {
+			SubagentID   string `json:"subagentId"`
+			SubagentRole string `json:"subagentRole"`
+			Tier         int    `json:"tier"`
+			Summary      string `json:"summary"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Subagent %s (%s) approval needed (Tier %d): %s", shortID(p.SubagentID), p.SubagentRole, p.Tier, p.Summary))
+		}
+
+	case "subagent.approval_resolved":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+			ApprovalID string `json:"approvalId"`
+			Decision   string `json:"decision"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Subagent %s approval %s -> %s", shortID(p.SubagentID), shortID(p.ApprovalID), p.Decision))
+		}
+
+	case "subagent.completed":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+			Role       string `json:"role"`
+			Summary    string `json:"summary"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Subagent completed [%s] %s: %s", p.Role, shortID(p.SubagentID), truncateUTF8Bytes(strings.TrimSpace(p.Summary), 160)))
+		}
+
+	case "subagent.failed":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+			Role       string `json:"role"`
+			Error      string `json:"error"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendWarning(fmt.Sprintf("Subagent failed [%s] %s: %s", p.Role, shortID(p.SubagentID), p.Error), nil)
+		}
+
+	case "subagent.cancelled":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+			Role       string `json:"role"`
+			Reason     string `json:"reason"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			t.appendNotice(fmt.Sprintf("Subagent cancelled [%s] %s (%s)", p.Role, shortID(p.SubagentID), p.Reason))
+		}
 	}
 }
 
@@ -523,6 +585,21 @@ func summarizeToolArgs(tool string, raw json.RawMessage) string {
 				return fmt.Sprintf("%s (cwd=%s)", cmd, p.Cwd)
 			}
 			return cmd
+		}
+	case "agent_spawn":
+		var p struct {
+			Role string `json:"role"`
+			Goal string `json:"goal"`
+		}
+		if json.Unmarshal(raw, &p) == nil && p.Role != "" {
+			return fmt.Sprintf("[%s] %s", p.Role, truncateUTF8Bytes(p.Goal, 80))
+		}
+	case "agent_cancel":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+		}
+		if json.Unmarshal(raw, &p) == nil && p.SubagentID != "" {
+			return p.SubagentID
 		}
 	}
 	s := strings.TrimSpace(string(raw))

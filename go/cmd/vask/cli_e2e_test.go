@@ -665,3 +665,90 @@ func TestVaskCLIAcpAndWebEndToEnd(t *testing.T) {
 		t.Fatalf("vask acp exited with error: %v\nstderr=%s", err, stderrBuf.String())
 	}
 }
+
+func TestVaskCLIAgentsAndScheduleSubcommands(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS E2E test requires Linux")
+	}
+
+	vaskBin, vaskdBin, runnerBin := buildTestBinaries(t)
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+	dataDir := filepath.Join(tmp, "data")
+	cfgDir := filepath.Join(tmp, "cfg")
+
+	daemonCmd := exec.Command(vaskdBin,
+		"--socket", sockPath,
+		"--data-dir", dataDir,
+		"--config-dir", cfgDir,
+		"--runner-bin", runnerBin,
+	)
+	if err := daemonCmd.Start(); err != nil {
+		t.Fatalf("start vaskd: %v", err)
+	}
+	defer func() {
+		_, _ = exec.Command(vaskBin, "--socket", sockPath, "daemon", "stop").CombinedOutput()
+		_ = daemonCmd.Wait()
+	}()
+
+	runCLI := func(args ...string) string {
+		t.Helper()
+		full := append([]string{"--socket", sockPath, "--no-autostart"}, args...)
+		cmd := exec.Command(vaskBin, full...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("vask %v failed: %v\n%s", args, err, string(out))
+		}
+		return string(out)
+	}
+
+	// Wait for daemon readiness.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cmd := exec.Command(vaskBin, "--socket", sockPath, "--no-autostart", "daemon", "status")
+		if err := cmd.Run(); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	outAgents := runCLI("agents", "--json")
+	if !strings.Contains(outAgents, `"subagents"`) {
+		t.Fatalf("unexpected vask agents --json output: %s", outAgents)
+	}
+
+	outAdd := runCLI("schedule", "add",
+		"--name", "cli-check",
+		"--cron", "@hourly",
+		"--workspace", wsDir,
+		"--prompt", "Summarize repo",
+		"--approval", "ask",
+		"--json",
+	)
+	var createRes ipc.ScheduleCreateResult
+	if err := json.Unmarshal([]byte(outAdd), &createRes); err != nil || createRes.Schedule.ID == "" {
+		t.Fatalf("decode schedule add: %v\n%s", err, outAdd)
+	}
+
+	outList := runCLI("schedule", "list")
+	if !strings.Contains(outList, "cli-check") || !strings.Contains(outList, "@hourly") {
+		t.Fatalf("unexpected vask schedule list output: %s", outList)
+	}
+
+	outDisable := runCLI("schedule", "disable", createRes.Schedule.ID)
+	if !strings.Contains(outDisable, "enabled=false") {
+		t.Fatalf("unexpected schedule disable output: %s", outDisable)
+	}
+	outEnable := runCLI("schedule", "enable", createRes.Schedule.ID)
+	if !strings.Contains(outEnable, "enabled=true") {
+		t.Fatalf("unexpected schedule enable output: %s", outEnable)
+	}
+	outDel := runCLI("schedule", "delete", createRes.Schedule.ID)
+	if !strings.Contains(outDel, "Deleted schedule") {
+		t.Fatalf("unexpected schedule delete output: %s", outDel)
+	}
+}

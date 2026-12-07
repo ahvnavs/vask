@@ -67,7 +67,7 @@ func (d *Daemon) AttachSessionSnapshot(ctx context.Context, sessionID string, af
 	if afterSeq > sess.LastSeq {
 		return nil, ipc.NewRPCError(ipc.CodeInvalidCursor, "afterSeq out of bounds")
 	}
-	pending, err := d.store.ListPendingApprovals(ctx, sessionID)
+	pending, err := d.store.ListPendingApprovalsWithSubagents(ctx, sessionID)
 	if err != nil {
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
@@ -134,6 +134,34 @@ func (d *Daemon) ListMCP(ctx context.Context, params ipc.MCPListParams) (*ipc.MC
 
 func (d *Daemon) ReloadMCP(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, *ipc.RPCError) {
 	return d.reloadMCP(ctx, params)
+}
+
+func (d *Daemon) ListSubagents(ctx context.Context, params ipc.SubagentListParams) (*ipc.SubagentListResult, *ipc.RPCError) {
+	return d.listSubagentsRPC(ctx, params)
+}
+
+func (d *Daemon) CancelSubagent(ctx context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, *ipc.RPCError) {
+	return d.cancelSubagentRPC(ctx, params)
+}
+
+func (d *Daemon) ListSchedules(ctx context.Context) (*ipc.ScheduleListResult, *ipc.RPCError) {
+	return d.listSchedulesRPC(ctx)
+}
+
+func (d *Daemon) CreateSchedule(ctx context.Context, params ipc.ScheduleCreateParams) (*ipc.ScheduleCreateResult, *ipc.RPCError) {
+	return d.createScheduleRPC(ctx, params)
+}
+
+func (d *Daemon) ToggleSchedule(ctx context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, *ipc.RPCError) {
+	return d.toggleScheduleRPC(ctx, params)
+}
+
+func (d *Daemon) DeleteSchedule(ctx context.Context, params ipc.ScheduleDeleteParams) (*ipc.ScheduleDeleteResult, *ipc.RPCError) {
+	return d.deleteScheduleRPC(ctx, params)
+}
+
+func (d *Daemon) RunScheduleNow(ctx context.Context, params ipc.ScheduleRunNowParams) (*ipc.ScheduleRunNowResult, *ipc.RPCError) {
+	return d.runScheduleNowRPC(ctx, params)
 }
 
 func (d *Daemon) TrackSecret(secret string) {

@@ -166,6 +166,10 @@ func runCLI(args []string) int {
 			return runWebCmd(opts, rest[1:])
 		case "acp":
 			return runACPCmd(opts, rest[1:])
+		case "agents":
+			return runAgentsCmd(opts, rest[1:])
+		case "schedule":
+			return runScheduleCmd(opts, rest[1:])
 		case "help":
 			printRootUsage()
 			return 0
@@ -436,6 +440,8 @@ Usage:
   vask diff <session-id> [flags]       Show unified diff of session workspace edits
   vask rewind <session-id> [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
+  vask agents [--session <id>]         List durable background subagents
+  vask schedule <add|list|enable|disable|delete|run>  Manage scheduled jobs
   vask web [flags]                     Ensure Web UI is running and print login URL
   vask acp [flags]                     Run stdio Agent Client Protocol (ACP) bridge
   vask auth <set|status|lock|unlock>   Manage encrypted provider secrets

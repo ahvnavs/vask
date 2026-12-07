@@ -38,3 +38,17 @@
 {"jsonrpc":"2.0","id":18,"result":{"enabled":true,"addr":"127.0.0.1:8787","url":"http://127.0.0.1:8787/","tokenPath":"/home/user/.local/state/vask/web.token"}}
 {"jsonrpc":"2.0","id":19,"method":"web.ensure","params":{"addr":"127.0.0.1:8787","issueLoginCode":true}}
 {"jsonrpc":"2.0","id":19,"result":{"enabled":true,"addr":"127.0.0.1:8787","url":"http://127.0.0.1:8787/","tokenPath":"/home/user/.local/state/vask/web.token","loginCode":"0123456789abcdef"}}
+{"jsonrpc":"2.0","id":20,"method":"subagent.list","params":{"sessionId":"ses_1","limit":20}}
+{"jsonrpc":"2.0","id":20,"result":{"subagents":[{"id":"sub_1","parentSessionId":"ses_1","parentTurnId":"trn_1","childSessionId":"ses_child_1","role":"explorer","goal":"Inspect tests","status":"completed","summary":"Found 3 tests","lastSeq":4,"createdAt":1796502700000,"updatedAt":1796502705000}]}}
+{"jsonrpc":"2.0","id":21,"method":"subagent.cancel","params":{"subagentId":"sub_1","reason":"user_cancelled"}}
+{"jsonrpc":"2.0","id":21,"result":{"cancelled":true,"subagentId":"sub_1","childSessionId":"ses_child_1","status":"cancelled"}}
+{"jsonrpc":"2.0","id":22,"method":"schedule.create","params":{"name":"nightly-tests","workspaceRoot":"/tmp/repo","cronExpr":"@daily","prompt":"Run go test ./...","profile":"coding","approvalMode":"ask"}}
+{"jsonrpc":"2.0","id":22,"result":{"schedule":{"id":"sch_1","name":"nightly-tests","workspaceRoot":"/tmp/repo","cronExpr":"@daily","prompt":"Run go test ./...","profile":"coding","approvalMode":"ask","enabled":true,"nextRunAt":1796515200000,"createdAt":1796502700000}}}
+{"jsonrpc":"2.0","id":23,"method":"schedule.list","params":{}}
+{"jsonrpc":"2.0","id":23,"result":{"schedules":[{"id":"sch_1","name":"nightly-tests","workspaceRoot":"/tmp/repo","cronExpr":"@daily","prompt":"Run go test ./...","profile":"coding","approvalMode":"ask","enabled":true,"nextRunAt":1796515200000,"createdAt":1796502700000}]}}
+{"jsonrpc":"2.0","id":24,"method":"schedule.toggle","params":{"id":"sch_1","enabled":false}}
+{"jsonrpc":"2.0","id":24,"result":{"schedule":{"id":"sch_1","name":"nightly-tests","workspaceRoot":"/tmp/repo","cronExpr":"@daily","prompt":"Run go test ./...","profile":"coding","approvalMode":"ask","enabled":false,"nextRunAt":1796515200000,"createdAt":1796502700000}}}
+{"jsonrpc":"2.0","id":25,"method":"schedule.delete","params":{"id":"sch_1"}}
+{"jsonrpc":"2.0","id":25,"result":{"deleted":true,"id":"sch_1"}}
+{"jsonrpc":"2.0","id":26,"method":"schedule.run_now","params":{"id":"sch_1"}}
+{"jsonrpc":"2.0","id":26,"result":{"triggered":true,"scheduleId":"sch_1","sessionId":"ses_sched_1","turnId":"trn_sched_1"}}

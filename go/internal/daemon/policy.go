@@ -122,18 +122,81 @@ func BuiltinTools() []llm.ToolDefinition {
 	}
 }
 
-// MergeTools combines built-in runner tools with active MCP tools.
+// SubagentTools returns the JSON Schema definitions for built-in subagent orchestration tools.
+func SubagentTools() []llm.ToolDefinition {
+	return []llm.ToolDefinition{
+		{
+			Name:        "agent_spawn",
+			Description: "Spawn a durable child subagent in the same workspace (explorer=read-only, coder=workspace-write, verifier=read-only+tests). Max depth is 1.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"role": { "type": "string", "enum": ["explorer", "coder", "verifier"], "description": "Subagent role profile" },
+					"goal": { "type": "string", "description": "Focused task or question for the subagent" },
+					"wait": { "type": "boolean", "description": "Wait for completion before returning (default true)" }
+				},
+				"required": ["role", "goal"]
+			}`),
+		},
+		{
+			Name:        "agent_status",
+			Description: "Check status, latest seq, and summary of one or all subagents spawned by the current session.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"subagentId": { "type": "string", "description": "Optional subagent ID; omit to list all subagents for this session" }
+				}
+			}`),
+		},
+		{
+			Name:        "agent_cancel",
+			Description: "Cancel a running background subagent cleanly.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"subagentId": { "type": "string", "description": "Subagent ID to cancel" },
+					"reason": { "type": "string", "description": "Optional cancellation reason" }
+				},
+				"required": ["subagentId"]
+			}`),
+		},
+	}
+}
+
+// MergeTools combines built-in runner tools, subagent tools, and active MCP tools for a parent session.
 func MergeTools(mcpTools []mcpclient.DiscoveredTool) []llm.ToolDefinition {
-	base := BuiltinTools()
-	if len(mcpTools) == 0 {
-		return base
+	return MergeToolsForRole("", mcpTools)
+}
+
+// MergeToolsForRole returns the permitted tool definitions for either a parent session (role == "")
+// or a child subagent role ("explorer", "coder", "verifier").
+func MergeToolsForRole(role string, mcpTools []mcpclient.DiscoveredTool) []llm.ToolDefinition {
+	builtins := BuiltinTools()
+	if role != "" {
+		var filtered []llm.ToolDefinition
+		for _, t := range builtins {
+			switch role {
+			case "explorer", "verifier":
+				if t.Name == "fs_patch" {
+					continue
+				}
+			}
+			filtered = append(filtered, t)
+		}
+		return filtered
 	}
-	seen := make(map[string]bool, len(base)+len(mcpTools))
-	for _, t := range base {
+
+	subTools := SubagentTools()
+	seen := make(map[string]bool, len(builtins)+len(subTools)+len(mcpTools))
+	out := make([]llm.ToolDefinition, 0, len(builtins)+len(subTools)+len(mcpTools))
+	for _, t := range builtins {
 		seen[t.Name] = true
+		out = append(out, t)
 	}
-	out := make([]llm.ToolDefinition, len(base), len(base)+len(mcpTools))
-	copy(out, base)
+	for _, t := range subTools {
+		seen[t.Name] = true
+		out = append(out, t)
+	}
 	for _, mt := range mcpTools {
 		if seen[mt.FullName] {
 			continue
@@ -363,12 +426,80 @@ func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSan
 			p.AllowGitWrite ||
 			isElevatedArgv(p.Argv) {
 			tier = TierElevated
+		} else if profile == "read_only" {
+			tier = TierReadOnly
 		}
 		return ToolClassification{
 			Tier:           tier,
 			SandboxProfile: profile,
 			Summary:        "Run command: " + cmdStr,
 			Command:        &cmdStr,
+		}
+	case "agent_spawn":
+		var p agentSpawnArgs
+		if err := json.Unmarshal(rawArgs, &p); err != nil {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Spawn subagent (invalid arguments)",
+				InvalidReason: err.Error(),
+			}
+		}
+		role := strings.ToLower(strings.TrimSpace(p.Role))
+		if role != "explorer" && role != "coder" && role != "verifier" {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Spawn subagent (invalid role)",
+				InvalidReason: fmt.Sprintf("invalid subagent role %q (expected explorer, coder, or verifier)", p.Role),
+			}
+		}
+		if strings.TrimSpace(p.Goal) == "" {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Spawn subagent (missing goal)",
+				InvalidReason: "agent_spawn requires non-empty goal",
+			}
+		}
+		return ToolClassification{
+			Tier:           TierReadOnly,
+			SandboxProfile: "subagent",
+			Summary:        fmt.Sprintf("Spawn %s subagent", role),
+		}
+	case "agent_status":
+		var p agentStatusArgs
+		if trimmed := strings.TrimSpace(string(rawArgs)); trimmed != "" && trimmed != "null" {
+			if err := json.Unmarshal(rawArgs, &p); err != nil {
+				return ToolClassification{
+					Tier:          TierReadOnly,
+					Summary:       "Check subagent status (invalid arguments)",
+					InvalidReason: err.Error(),
+				}
+			}
+		}
+		return ToolClassification{
+			Tier:           TierReadOnly,
+			SandboxProfile: "subagent",
+			Summary:        "Check subagent status",
+		}
+	case "agent_cancel":
+		var p agentCancelArgs
+		if err := json.Unmarshal(rawArgs, &p); err != nil {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Cancel subagent (invalid arguments)",
+				InvalidReason: err.Error(),
+			}
+		}
+		if strings.TrimSpace(p.SubagentID) == "" {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Cancel subagent (missing subagentId)",
+				InvalidReason: "agent_cancel requires non-empty subagentId",
+			}
+		}
+		return ToolClassification{
+			Tier:           TierReadOnly,
+			SandboxProfile: "subagent",
+			Summary:        "Cancel subagent " + p.SubagentID,
 		}
 	default:
 		return ToolClassification{
@@ -377,6 +508,52 @@ func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSan
 			InvalidReason: "unknown tool " + toolName,
 		}
 	}
+}
+
+// ClassifyToolCallForRole applies role-specific restrictions on top of ClassifyToolCall
+// so child subagents cannot exceed max_depth=1 or their assigned tool profile.
+func ClassifyToolCallForRole(role, toolName string, rawArgs json.RawMessage, allowDegradedSandbox bool) ToolClassification {
+	cls := ClassifyToolCall(toolName, rawArgs, allowDegradedSandbox)
+	if role == "" {
+		return cls
+	}
+	if toolName == "agent_spawn" || toolName == "agent_status" || toolName == "agent_cancel" {
+		cls.Tier = TierElevated
+		cls.InvalidReason = "subagent recursion depth limit reached (max_depth = 1)"
+		return cls
+	}
+	if strings.HasPrefix(toolName, "mcp__") {
+		cls.Tier = TierElevated
+		cls.InvalidReason = fmt.Sprintf("%s subagent cannot invoke external MCP tools", role)
+		return cls
+	}
+	if role == "explorer" {
+		switch toolName {
+		case "fs_patch":
+			cls.Tier = TierElevated
+			cls.InvalidReason = "explorer subagent is read-only and cannot call fs_patch"
+		case "exec_run":
+			var p execRunArgs
+			if err := json.Unmarshal(rawArgs, &p); err == nil {
+				if p.SandboxProfile != "" && p.SandboxProfile != "read_only" {
+					cls.InvalidReason = "explorer subagent exec_run requires sandboxProfile=read_only"
+				} else if p.NetworkMode != "" && p.NetworkMode != "deny" {
+					cls.InvalidReason = "explorer subagent exec_run requires networkMode=deny"
+				} else if p.AllowGitWrite {
+					cls.InvalidReason = "explorer subagent exec_run cannot set allowGitWrite"
+				} else if isElevatedArgv(p.Argv) {
+					cls.InvalidReason = "explorer subagent cannot run elevated commands"
+				} else if !allowDegradedSandbox {
+					cls.Tier = TierReadOnly
+					cls.SandboxProfile = "read_only"
+				}
+			}
+		}
+	} else if role == "verifier" && toolName == "fs_patch" {
+		cls.Tier = TierElevated
+		cls.InvalidReason = "verifier subagent is read-only and cannot call fs_patch"
+	}
+	return cls
 }
 
 // NeedsApproval determines whether the tool call must pause for human approval.

@@ -453,6 +453,69 @@ func (c *Client) WebEnsure(ctx context.Context, params ipc.WebEnsureParams) (*ip
 	return &res, nil
 }
 
+// SubagentList lists durable subagent runs (optionally filtered by parent sessionId).
+func (c *Client) SubagentList(ctx context.Context, params ipc.SubagentListParams) (*ipc.SubagentListResult, error) {
+	var res ipc.SubagentListResult
+	if err := c.Call(ctx, "subagent.list", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SubagentCancel cancels an active background subagent and its child session turn.
+func (c *Client) SubagentCancel(ctx context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, error) {
+	var res ipc.SubagentCancelResult
+	if err := c.Call(ctx, "subagent.cancel", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScheduleCreate creates a persistent cron or interval schedule in vaskd.
+func (c *Client) ScheduleCreate(ctx context.Context, params ipc.ScheduleCreateParams) (*ipc.ScheduleCreateResult, error) {
+	var res ipc.ScheduleCreateResult
+	if err := c.Call(ctx, "schedule.create", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScheduleList lists all persistent schedules in vaskd.
+func (c *Client) ScheduleList(ctx context.Context) (*ipc.ScheduleListResult, error) {
+	var res ipc.ScheduleListResult
+	if err := c.Call(ctx, "schedule.list", ipc.ScheduleListParams{}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScheduleToggle enables or disables an existing schedule.
+func (c *Client) ScheduleToggle(ctx context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, error) {
+	var res ipc.ScheduleToggleResult
+	if err := c.Call(ctx, "schedule.toggle", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScheduleDelete deletes a persistent schedule by ID.
+func (c *Client) ScheduleDelete(ctx context.Context, id string) (*ipc.ScheduleDeleteResult, error) {
+	var res ipc.ScheduleDeleteResult
+	if err := c.Call(ctx, "schedule.delete", ipc.ScheduleDeleteParams{ID: id}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScheduleRunNow immediately triggers a persistent schedule in a dedicated sandboxed session.
+func (c *Client) ScheduleRunNow(ctx context.Context, id string) (*ipc.ScheduleRunNowResult, error) {
+	var res ipc.ScheduleRunNowResult
+	if err := c.Call(ctx, "schedule.run_now", ipc.ScheduleRunNowParams{ID: id}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // DefaultSocketPath returns the default vaskd UDS path per docs/SPEC-IPC.md.
 func DefaultSocketPath() string {
 	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {

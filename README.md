@@ -96,7 +96,7 @@ vask --provider fast --model gemini-3.8-flash --approval ask
 - `Ctrl+R` — Expand/collapse muted reasoning output
 - `Ctrl+D` — Detach cleanly (`session.detach`) without stopping an active daemon turn
 - Approval prompt: `a` (Allow once), `s` (Allow for session — disabled on Tier 2), `d` (Deny)
-- Slash commands: `/help`, `/sessions`, `/models`, `/mcp [reload]`, `/model <provider>/<model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+- Slash commands: `/help`, `/sessions`, `/models`, `/mcp [reload]`, `/agents [cancel <id>]`, `/schedule [subcmd]`, `/model <provider>/<model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
 
 ### 4. Headless Mode, Sessions & Daemon Management
 
@@ -125,6 +125,15 @@ vask mcp list
 vask mcp test chrome-devtools
 vask mcp reload
 vask mcp trust <workspace-server>
+
+# Inspect durable background subagents & manage persistent schedules
+vask agents [--session <id>]
+vask schedule add --name nightly-tests --cron "@daily" --workspace . --prompt "Run go test ./..." --approval ask
+vask schedule list
+vask schedule run <schedule-id>
+vask schedule disable <schedule-id>
+vask schedule enable <schedule-id>
+vask schedule delete <schedule-id>
 ```
 
 ### 5. MCP Servers (`~/.config/vask/vask.toml`)

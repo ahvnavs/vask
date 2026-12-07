@@ -122,14 +122,17 @@ type SessionAttachParams struct {
 
 // PendingApprovalSummary represents an unresolved approval returned by `session.attach`.
 type PendingApprovalSummary struct {
-	ApprovalID string   `json:"approvalId"`
-	TurnID     string   `json:"turnId"`
-	CallID     string   `json:"callId"`
-	Tool       string   `json:"tool"`
-	Tier       int      `json:"tier"`
-	Summary    string   `json:"summary"`
-	Command    *string  `json:"command,omitempty"`
-	Paths      []string `json:"paths,omitempty"`
+	ApprovalID   string   `json:"approvalId"`
+	SessionID    string   `json:"sessionId,omitempty"`
+	SubagentID   string   `json:"subagentId,omitempty"`
+	SubagentRole string   `json:"subagentRole,omitempty"`
+	TurnID       string   `json:"turnId"`
+	CallID       string   `json:"callId"`
+	Tool         string   `json:"tool"`
+	Tier         int      `json:"tier"`
+	Summary      string   `json:"summary"`
+	Command      *string  `json:"command,omitempty"`
+	Paths        []string `json:"paths,omitempty"`
 }
 
 // SessionAttachResult is the result payload for `session.attach`.
@@ -462,4 +465,141 @@ type WebEnsureResult struct {
 	URL       string `json:"url"`
 	TokenPath string `json:"tokenPath"`
 	LoginCode string `json:"loginCode,omitempty"`
+}
+
+// SubagentListParams is the params payload for `subagent.list`.
+type SubagentListParams struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
+// SubagentInfo describes a durable subagent run returned by `subagent.list`.
+type SubagentInfo struct {
+	ID              string `json:"id"`
+	ParentSessionID string `json:"parentSessionId"`
+	ParentTurnID    string `json:"parentTurnId"`
+	ChildSessionID  string `json:"childSessionId"`
+	Role            string `json:"role"`
+	Goal            string `json:"goal"`
+	Status          string `json:"status"`
+	Summary         string `json:"summary,omitempty"`
+	LastSeq         int64  `json:"lastSeq"`
+	CreatedAt       int64  `json:"createdAt"`
+	UpdatedAt       int64  `json:"updatedAt"`
+}
+
+// SubagentListResult is the result payload for `subagent.list`.
+type SubagentListResult struct {
+	Subagents []SubagentInfo `json:"subagents"`
+}
+
+// MarshalJSON ensures nil Subagents serializes as `[]`.
+func (r SubagentListResult) MarshalJSON() ([]byte, error) {
+	type alias SubagentListResult
+	out := alias(r)
+	if out.Subagents == nil {
+		out.Subagents = []SubagentInfo{}
+	}
+	return json.Marshal(out)
+}
+
+// SubagentCancelParams is the params payload for `subagent.cancel`.
+type SubagentCancelParams struct {
+	SubagentID string `json:"subagentId"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// SubagentCancelResult is the result payload for `subagent.cancel`.
+type SubagentCancelResult struct {
+	Cancelled      bool   `json:"cancelled"`
+	SubagentID     string `json:"subagentId"`
+	ChildSessionID string `json:"childSessionId"`
+	Status         string `json:"status"`
+}
+
+// ScheduleCreateParams is the params payload for `schedule.create`.
+type ScheduleCreateParams struct {
+	Name          string `json:"name"`
+	WorkspaceRoot string `json:"workspaceRoot"`
+	CronExpr      string `json:"cronExpr"`
+	Prompt        string `json:"prompt"`
+	Profile       string `json:"profile,omitempty"`
+	Model         string `json:"model,omitempty"`
+	ApprovalMode  string `json:"approvalMode,omitempty"`
+}
+
+// ScheduleInfo describes a persistent schedule returned by `schedule.*` RPCs.
+type ScheduleInfo struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	WorkspaceRoot string  `json:"workspaceRoot"`
+	CronExpr      string  `json:"cronExpr"`
+	Prompt        string  `json:"prompt"`
+	Profile       string  `json:"profile,omitempty"`
+	Model         string  `json:"model,omitempty"`
+	ApprovalMode  string  `json:"approvalMode"`
+	Enabled       bool    `json:"enabled"`
+	LastRunAt     *int64  `json:"lastRunAt,omitempty"`
+	NextRunAt     int64   `json:"nextRunAt"`
+	LastSessionID *string `json:"lastSessionId,omitempty"`
+	LastStatus    *string `json:"lastStatus,omitempty"`
+	CreatedAt     int64   `json:"createdAt"`
+}
+
+// ScheduleCreateResult is the result payload for `schedule.create`.
+type ScheduleCreateResult struct {
+	Schedule ScheduleInfo `json:"schedule"`
+}
+
+// ScheduleListParams is the params payload for `schedule.list`.
+type ScheduleListParams struct{}
+
+// ScheduleListResult is the result payload for `schedule.list`.
+type ScheduleListResult struct {
+	Schedules []ScheduleInfo `json:"schedules"`
+}
+
+// MarshalJSON ensures nil Schedules serializes as `[]`.
+func (r ScheduleListResult) MarshalJSON() ([]byte, error) {
+	type alias ScheduleListResult
+	out := alias(r)
+	if out.Schedules == nil {
+		out.Schedules = []ScheduleInfo{}
+	}
+	return json.Marshal(out)
+}
+
+// ScheduleToggleParams is the params payload for `schedule.toggle`.
+type ScheduleToggleParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// ScheduleToggleResult is the result payload for `schedule.toggle`.
+type ScheduleToggleResult struct {
+	Schedule ScheduleInfo `json:"schedule"`
+}
+
+// ScheduleDeleteParams is the params payload for `schedule.delete`.
+type ScheduleDeleteParams struct {
+	ID string `json:"id"`
+}
+
+// ScheduleDeleteResult is the result payload for `schedule.delete`.
+type ScheduleDeleteResult struct {
+	Deleted bool   `json:"deleted"`
+	ID      string `json:"id"`
+}
+
+// ScheduleRunNowParams is the params payload for `schedule.run_now`.
+type ScheduleRunNowParams struct {
+	ID string `json:"id"`
+}
+
+// ScheduleRunNowResult is the result payload for `schedule.run_now`.
+type ScheduleRunNowResult struct {
+	Triggered  bool   `json:"triggered"`
+	ScheduleID string `json:"scheduleId"`
+	SessionID  string `json:"sessionId"`
+	TurnID     string `json:"turnId"`
 }

@@ -17,8 +17,9 @@ type agentsLoadResult struct {
 	WorkspaceWarning string
 }
 
-// loadAgentsInstructions loads optional host ~/.config/vask/AGENTS.md and workspace AGENTS.md
-// (read strictly through vask-runner fs.read for symlink/path containment), enforcing maxBytes total.
+// loadAgentsInstructions loads optional host ~/.config/vask/AGENTS.md and (when runner != nil)
+// workspace AGENTS.md (read strictly through vask-runner fs.read for symlink/path containment),
+// enforcing maxBytes total. Passing runner == nil loads user-level AGENTS.md only.
 func loadAgentsInstructions(ctx context.Context, configDir string, runner *ipc.RunnerClient, maxBytes int) agentsLoadResult {
 	if maxBytes <= 0 {
 		return agentsLoadResult{}

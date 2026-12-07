@@ -129,6 +129,34 @@ func (f *fakeBackend) ReloadMCP(_ context.Context, _ ipc.MCPReloadParams) (*ipc.
 	return &ipc.MCPReloadResult{Reloaded: true, Servers: []ipc.MCPServerInfo{}}, nil
 }
 
+func (f *fakeBackend) ListSubagents(_ context.Context, _ ipc.SubagentListParams) (*ipc.SubagentListResult, *ipc.RPCError) {
+	return &ipc.SubagentListResult{Subagents: []ipc.SubagentInfo{}}, nil
+}
+
+func (f *fakeBackend) CancelSubagent(_ context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, *ipc.RPCError) {
+	return &ipc.SubagentCancelResult{Cancelled: true, SubagentID: params.SubagentID, Status: "cancelled"}, nil
+}
+
+func (f *fakeBackend) ListSchedules(_ context.Context) (*ipc.ScheduleListResult, *ipc.RPCError) {
+	return &ipc.ScheduleListResult{Schedules: []ipc.ScheduleInfo{}}, nil
+}
+
+func (f *fakeBackend) CreateSchedule(_ context.Context, params ipc.ScheduleCreateParams) (*ipc.ScheduleCreateResult, *ipc.RPCError) {
+	return &ipc.ScheduleCreateResult{Schedule: ipc.ScheduleInfo{ID: "sch_test", Name: params.Name, WorkspaceRoot: params.WorkspaceRoot, CronExpr: params.CronExpr, Prompt: params.Prompt, ApprovalMode: "ask", Enabled: true}}, nil
+}
+
+func (f *fakeBackend) ToggleSchedule(_ context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, *ipc.RPCError) {
+	return &ipc.ScheduleToggleResult{Schedule: ipc.ScheduleInfo{ID: params.ID, Enabled: params.Enabled}}, nil
+}
+
+func (f *fakeBackend) DeleteSchedule(_ context.Context, params ipc.ScheduleDeleteParams) (*ipc.ScheduleDeleteResult, *ipc.RPCError) {
+	return &ipc.ScheduleDeleteResult{Deleted: true, ID: params.ID}, nil
+}
+
+func (f *fakeBackend) RunScheduleNow(_ context.Context, params ipc.ScheduleRunNowParams) (*ipc.ScheduleRunNowResult, *ipc.RPCError) {
+	return &ipc.ScheduleRunNowResult{Triggered: true, ScheduleID: params.ID, SessionID: "ses_sched", TurnID: "trn_sched"}, nil
+}
+
 func (f *fakeBackend) TrackSecret(secret string) {
 	f.mu.Lock()
 	f.secrets = append(f.secrets, secret)
@@ -347,6 +375,31 @@ func TestWebServerAuthOriginOneTimeCodeAndWSReplay(t *testing.T) {
 	}
 	if !strings.Contains(string(liveBytes), "live chunk") {
 		t.Fatalf("expected live assistant.delta over WS, got %s", string(liveBytes))
+	}
+
+	// Verify subagents and schedules REST endpoints work with auth + Origin checks.
+	subReq, _ := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/api/subagents", nil)
+	subReq.AddCookie(sessCookie)
+	subResp, err := httpClient.Do(subReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = subResp.Body.Close()
+	if subResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/subagents = %d, want 200", subResp.StatusCode)
+	}
+
+	schedReq, _ := http.NewRequest(http.MethodPost, "http://"+srv.Addr()+"/api/schedules", strings.NewReader(`{"name":"nightly","workspaceRoot":"`+tmp+`","cronExpr":"@daily","prompt":"check"}`))
+	schedReq.AddCookie(sessCookie)
+	schedReq.Header.Set("Content-Type", "application/json")
+	schedReq.Header.Set("Origin", "http://"+srv.Addr())
+	schedResp, err := httpClient.Do(schedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = schedResp.Body.Close()
+	if schedResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/schedules = %d, want 201", schedResp.StatusCode)
 	}
 
 	// Closing server removes token file cleanly.

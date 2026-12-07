@@ -64,6 +64,13 @@ type Backend interface {
 	ListModels(ctx context.Context, params ipc.ModelsListParams) (*ipc.ModelsListResult, *ipc.RPCError)
 	ListMCP(ctx context.Context, params ipc.MCPListParams) (*ipc.MCPListResult, *ipc.RPCError)
 	ReloadMCP(ctx context.Context, params ipc.MCPReloadParams) (*ipc.MCPReloadResult, *ipc.RPCError)
+	ListSubagents(ctx context.Context, params ipc.SubagentListParams) (*ipc.SubagentListResult, *ipc.RPCError)
+	CancelSubagent(ctx context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, *ipc.RPCError)
+	ListSchedules(ctx context.Context) (*ipc.ScheduleListResult, *ipc.RPCError)
+	CreateSchedule(ctx context.Context, params ipc.ScheduleCreateParams) (*ipc.ScheduleCreateResult, *ipc.RPCError)
+	ToggleSchedule(ctx context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, *ipc.RPCError)
+	DeleteSchedule(ctx context.Context, params ipc.ScheduleDeleteParams) (*ipc.ScheduleDeleteResult, *ipc.RPCError)
+	RunScheduleNow(ctx context.Context, params ipc.ScheduleRunNowParams) (*ipc.ScheduleRunNowResult, *ipc.RPCError)
 	TrackSecret(secret string)
 	RedactString(s string) string
 }
@@ -334,10 +341,14 @@ func (s *Server) Close() error {
 		shutdownCancel()
 
 		s.wsMu.Lock()
+		conns := make([]*wsConn, 0, len(s.wsConns))
 		for wc := range s.wsConns {
-			_ = wc.CloseWithCode(wsCloseNormal, "server shutting down")
+			conns = append(conns, wc)
 		}
 		s.wsMu.Unlock()
+		for _, wc := range conns {
+			_ = wc.CloseWithCode(wsCloseNormal, "server shutting down")
+		}
 
 		s.wg.Wait()
 
@@ -374,6 +385,10 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/models", s.requireAuth(s.handleModels))
 	mux.HandleFunc("/api/mcp", s.requireAuth(s.handleMCPList))
 	mux.HandleFunc("/api/mcp/reload", s.requireAuth(s.handleMCPReload))
+	mux.HandleFunc("/api/subagents", s.requireAuth(s.handleSubagentsRoot))
+	mux.HandleFunc("/api/subagents/", s.requireAuth(s.handleSubagentPath))
+	mux.HandleFunc("/api/schedules", s.requireAuth(s.handleSchedulesRoot))
+	mux.HandleFunc("/api/schedules/", s.requireAuth(s.handleSchedulePath))
 
 	mux.HandleFunc("/api/sessions", s.requireAuth(s.handleSessionsRoot))
 	mux.HandleFunc("/api/sessions/", s.requireAuth(s.handleSessionPath))
@@ -626,6 +641,144 @@ func (s *Server) handleMCPReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSubagentsRoot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+		return
+	}
+	sessionID := r.URL.Query().Get("sessionId")
+	limit := 50
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	res, rpcErr := s.backend.ListSubagents(r.Context(), ipc.SubagentListParams{
+		SessionID: sessionID,
+		Limit:     limit,
+	})
+	if rpcErr != nil {
+		s.writeRPCError(w, rpcErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSubagentPath(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/subagents/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] != "cancel" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+		return
+	}
+	var params ipc.SubagentCancelParams
+	if err := decodeOptionalJSONBody(w, r, &params); err != nil {
+		writeJSONError(w, http.StatusBadRequest, ipc.CodeInvalidParams, err.Error())
+		return
+	}
+	params.SubagentID = parts[0]
+	res, rpcErr := s.backend.CancelSubagent(r.Context(), params)
+	if rpcErr != nil {
+		s.writeRPCError(w, rpcErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSchedulesRoot(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		res, rpcErr := s.backend.ListSchedules(r.Context())
+		if rpcErr != nil {
+			s.writeRPCError(w, rpcErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	case http.MethodPost:
+		var params ipc.ScheduleCreateParams
+		if err := decodeJSONBody(w, r, &params); err != nil {
+			writeJSONError(w, http.StatusBadRequest, ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if strings.TrimSpace(params.WorkspaceRoot) == "" {
+			params.WorkspaceRoot = s.backend.Status(r.Context()).DefaultWorkspace
+		}
+		res, rpcErr := s.backend.CreateSchedule(r.Context(), params)
+		if rpcErr != nil {
+			s.writeRPCError(w, rpcErr)
+			return
+		}
+		writeJSON(w, http.StatusCreated, res)
+
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+	}
+}
+
+func (s *Server) handleSchedulePath(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/schedules/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	schedID := parts[0]
+	if len(parts) == 1 {
+		if r.Method != http.MethodDelete {
+			writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+			return
+		}
+		res, rpcErr := s.backend.DeleteSchedule(r.Context(), ipc.ScheduleDeleteParams{ID: schedID})
+		if rpcErr != nil {
+			s.writeRPCError(w, rpcErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if len(parts) != 2 {
+		http.NotFound(w, r)
+		return
+	}
+	switch parts[1] {
+	case "toggle":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+			return
+		}
+		var params ipc.ScheduleToggleParams
+		if err := decodeJSONBody(w, r, &params); err != nil {
+			writeJSONError(w, http.StatusBadRequest, ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		params.ID = schedID
+		res, rpcErr := s.backend.ToggleSchedule(r.Context(), params)
+		if rpcErr != nil {
+			s.writeRPCError(w, rpcErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	case "run":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, ipc.CodeInvalidRequest, "method not allowed")
+			return
+		}
+		res, rpcErr := s.backend.RunScheduleNow(r.Context(), ipc.ScheduleRunNowParams{ID: schedID})
+		if rpcErr != nil {
+			s.writeRPCError(w, rpcErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func (s *Server) handleSessionsRoot(w http.ResponseWriter, r *http.Request) {
@@ -913,7 +1066,7 @@ func (s *Server) serveWebSocketSession(wc *wsConn, sub *store.Subscription) {
 
 	pending := make([]ipc.PendingApprovalSummary, 0, len(sub.PendingApprovals))
 	for _, a := range sub.PendingApprovals {
-		pending = append(pending, ipc.PendingApprovalSummary{
+		sum := ipc.PendingApprovalSummary{
 			ApprovalID: a.ApprovalID,
 			TurnID:     a.TurnID,
 			CallID:     a.CallID,
@@ -922,7 +1075,13 @@ func (s *Server) serveWebSocketSession(wc *wsConn, sub *store.Subscription) {
 			Summary:    a.Summary,
 			Command:    a.Command,
 			Paths:      a.Paths,
-		})
+		}
+		if a.SubagentID != "" {
+			sum.SessionID = a.SessionID
+			sum.SubagentID = a.SubagentID
+			sum.SubagentRole = a.SubagentRole
+		}
+		pending = append(pending, sum)
 	}
 
 	snapMsg, err := json.Marshal(map[string]any{

@@ -33,8 +33,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(versions) != 2 || versions[0] != 1 || versions[1] != 2 {
-		t.Fatalf("applied migrations = %v, want [1 2]", versions)
+	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
+		t.Fatalf("applied migrations = %v, want [1 2 3]", versions)
 	}
 
 	sess, err := s.CreateSession(ctx, CreateSessionParams{
@@ -79,8 +79,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations after reopen: %v", err)
 	}
-	if len(versions2) != 2 || versions2[0] != 1 || versions2[1] != 2 {
-		t.Fatalf("applied migrations after reopen = %v, want [1 2]", versions2)
+	if len(versions2) != 3 || versions2[0] != 1 || versions2[1] != 2 || versions2[2] != 3 {
+		t.Fatalf("applied migrations after reopen = %v, want [1 2 3]", versions2)
 	}
 }
 
@@ -437,5 +437,146 @@ func TestStoreTurnFileSnapshotsPreserveFirstBeforeStateAndAuditLog(t *testing.T)
 	activeAfter, err := s.ListActiveTurnFileSnapshots(ctx, sess.SessionID)
 	if err != nil || len(activeAfter) != 0 {
 		t.Fatalf("expected 0 active snapshots after rewind, got %+v", activeAfter)
+	}
+}
+
+func TestStoreSubagentsSchedulesAndRestartRecovery(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v04.db")
+
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	parent, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws", Title: "Parent"})
+	if err != nil {
+		t.Fatalf("CreateSession(parent): %v", err)
+	}
+	child1, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws", Title: "Child 1"})
+	if err != nil {
+		t.Fatalf("CreateSession(child1): %v", err)
+	}
+	child2, err := s.CreateSession(ctx, CreateSessionParams{WorkspaceRoot: "/tmp/ws", Title: "Child 2", UserConfigOnly: true})
+	if err != nil {
+		t.Fatalf("CreateSession(child2): %v", err)
+	}
+	if !child2.UserConfigOnly {
+		t.Fatal("expected UserConfigOnly=true")
+	}
+
+	if err := s.CreateSubagent(ctx, Subagent{
+		ID:              "sub_1",
+		ParentSessionID: parent.SessionID,
+		ParentTurnID:    "trn_parent_1",
+		ChildSessionID:  child1.SessionID,
+		Role:            "explorer",
+		Goal:            "Inspect repo",
+		Status:          "running",
+	}); err != nil {
+		t.Fatalf("CreateSubagent(sub_1): %v", err)
+	}
+	if err := s.CreateSubagent(ctx, Subagent{
+		ID:              "sub_2",
+		ParentSessionID: parent.SessionID,
+		ParentTurnID:    "trn_parent_1",
+		ChildSessionID:  child2.SessionID,
+		Role:            "coder",
+		Goal:            "Patch file",
+		Status:          "awaiting_approval",
+	}); err != nil {
+		t.Fatalf("CreateSubagent(sub_2): %v", err)
+	}
+
+	cnt, err := s.CountActiveSubagents(ctx, parent.SessionID)
+	if err != nil || cnt != 2 {
+		t.Fatalf("CountActiveSubagents = (%d, %v), want 2", cnt, err)
+	}
+
+	// Child approval surfaces in ListPendingApprovalsWithSubagents for parent session.
+	if err := s.CreateApproval(ctx, Approval{
+		ApprovalID: "apr_child_1",
+		SessionID:  child2.SessionID,
+		TurnID:     "trn_child_2",
+		CallID:     "call_1",
+		ToolName:   "fs_patch",
+		Tier:       1,
+		Summary:    "Patch a.txt",
+		Args:       json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("CreateApproval: %v", err)
+	}
+	parentPending, err := s.ListPendingApprovalsWithSubagents(ctx, parent.SessionID)
+	if err != nil || len(parentPending) != 1 || parentPending[0].ApprovalID != "apr_child_1" || parentPending[0].SubagentID != "sub_2" {
+		t.Fatalf("ListPendingApprovalsWithSubagents = (%+v, %v)", parentPending, err)
+	}
+
+	// Create schedule in 'running' state to verify recovery.
+	now := time.Now().UnixMilli()
+	if err := s.CreateSchedule(ctx, Schedule{
+		ID:            "sch_1",
+		Name:          "test-job",
+		WorkspaceRoot: "/tmp/ws",
+		CronExpr:      "@every 5m",
+		Prompt:        "Check status",
+		ApprovalMode:  "ask",
+		Enabled:       true,
+		NextRunAt:     now - 1000,
+	}); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+	claimed, err := s.ClaimDueSchedule(ctx, "sch_1", now-1000, now, now+300000)
+	if err != nil || !claimed {
+		t.Fatalf("ClaimDueSchedule = (%v, %v)", claimed, err)
+	}
+	// Second claim with same expected next_run_at must return false.
+	claimed2, err := s.ClaimDueSchedule(ctx, "sch_1", now-1000, now, now+300000)
+	if err != nil || claimed2 {
+		t.Fatalf("duplicate ClaimDueSchedule = (%v, %v)", claimed2, err)
+	}
+
+	// Simulate daemon restart recovery.
+	if _, err := s.RecoverInterruptedState(ctx); err != nil {
+		t.Fatalf("RecoverInterruptedState: %v", err)
+	}
+
+	for _, id := range []string{"sub_1", "sub_2"} {
+		sa, err := s.GetSubagent(ctx, id)
+		if err != nil {
+			t.Fatalf("GetSubagent(%s): %v", id, err)
+		}
+		if sa.Status != "failed" || sa.Summary != "daemon restarted while subagent was active" {
+			t.Fatalf("recovered subagent %s = %+v", id, sa)
+		}
+	}
+
+	evs, err := s.ReplayEvents(ctx, parent.SessionID, 1)
+	if err != nil {
+		t.Fatalf("ReplayEvents(parent): %v", err)
+	}
+	failedEvents := 0
+	for _, ev := range evs {
+		if ev.Type == "subagent.failed" {
+			failedEvents++
+		}
+	}
+	if failedEvents != 2 {
+		t.Fatalf("expected 2 subagent.failed events on parent session, got %d (%+v)", failedEvents, evs)
+	}
+
+	sch, err := s.GetSchedule(ctx, "sch_1")
+	if err != nil {
+		t.Fatalf("GetSchedule: %v", err)
+	}
+	if sch.LastStatus == nil || *sch.LastStatus != "failed" {
+		t.Fatalf("expected recovered schedule last_status='failed', got %+v", sch.LastStatus)
+	}
+
+	if _, err := s.SetScheduleEnabled(ctx, "sch_1", false, 0); err != nil {
+		t.Fatalf("SetScheduleEnabled: %v", err)
+	}
+	if ok, err := s.DeleteSchedule(ctx, "sch_1"); err != nil || !ok {
+		t.Fatalf("DeleteSchedule = (%v, %v)", ok, err)
 	}
 }

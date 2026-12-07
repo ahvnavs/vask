@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/mcpclient"
@@ -28,7 +29,10 @@ const (
 	maxExecTimeoutMs   = 1800 * 1000
 	maxExecOutputLimit = 1024 * 1024
 	maxLLMRetries      = 2
+	actorIdleTTL       = 2 * time.Minute
 )
+
+var errActorReaped = errors.New("session actor reaped due to inactivity")
 
 type queuedOp struct {
 	opID          string
@@ -58,6 +62,7 @@ type sessionActor struct {
 	pendingApprovals map[string]chan approvalResolution
 	maintInFlight    bool
 	closed           bool
+	reaped           bool
 	snapSeq          atomic.Int64
 }
 
@@ -95,7 +100,16 @@ func newSessionActor(daemon *Daemon, sessionID string) *sessionActor {
 }
 
 func (a *sessionActor) runLoop(daemonCtx context.Context) {
+	idleTimer := time.NewTimer(actorIdleTTL)
+	defer idleTimer.Stop()
 	for {
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(actorIdleTTL)
 		select {
 		case <-daemonCtx.Done():
 			return
@@ -104,13 +118,36 @@ func (a *sessionActor) runLoop(daemonCtx context.Context) {
 				return
 			}
 			a.runOp(daemonCtx, op)
+		case <-idleTimer.C:
+			if a.tryReapIfIdle() {
+				return
+			}
 		}
 	}
+}
+
+func (a *sessionActor) tryReapIfIdle() bool {
+	a.daemon.sessionsMu.Lock()
+	defer a.daemon.sessionsMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.activeTurnID != "" || len(a.opQueue) > 0 || a.maintInFlight || len(a.pendingApprovals) > 0 {
+		return false
+	}
+	a.closed = true
+	a.reaped = true
+	if cur := a.daemon.sessions[a.sessionID]; cur == a {
+		delete(a.daemon.sessions, a.sessionID)
+	}
+	return true
 }
 
 func (a *sessionActor) enqueue(op queuedOp) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.reaped {
+		return 0, errActorReaped
+	}
 	if a.closed {
 		return 0, errors.New("daemon shutting down")
 	}
@@ -139,6 +176,16 @@ func (a *sessionActor) cancelTurn(turnID string) (string, bool) {
 	if turnID != "" && a.queuedTurnIDs[turnID] {
 		a.cancelledQueued[turnID] = true
 		return turnID, true
+	}
+	if turnID == "" && a.activeTurnID == "" && len(a.queuedTurnIDs) > 0 {
+		var firstTID string
+		for tid := range a.queuedTurnIDs {
+			a.cancelledQueued[tid] = true
+			if firstTID == "" {
+				firstTID = tid
+			}
+		}
+		return firstTID, true
 	}
 	return "", false
 }
@@ -253,10 +300,21 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		},
 	})
 
-	wsCfg, cfgErr := a.daemon.loadWorkspaceConfig(sess.WorkspaceRoot)
+	var wsCfg config.Config
+	var cfgErr error
+	if sess.UserConfigOnly {
+		wsCfg, cfgErr = a.daemon.loadWorkspaceConfig("")
+	} else {
+		wsCfg, cfgErr = a.daemon.loadWorkspaceConfig(sess.WorkspaceRoot)
+	}
 	var overrides llm.ResolveOverrides
 	if cfgErr == nil {
 		overrides = wsCfg.ToLLMOverrides()
+	}
+
+	var subagentRole string
+	if subRec, serr := a.daemon.store.GetSubagentByChildSession(context.Background(), a.sessionID); serr == nil && subRec != nil {
+		subagentRole = subRec.Role
 	}
 
 	target, resolveErr := a.daemon.router.ResolveWithOverrides(sess.ProviderProfile, op.modelOverride, sess.Model, overrides)
@@ -327,6 +385,8 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				"retryable": retryable,
 			},
 		})
+		a.daemon.notifySubagentFinished(context.Background(), a.sessionID, turnStatus, cleanMsg)
+		a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, turnStatus)
 	}
 
 	if cfgErr != nil {
@@ -395,7 +455,12 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		})
 	}
 
-	agentsRes := loadAgentsInstructions(turnCtx, a.daemon.cfg.ConfigDir, runner, wsCfg.AgentsMDMaxBytes)
+	agentsRunner := runner
+	if sess.UserConfigOnly {
+		// Scheduled sessions trust only user-level AGENTS.md, never workspace AGENTS.md.
+		agentsRunner = nil
+	}
+	agentsRes := loadAgentsInstructions(turnCtx, a.daemon.cfg.ConfigDir, agentsRunner, wsCfg.AgentsMDMaxBytes)
 	if agentsRes.WorkspaceWarning != "" {
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 			SessionID: a.sessionID,
@@ -436,10 +501,15 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		return
 	}
 
-	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events)
+	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events, subagentSystemPrompt(subagentRole))
 	var mcpTools []mcpclient.DiscoveredTool
-	if a.daemon.mcp != nil {
-		a.daemon.mcp.SyncConfig(turnCtx, sess.WorkspaceRoot, wsCfg.MCPServers)
+	if a.daemon.mcp != nil && subagentRole == "" {
+		mcpWS := sess.WorkspaceRoot
+		if sess.UserConfigOnly {
+			// Scheduled sessions trust only user-level MCP servers.
+			mcpWS = ""
+		}
+		a.daemon.mcp.SyncConfig(turnCtx, mcpWS, wsCfg.MCPServers)
 		for _, w := range wsCfg.MCPWarnings {
 			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 				SessionID: a.sessionID,
@@ -453,7 +523,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				},
 			})
 		}
-		for _, w := range a.daemon.mcp.UntrustedWarnings(sess.WorkspaceRoot) {
+		for _, w := range a.daemon.mcp.UntrustedWarnings(mcpWS) {
 			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 				SessionID: a.sessionID,
 				TurnID:    op.turnID,
@@ -466,9 +536,9 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				},
 			})
 		}
-		mcpTools = a.daemon.mcp.ToolsForWorkspace(sess.WorkspaceRoot)
+		mcpTools = a.daemon.mcp.ToolsForWorkspace(mcpWS)
 	}
-	tools := MergeTools(mcpTools)
+	tools := MergeToolsForRole(subagentRole, mcpTools)
 
 	var finalText string
 	for step := 0; step < maxTurnSteps; step++ {
@@ -721,6 +791,8 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 					"finalText":  finalText,
 				},
 			})
+			a.daemon.notifySubagentFinished(context.Background(), a.sessionID, "completed", finalText)
+			a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, "completed")
 			return
 		}
 
@@ -730,7 +802,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				return
 			}
 
-			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc)
+			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc, subagentRole)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
@@ -748,18 +820,23 @@ func (a *sessionActor) handleToolCall(
 	op queuedOp,
 	runnerPtr **ipc.RunnerClient,
 	tc llm.ToolCall,
+	subagentRole string,
 ) (llm.Message, bool) {
 	var cls ToolClassification
 	isMCPTool := false
-	if strings.HasPrefix(tc.Name, "mcp__") && a.daemon.mcp != nil {
-		if mcpTool, found := a.daemon.mcp.LookupTool(sess.WorkspaceRoot, tc.Name); found {
+	if strings.HasPrefix(tc.Name, "mcp__") && a.daemon.mcp != nil && subagentRole == "" {
+		mcpWS := sess.WorkspaceRoot
+		if sess.UserConfigOnly {
+			mcpWS = ""
+		}
+		if mcpTool, found := a.daemon.mcp.LookupTool(mcpWS, tc.Name); found {
 			cls = ClassifyMCPToolCall(mcpTool, tc.Arguments)
 			isMCPTool = true
 		} else {
-			cls = ClassifyToolCall(tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+			cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 		}
 	} else {
-		cls = ClassifyToolCall(tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+		cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 	}
 
 	safeArgs := tc.Arguments
@@ -832,7 +909,7 @@ func (a *sessionActor) handleToolCall(
 			redPaths = cls.Paths
 		}
 
-		_ = a.daemon.store.CreateApproval(context.Background(), store.Approval{
+		apRecord := store.Approval{
 			ApprovalID: approvalID,
 			SessionID:  a.sessionID,
 			TurnID:     op.turnID,
@@ -843,7 +920,8 @@ func (a *sessionActor) handleToolCall(
 			Command:    redCommand,
 			Paths:      redPaths,
 			Args:       safeArgs,
-		})
+		}
+		_ = a.daemon.store.CreateApproval(context.Background(), apRecord)
 
 		awaitStatus := "awaiting_approval"
 		a.mu.Lock()
@@ -876,6 +954,8 @@ func (a *sessionActor) handleToolCall(
 				"paths":      redPaths,
 			},
 		})
+		a.daemon.notifySubagentApprovalNeeded(context.Background(), a.sessionID, apRecord)
+		a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, "awaiting_approval")
 
 		var res approvalResolution
 		select {
@@ -960,14 +1040,27 @@ func (a *sessionActor) handleToolCall(
 		cancelled  bool
 	)
 	if isMCPTool {
-		mcpRes := a.daemon.mcp.CallTool(turnCtx, sess.WorkspaceRoot, tc.Name, tc.Arguments)
+		mcpWS := sess.WorkspaceRoot
+		if sess.UserConfigOnly {
+			mcpWS = ""
+		}
+		mcpRes := a.daemon.mcp.CallTool(turnCtx, mcpWS, tc.Name, tc.Arguments)
 		outputJSON = mcpRes.OutputJSON
 		ok = !mcpRes.IsError
 		summary = mcpRes.Summary
 		cancelled = mcpRes.Cancelled
+	} else if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
+		switch tc.Name {
+		case "agent_spawn":
+			outputJSON, ok, summary, cancelled = a.daemon.spawnSubagentTool(turnCtx, sess, op.turnID, op.modelOverride, tc.Arguments)
+		case "agent_status":
+			outputJSON, ok, summary = a.daemon.subagentStatusTool(turnCtx, a.sessionID, tc.Arguments)
+		case "agent_cancel":
+			outputJSON, ok, summary = a.daemon.subagentCancelTool(turnCtx, a.sessionID, tc.Arguments)
+		}
 	} else {
 		var transportErr bool
-		outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
+		outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc, subagentRole)
 		if transportErr && !cancelled && turnCtx.Err() == nil {
 			a.daemon.runners.Invalidate(sess.WorkspaceRoot, *runnerPtr)
 			if newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot); rerr == nil {
@@ -981,7 +1074,7 @@ func (a *sessionActor) handleToolCall(
 						"workspaceRoot": sess.WorkspaceRoot,
 					},
 				})
-				outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc)
+				outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc, subagentRole)
 			}
 		}
 	}
@@ -1033,6 +1126,7 @@ func (a *sessionActor) executeRunnerTool(
 	op queuedOp,
 	runner *ipc.RunnerClient,
 	tc llm.ToolCall,
+	subagentRole string,
 ) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, cancelled bool, transportErr bool) {
 	switch tc.Name {
 	case "fs_list":
@@ -1227,7 +1321,11 @@ func (a *sessionActor) executeRunnerTool(
 		}
 		profile := args.SandboxProfile
 		if profile == "" {
-			profile = "workspace_write"
+			if subagentRole == "explorer" {
+				profile = "read_only"
+			} else {
+				profile = "workspace_write"
+			}
 		}
 		netMode := args.NetworkMode
 		if netMode == "" {

@@ -37,9 +37,11 @@
     activeWsBadge: document.getElementById("active-ws-badge"),
     activeModelBadge: document.getElementById("active-model-badge"),
     sandboxBadge: document.getElementById("sandbox-badge"),
+    agentsBadge: document.getElementById("agents-badge"),
     wsStatusBadge: document.getElementById("ws-status-badge"),
     toggleReasoningBtn: document.getElementById("toggle-reasoning-btn"),
     diffDrawerBtn: document.getElementById("diff-drawer-btn"),
+    agentsDrawerBtn: document.getElementById("agents-drawer-btn"),
     modelsDrawerBtn: document.getElementById("models-drawer-btn"),
     logoutBtn: document.getElementById("logout-btn"),
     transcript: document.getElementById("transcript"),
@@ -170,6 +172,7 @@
     if (!state.activeSessionId && state.sessions.length > 0) {
       selectSession(state.sessions[0].sessionId);
     }
+    refreshAgentsBadge().catch(() => {});
   }
 
   async function refreshSessions() {
@@ -250,7 +253,10 @@
     connectWebSocket(sessionId, 0);
     if (state.drawerMode === "diff") {
       loadDiffDrawer();
+    } else if (state.drawerMode === "agents") {
+      loadAgentsAndSchedulesDrawer();
     }
+    refreshAgentsBadge().catch(() => {});
   }
 
   function connectWebSocket(sessionId, afterSeq) {
@@ -532,6 +538,80 @@
           text: `Rewound ${p.rewoundTurns} turn(s) to seq ${p.rewoundToSeq}`,
         });
         break;
+
+      case "subagent.started":
+        state.entries.push({
+          kind: "notice",
+          text: `Subagent started [${p.role || "agent"}] ${p.subagentId || ""}: ${p.goal || ""}`,
+        });
+        refreshAgentsBadge().catch(() => {});
+        if (state.drawerMode === "agents") loadAgentsAndSchedulesDrawer();
+        break;
+
+      case "subagent.approval_needed":
+        if (p.approvalId) {
+          if (!state.pendingApprovals.some((a) => a.approvalId === p.approvalId)) {
+            state.pendingApprovals.push({
+              approvalId: p.approvalId,
+              sessionId: p.childSessionId || "",
+              subagentId: p.subagentId || "",
+              subagentRole: p.subagentRole || "",
+              callId: p.callId || "",
+              tool: p.tool || "",
+              tier: p.tier ?? 1,
+              summary: p.summary || "",
+              command: p.command || null,
+              paths: p.paths || [],
+            });
+          }
+          state.entries.push({
+            kind: "notice",
+            text: `Subagent ${p.subagentId || ""} (${p.subagentRole || "coder"}) awaiting Tier ${p.tier ?? 1} approval: ${p.summary || ""}`,
+          });
+          renderApprovalBanner();
+          refreshAgentsBadge().catch(() => {});
+        }
+        break;
+
+      case "subagent.approval_resolved":
+        if (p.approvalId) {
+          state.pendingApprovals = state.pendingApprovals.filter((a) => a.approvalId !== p.approvalId);
+          renderApprovalBanner();
+        }
+        break;
+
+      case "subagent.completed":
+        state.pendingApprovals = state.pendingApprovals.filter((a) => a.subagentId !== p.subagentId);
+        renderApprovalBanner();
+        state.entries.push({
+          kind: "notice",
+          text: `Subagent completed [${p.role || "agent"}] ${p.subagentId || ""}: ${p.summary || "done"}`,
+        });
+        refreshAgentsBadge().catch(() => {});
+        if (state.drawerMode === "agents") loadAgentsAndSchedulesDrawer();
+        break;
+
+      case "subagent.failed":
+        state.pendingApprovals = state.pendingApprovals.filter((a) => a.subagentId !== p.subagentId);
+        renderApprovalBanner();
+        state.entries.push({
+          kind: "error",
+          text: `Subagent failed [${p.role || "agent"}] ${p.subagentId || ""}: ${p.error || "failed"}`,
+        });
+        refreshAgentsBadge().catch(() => {});
+        if (state.drawerMode === "agents") loadAgentsAndSchedulesDrawer();
+        break;
+
+      case "subagent.cancelled":
+        state.pendingApprovals = state.pendingApprovals.filter((a) => a.subagentId !== p.subagentId);
+        renderApprovalBanner();
+        state.entries.push({
+          kind: "notice",
+          text: `Subagent cancelled [${p.role || "agent"}] ${p.subagentId || ""}: ${p.reason || "cancelled"}`,
+        });
+        refreshAgentsBadge().catch(() => {});
+        if (state.drawerMode === "agents") loadAgentsAndSchedulesDrawer();
+        break;
     }
 
     renderTranscript();
@@ -630,7 +710,8 @@
     const isTier2 = (ap.tier || 0) >= 2;
     el.approvalTierBadge.textContent = isTier2 ? `TIER ${ap.tier} ELEVATED` : `TIER ${ap.tier} WORKSPACE`;
     el.approvalTierBadge.className = isTier2 ? "badge badge-danger" : "badge badge-warn";
-    el.approvalTool.textContent = ap.tool || "";
+    const subTag = ap.subagentId ? `[subagent:${ap.subagentRole || "agent"}] ` : "";
+    el.approvalTool.textContent = subTag + (ap.tool || "");
     el.approvalSummary.textContent = ap.summary || "";
 
     const detailLines = [];
@@ -645,10 +726,168 @@
   async function decideApproval(decision) {
     if (!state.activeSessionId || state.pendingApprovals.length === 0) return;
     const ap = state.pendingApprovals[0];
-    await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/approvals/${encodeURIComponent(ap.approvalId)}`, {
+    const targetSession = ap.sessionId || state.activeSessionId;
+    await apiFetch(`/api/sessions/${encodeURIComponent(targetSession)}/approvals/${encodeURIComponent(ap.approvalId)}`, {
       method: "POST",
       body: JSON.stringify({ decision }),
     });
+  }
+
+  async function refreshAgentsBadge() {
+    if (!el.agentsBadge) return;
+    const q = state.activeSessionId ? `?sessionId=${encodeURIComponent(state.activeSessionId)}` : "";
+    const [subRes, schedRes] = await Promise.all([
+      apiFetch(`/api/subagents${q}`, { method: "GET" }).catch(() => ({ subagents: [] })),
+      apiFetch("/api/schedules", { method: "GET" }).catch(() => ({ schedules: [] })),
+    ]);
+    const subs = subRes.subagents || [];
+    const activeSubs = subs.filter((s) => s.status === "queued" || s.status === "running" || s.status === "awaiting_approval").length;
+    const enabledScheds = (schedRes.schedules || []).filter((s) => s.enabled).length;
+    el.agentsBadge.textContent = `${activeSubs}/${subs.length} agents · ${enabledScheds} sched`;
+    el.agentsBadge.className = activeSubs > 0 ? "badge badge-warn" : "badge badge-muted";
+  }
+
+  async function loadAgentsAndSchedulesDrawer() {
+    state.drawerMode = "agents";
+    el.drawerTitle.textContent = "Subagents & Schedules";
+    el.sideDrawer.classList.remove("hidden");
+    el.drawerBody.textContent = "Loading subagents and schedules...";
+    const q = state.activeSessionId ? `?sessionId=${encodeURIComponent(state.activeSessionId)}` : "";
+    try {
+      const [subRes, schedRes] = await Promise.all([
+        apiFetch(`/api/subagents${q}`, { method: "GET" }),
+        apiFetch("/api/schedules", { method: "GET" }),
+      ]);
+      el.drawerBody.textContent = "";
+
+      const subHdr = document.createElement("div");
+      subHdr.className = "section-label";
+      subHdr.textContent = state.activeSessionId ? "Session Subagents" : "Subagents";
+      el.drawerBody.appendChild(subHdr);
+
+      const subs = subRes.subagents || [];
+      if (subs.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "muted";
+        empty.textContent = "No subagents spawned yet.";
+        el.drawerBody.appendChild(empty);
+      } else {
+        for (const sa of subs) {
+          const card = document.createElement("div");
+          card.className = "info-card";
+          const top = document.createElement("div");
+          top.className = "session-item-top";
+          const title = document.createElement("strong");
+          title.textContent = `${sa.role} · ${sa.id}`;
+          const badge = document.createElement("span");
+          badge.className = statusBadgeClass(sa.status);
+          badge.textContent = sa.status;
+          top.appendChild(title);
+          top.appendChild(badge);
+          card.appendChild(top);
+
+          const goal = document.createElement("div");
+          goal.className = "muted";
+          goal.textContent = sa.goal;
+          card.appendChild(goal);
+
+          if (sa.summary) {
+            const sum = document.createElement("div");
+            sum.className = "muted";
+            sum.textContent = "Summary: " + sa.summary;
+            card.appendChild(sum);
+          }
+
+          const actions = document.createElement("div");
+          actions.className = "approval-actions";
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "btn btn-ghost btn-sm";
+          openBtn.textContent = "Open Child";
+          openBtn.addEventListener("click", () => selectSession(sa.childSessionId));
+          actions.appendChild(openBtn);
+
+          if (sa.status === "queued" || sa.status === "running" || sa.status === "awaiting_approval") {
+            const cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "btn btn-danger btn-sm";
+            cancelBtn.textContent = "Cancel";
+            cancelBtn.addEventListener("click", async () => {
+              await apiFetch(`/api/subagents/${encodeURIComponent(sa.id)}/cancel`, { method: "POST", body: "{}" });
+              loadAgentsAndSchedulesDrawer();
+              refreshAgentsBadge().catch(() => {});
+            });
+            actions.appendChild(cancelBtn);
+          }
+          card.appendChild(actions);
+          el.drawerBody.appendChild(card);
+        }
+      }
+
+      const schedHdr = document.createElement("div");
+      schedHdr.className = "section-label";
+      schedHdr.style.marginTop = "12px";
+      schedHdr.textContent = "Schedules";
+      el.drawerBody.appendChild(schedHdr);
+
+      const scheds = schedRes.schedules || [];
+      if (scheds.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "muted";
+        empty.textContent = "No schedules configured.";
+        el.drawerBody.appendChild(empty);
+      } else {
+        for (const sc of scheds) {
+          const card = document.createElement("div");
+          card.className = "info-card";
+          const top = document.createElement("div");
+          top.className = "session-item-top";
+          const title = document.createElement("strong");
+          title.textContent = `${sc.name} (${sc.cronExpr})`;
+          const badge = document.createElement("span");
+          badge.className = sc.enabled ? "badge badge-ok" : "badge badge-muted";
+          badge.textContent = sc.enabled ? (sc.lastStatus || "enabled") : "disabled";
+          top.appendChild(title);
+          top.appendChild(badge);
+          card.appendChild(top);
+
+          const meta = document.createElement("div");
+          meta.className = "muted";
+          meta.textContent = `${sc.workspaceRoot} · approval:${sc.approvalMode}`;
+          card.appendChild(meta);
+
+          const actions = document.createElement("div");
+          actions.className = "approval-actions";
+          const runBtn = document.createElement("button");
+          runBtn.type = "button";
+          runBtn.className = "btn btn-primary btn-sm";
+          runBtn.textContent = "Run Now";
+          runBtn.addEventListener("click", async () => {
+            const r = await apiFetch(`/api/schedules/${encodeURIComponent(sc.id)}/run`, { method: "POST", body: "{}" });
+            await refreshSessions();
+            if (r.sessionId) selectSession(r.sessionId);
+          });
+          const toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = "btn btn-ghost btn-sm";
+          toggleBtn.textContent = sc.enabled ? "Disable" : "Enable";
+          toggleBtn.addEventListener("click", async () => {
+            await apiFetch(`/api/schedules/${encodeURIComponent(sc.id)}/toggle`, {
+              method: "POST",
+              body: JSON.stringify({ enabled: !sc.enabled }),
+            });
+            loadAgentsAndSchedulesDrawer();
+            refreshAgentsBadge().catch(() => {});
+          });
+          actions.appendChild(runBtn);
+          actions.appendChild(toggleBtn);
+          card.appendChild(actions);
+          el.drawerBody.appendChild(card);
+        }
+      }
+    } catch (err) {
+      el.drawerBody.textContent = "Failed to load agents/schedules: " + err.message;
+    }
   }
 
   async function loadDiffDrawer() {
@@ -892,10 +1131,12 @@
   });
 
   el.diffDrawerBtn.addEventListener("click", () => loadDiffDrawer());
+  if (el.agentsDrawerBtn) el.agentsDrawerBtn.addEventListener("click", () => loadAgentsAndSchedulesDrawer());
   el.modelsDrawerBtn.addEventListener("click", () => loadModelsAndMCPDrawer());
   el.drawerRefreshBtn.addEventListener("click", () => {
     if (state.drawerMode === "diff") loadDiffDrawer();
     else if (state.drawerMode === "models") loadModelsAndMCPDrawer();
+    else if (state.drawerMode === "agents") loadAgentsAndSchedulesDrawer();
   });
   el.drawerCloseBtn.addEventListener("click", () => {
     state.drawerMode = "";

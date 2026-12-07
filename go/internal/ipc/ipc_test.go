@@ -536,6 +536,76 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 			var r WebEnsureResult
 			mustUnmarshalStrict(t, frame.Result, &r)
 			rebuilt, err = NewResponse(frame.ID, r)
+		case 41:
+			assertKind(t, kind, FrameRequest)
+			var p SubagentListParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 42:
+			assertKind(t, kind, FrameResponse)
+			var r SubagentListResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 43:
+			assertKind(t, kind, FrameRequest)
+			var p SubagentCancelParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 44:
+			assertKind(t, kind, FrameResponse)
+			var r SubagentCancelResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 45:
+			assertKind(t, kind, FrameRequest)
+			var p ScheduleCreateParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 46:
+			assertKind(t, kind, FrameResponse)
+			var r ScheduleCreateResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 47:
+			assertKind(t, kind, FrameRequest)
+			var p ScheduleListParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 48:
+			assertKind(t, kind, FrameResponse)
+			var r ScheduleListResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 49:
+			assertKind(t, kind, FrameRequest)
+			var p ScheduleToggleParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 50:
+			assertKind(t, kind, FrameResponse)
+			var r ScheduleToggleResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 51:
+			assertKind(t, kind, FrameRequest)
+			var p ScheduleDeleteParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 52:
+			assertKind(t, kind, FrameResponse)
+			var r ScheduleDeleteResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
+		case 53:
+			assertKind(t, kind, FrameRequest)
+			var p ScheduleRunNowParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 54:
+			assertKind(t, kind, FrameResponse)
+			var r ScheduleRunNowResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
 		default:
 			t.Fatalf("unexpected line %d", lineCount)
 		}
@@ -551,8 +621,8 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("scan client/frames.ndjson: %v", err)
 	}
-	if lineCount != 40 {
-		t.Fatalf("expected 40 lines in client/frames.ndjson, got %d", lineCount)
+	if lineCount != 54 {
+		t.Fatalf("expected 54 lines in client/frames.ndjson, got %d", lineCount)
 	}
 }
 

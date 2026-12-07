@@ -95,6 +95,31 @@ Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) pl
   - Params: `{ "addr"?: string, "issueLoginCode"?: bool }`
   - Result: `{ "enabled": true, "addr": string, "url": string, "tokenPath": string, "loginCode"?: string }`
 
+#### `subagent.list` / `subagent.cancel` (Requests: Client -> Daemon)
+- `subagent.list`: Lists durable child subagent runs (optionally filtered by parent `sessionId`).
+  - Params: `{ "sessionId"?: string, "limit"?: number }`
+  - Result: `{ "subagents": [{ "id", "parentSessionId", "parentTurnId", "childSessionId", "role": "explorer" | "coder" | "verifier", "goal", "status": "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled", "summary"?, "lastSeq", "createdAt", "updatedAt" }] }`
+- `subagent.cancel`: Cancels an active subagent's child turn cleanly and marks the subagent `cancelled`.
+  - Params: `{ "subagentId": string, "reason"?: string }`
+  - Result: `{ "cancelled": bool, "subagentId": string, "childSessionId": string, "status": string }`
+
+#### `schedule.create` / `schedule.list` / `schedule.toggle` / `schedule.delete` / `schedule.run_now` (Requests: Client -> Daemon)
+- `schedule.create`: Persists a cron (`min hour dom mon dow`) or interval (`@every <duration>`, `@hourly`, `@daily`, `@weekly`, `@monthly`) schedule in SQLite. `approvalMode` defaults to `"ask"`; `"auto"` applies only to Tier 0/1 sandboxed actions (Tier 2 always pauses in `awaiting_approval`).
+  - Params: `{ "name": string, "workspaceRoot": string, "cronExpr": string, "prompt": string, "profile"?: string, "model"?: string, "approvalMode"?: "ask" | "auto" }`
+  - Result: `{ "schedule": { "id", "name", "workspaceRoot", "cronExpr", "prompt", "profile"?, "model"?, "approvalMode", "enabled", "lastRunAt"?, "nextRunAt", "lastSessionId"?, "lastStatus"?, "createdAt" } }`
+- `schedule.list`: Lists all persisted schedules.
+  - Params: `{}`
+  - Result: `{ "schedules": [...] }`
+- `schedule.toggle`: Enables or disables a schedule (recomputing `nextRunAt` when re-enabled).
+  - Params: `{ "id": string, "enabled": bool }`
+  - Result: `{ "schedule": {...} }`
+- `schedule.delete`: Removes a persisted schedule by ID.
+  - Params: `{ "id": string }`
+  - Result: `{ "deleted": bool, "id": string }`
+- `schedule.run_now`: Immediately triggers a schedule into a dedicated sandboxed session (validating workspace containment and loading only user-level config).
+  - Params: `{ "id": string }`
+  - Result: `{ "triggered": bool, "scheduleId": string, "sessionId": string, "turnId": string }`
+
 ---
 
 ### 2.2 Session & Op Lifecycle
@@ -143,7 +168,7 @@ Attaches the client to a session for replay + live streaming.
   }
 }
 ```
-Following `session.attach` with `subscribe: true`, `vaskd` emits `event.emitted` notifications for all stored events with `seq > afterSeq`, then streams live events seamlessly.
+Following `session.attach` with `subscribe: true`, `vaskd` emits `event.emitted` notifications for all stored events with `seq > afterSeq`, then streams live events seamlessly. Each item in `pendingApprovals` includes `{ "approvalId", "turnId", "callId", "tool", "tier", "summary", "command"?, "paths"? }`, plus optional `{ "sessionId"?, "subagentId"?, "subagentRole"? }` when the pending approval belongs to an active child subagent.
 
 #### `session.detach` / `session.list` / `session.compact` / `session.diff` / `session.rewind` (Requests: Client -> Daemon)
 - `session.detach`: Params `{ "sessionId": string }`. Unsubscribes this client connection **without interrupting the running turn**.
@@ -242,6 +267,12 @@ Every session state transition uses one canonical envelope:
 | `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted |
 | `session.compacted` | `{ "compactedThroughSeq", "summary", "estimatedTokensBefore", "estimatedTokensAfter" }` | Older turns compacted into summary while preserving immutable event log |
 | `session.rewound` | `{ "rewoundTurns", "targetTurnId"?, "rewoundToSeq", "restoredFiles"?, "deletedFiles"? }` | Active LLM context and workspace edits rewound to checkpoint |
+| `subagent.started` | `{ "subagentId", "parentTurnId", "childSessionId", "role", "goal" }` | Child subagent session started for parent turn |
+| `subagent.approval_needed` | `{ "subagentId", "childSessionId", "subagentRole"?, "approvalId", "childTurnId"?, "callId", "tool"?, "tier": 1 \| 2, "summary", "command"?, "paths"? }` | Child subagent paused at a Tier 1/2 approval gate; surfaced on parent session stream |
+| `subagent.approval_resolved` | `{ "subagentId", "childSessionId", "approvalId", "decision", "resolvedBy" }` | Bubbled subagent approval resolved |
+| `subagent.completed` | `{ "subagentId", "childSessionId", "role", "summary" }` | Child subagent completed with summary |
+| `subagent.failed` | `{ "subagentId", "childSessionId", "role", "goal"?, "error" }` | Child subagent failed (including unclean daemon restart recovery) |
+| `subagent.cancelled` | `{ "subagentId", "childSessionId", "role", "reason"? }` | Child subagent cancelled cleanly |
 | `security.warning` | `{ "code", "message", "degradedCapabilities": string[] }` | Emitted when `--allow-degraded-sandbox` is active or a sandbox feature degrades |
 
 #### `daemon.heartbeat` (Notification: Daemon -> Client)

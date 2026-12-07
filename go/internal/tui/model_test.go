@@ -202,6 +202,30 @@ func (f *fakeBackend) SessionRewind(_ context.Context, params ipc.SessionRewindP
 	return f.rewindRes, nil
 }
 
+func (f *fakeBackend) SubagentList(_ context.Context, _ ipc.SubagentListParams) (*ipc.SubagentListResult, error) {
+	return &ipc.SubagentListResult{Subagents: []ipc.SubagentInfo{}}, nil
+}
+
+func (f *fakeBackend) SubagentCancel(_ context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, error) {
+	return &ipc.SubagentCancelResult{Cancelled: true, SubagentID: params.SubagentID, Status: "cancelled"}, nil
+}
+
+func (f *fakeBackend) ScheduleList(_ context.Context) (*ipc.ScheduleListResult, error) {
+	return &ipc.ScheduleListResult{Schedules: []ipc.ScheduleInfo{}}, nil
+}
+
+func (f *fakeBackend) ScheduleToggle(_ context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, error) {
+	return &ipc.ScheduleToggleResult{Schedule: ipc.ScheduleInfo{ID: params.ID, Enabled: params.Enabled}}, nil
+}
+
+func (f *fakeBackend) ScheduleDelete(_ context.Context, id string) (*ipc.ScheduleDeleteResult, error) {
+	return &ipc.ScheduleDeleteResult{Deleted: true, ID: id}, nil
+}
+
+func (f *fakeBackend) ScheduleRunNow(_ context.Context, id string) (*ipc.ScheduleRunNowResult, error) {
+	return &ipc.ScheduleRunNowResult{Triggered: true, ScheduleID: id, SessionID: "ses_sched", TurnID: "trn_sched"}, nil
+}
+
 func (f *fakeBackend) Events() <-chan ipc.EventEmittedParams { return f.events }
 func (f *fakeBackend) Close() error                          { return nil }
 
@@ -643,5 +667,65 @@ func TestModelAggregatesMultiStepUsageIntoSingleTurnCompletedFooter(t *testing.T
 	}
 	if idxTool, idxUsage := strings.Index(view, "fs_list [T0]"), strings.Index(view, "usage ["); idxTool < 0 || idxUsage < idxTool {
 		t.Fatalf("expected usage footer after tool card, got tool=%d usage=%d\n%s", idxTool, idxUsage, view)
+	}
+}
+
+func TestModelSubagentApprovalBubblingAndSlashCommands(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 38})
+
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_p", "subagent.started", map[string]any{
+		"subagentId":     "sub_1",
+		"parentTurnId":   "trn_p",
+		"childSessionId": "ses_child_1",
+		"role":           "coder",
+		"goal":           "Add helper",
+	})})
+	m = updateModel(t, m, EventMsg{Event: makeEvent(2, "trn_p", "subagent.approval_needed", map[string]any{
+		"subagentId":     "sub_1",
+		"childSessionId": "ses_child_1",
+		"subagentRole":   "coder",
+		"approvalId":     "apr_child_1",
+		"childTurnId":    "trn_c",
+		"callId":         "call_c",
+		"tool":           "fs_patch",
+		"tier":           1,
+		"summary":        "Patch helper.go",
+		"paths":          []string{"helper.go"},
+	})})
+
+	view := stripANSI(m.View().Content)
+	if !strings.Contains(view, "subagent:coder") || !strings.Contains(view, "Patch helper.go") {
+		t.Fatalf("expected bubbled subagent approval modal, got:\n%s", view)
+	}
+
+	// Pressing 'a' must dispatch approval.decide targeting the child sessionId.
+	updated, cmd := m.Update(tea.KeyPressMsg{Text: "a", Code: 'a'})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected tea.Cmd on approval keypress")
+	}
+	m = updateModel(t, m, cmd())
+	fb.mu.Lock()
+	gotApprovals := append([]recordedApproval(nil), fb.approvals...)
+	fb.mu.Unlock()
+	if len(gotApprovals) != 1 || gotApprovals[0].SessionID != "ses_child_1" || gotApprovals[0].ApprovalID != "apr_child_1" {
+		t.Fatalf("expected approval targeting child ses_child_1, got %+v", gotApprovals)
+	}
+
+	// /agents and /schedule slash commands execute cleanly.
+	for _, slash := range []string{"/agents", "/schedule"} {
+		m.ta.SetValue(slash)
+		u2, scmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = u2.(Model)
+		if scmd == nil {
+			t.Fatalf("expected tea.Cmd for %q", slash)
+		}
+		m = updateModel(t, m, scmd())
+	}
+	view2 := stripANSI(m.View().Content)
+	if !strings.Contains(view2, "No subagents found.") || !strings.Contains(view2, "No schedules configured.") {
+		t.Fatalf("expected /agents and /schedule output in transcript, got:\n%s", view2)
 	}
 }

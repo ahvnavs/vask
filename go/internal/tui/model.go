@@ -81,6 +81,22 @@ type (
 		Result *ipc.SessionRewindResult
 		Err    error
 	}
+	SubagentsListedMsg struct {
+		Result *ipc.SubagentListResult
+		Err    error
+	}
+	SubagentCancelledMsg struct {
+		Result *ipc.SubagentCancelResult
+		Err    error
+	}
+	SchedulesListedMsg struct {
+		Result *ipc.ScheduleListResult
+		Err    error
+	}
+	ScheduleActionMsg struct {
+		Notice string
+		Err    error
+	}
 	DetachedMsg struct {
 		Err error
 	}
@@ -362,6 +378,42 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case SubagentsListedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to list subagents: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatSubagentsNotice(msg.Result.Subagents))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case SubagentCancelledMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to cancel subagent: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(fmt.Sprintf("Subagent %s -> %s", msg.Result.SubagentID, msg.Result.Status))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case SchedulesListedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to list schedules: "+msg.Err.Error())
+		} else if msg.Result != nil {
+			m.transcript.appendNotice(formatSchedulesNotice(msg.Result.Schedules))
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case ScheduleActionMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Schedule command failed: "+msg.Err.Error())
+		} else if msg.Notice != "" {
+			m.transcript.appendNotice(msg.Notice)
+		}
+		m.refreshViewport()
+		return m, nil
+
 	case DetachedMsg:
 		return m, tea.Quit
 	}
@@ -419,17 +471,21 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Interactive approval modal intercepts a/s/d while pending approvals exist.
 	if len(m.pendingApprovals) > 0 {
 		ap := m.pendingApprovals[0]
+		targetSession := ap.SessionID
+		if targetSession == "" {
+			targetSession = m.sessionID
+		}
 		switch k {
 		case "a":
-			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "allow_once")
+			return m, decideApprovalCmd(m.backend, targetSession, ap.ApprovalID, "allow_once")
 		case "s":
 			if ap.Tier >= 2 {
 				m.setStatusNotice("Session grant disabled on Tier 2 elevated actions — press [a] Allow once or [d] Deny.")
 				return m, nil
 			}
-			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "allow_session")
+			return m, decideApprovalCmd(m.backend, targetSession, ap.ApprovalID, "allow_session")
 		case "d":
-			return m, decideApprovalCmd(m.backend, m.sessionID, ap.ApprovalID, "deny")
+			return m, decideApprovalCmd(m.backend, targetSession, ap.ApprovalID, "deny")
 		default:
 			return m, nil
 		}
@@ -503,6 +559,50 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		}
+
+	case "/agents":
+		if len(fields) == 1 || (len(fields) == 2 && strings.EqualFold(fields[1], "list")) {
+			m.transcript.appendNotice("Listing session subagents...")
+			m.refreshViewport()
+			return m, listSubagentsCmd(m.backend, m.sessionID)
+		}
+		if len(fields) == 2 && strings.EqualFold(fields[1], "all") {
+			m.transcript.appendNotice("Listing all subagents...")
+			m.refreshViewport()
+			return m, listSubagentsCmd(m.backend, "")
+		}
+		if len(fields) >= 3 && strings.EqualFold(fields[1], "cancel") {
+			m.transcript.appendNotice("Cancelling subagent " + fields[2] + "...")
+			m.refreshViewport()
+			return m, cancelSubagentCmd(m.backend, fields[2])
+		}
+		m.transcript.appendNotice("Usage: /agents [list|all|cancel <subagentId>]")
+		m.refreshViewport()
+		return m, nil
+
+	case "/schedule":
+		if len(fields) == 1 || (len(fields) == 2 && strings.EqualFold(fields[1], "list")) {
+			m.transcript.appendNotice("Listing persistent schedules...")
+			m.refreshViewport()
+			return m, listSchedulesCmd(m.backend)
+		}
+		if len(fields) == 3 {
+			sub := strings.ToLower(fields[1])
+			id := fields[2]
+			switch sub {
+			case "run":
+				return m, runScheduleCmd(m.backend, id)
+			case "enable":
+				return m, toggleScheduleCmd(m.backend, id, true)
+			case "disable":
+				return m, toggleScheduleCmd(m.backend, id, false)
+			case "delete":
+				return m, deleteScheduleCmd(m.backend, id)
+			}
+		}
+		m.transcript.appendNotice("Usage: /schedule [list|run <id>|enable <id>|disable <id>|delete <id>] (create via `vask schedule add ...`)")
+		m.refreshViewport()
+		return m, nil
 
 	case "/compact":
 		if m.isTurnActive() {
@@ -677,6 +777,59 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 			m.resizeLayout()
 		}
 
+	case "subagent.approval_needed":
+		var p struct {
+			SubagentID     string   `json:"subagentId"`
+			ChildSessionID string   `json:"childSessionId"`
+			SubagentRole   string   `json:"subagentRole"`
+			ApprovalID     string   `json:"approvalId"`
+			ChildTurnID    string   `json:"childTurnId"`
+			CallID         string   `json:"callId"`
+			Tool           string   `json:"tool"`
+			Tier           int      `json:"tier"`
+			Summary        string   `json:"summary"`
+			Command        *string  `json:"command"`
+			Paths          []string `json:"paths"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			targetSession := p.ChildSessionID
+			if targetSession == "" {
+				targetSession = m.sessionID
+			}
+			m.addPendingApproval(ipc.PendingApprovalSummary{
+				ApprovalID:   p.ApprovalID,
+				SessionID:    targetSession,
+				SubagentID:   p.SubagentID,
+				SubagentRole: p.SubagentRole,
+				TurnID:       p.ChildTurnID,
+				CallID:       p.CallID,
+				Tool:         p.Tool,
+				Tier:         p.Tier,
+				Summary:      p.Summary,
+				Command:      p.Command,
+				Paths:        p.Paths,
+			})
+			m.resizeLayout()
+		}
+
+	case "subagent.approval_resolved":
+		var p struct {
+			ApprovalID string `json:"approvalId"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			m.removePendingApproval(p.ApprovalID)
+			m.resizeLayout()
+		}
+
+	case "subagent.completed", "subagent.failed", "subagent.cancelled":
+		var p struct {
+			SubagentID string `json:"subagentId"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.SubagentID != "" {
+			m.removePendingSubagentApprovals(p.SubagentID)
+			m.resizeLayout()
+		}
+
 	case "security.warning":
 		var p struct {
 			Code                 string   `json:"code"`
@@ -716,6 +869,16 @@ func (m *Model) removePendingApproval(approvalID string) {
 			return
 		}
 	}
+}
+
+func (m *Model) removePendingSubagentApprovals(subagentID string) {
+	filtered := m.pendingApprovals[:0]
+	for _, ap := range m.pendingApprovals {
+		if ap.SubagentID != subagentID {
+			filtered = append(filtered, ap)
+		}
+	}
+	m.pendingApprovals = filtered
 }
 
 func (m *Model) isTurnActive() bool {
@@ -832,8 +995,15 @@ func (m Model) renderApprovalModal(ap ipc.PendingApprovalSummary) string {
 	}
 
 	toolPart := ""
+	if ap.SubagentID != "" {
+		role := ap.SubagentRole
+		if role == "" {
+			role = "agent"
+		}
+		toolPart += " " + m.theme.BadgeWarn.Render("subagent:"+role)
+	}
 	if ap.Tool != "" {
-		toolPart = " " + m.theme.ToolHeader.Render(ap.Tool)
+		toolPart += " " + m.theme.ToolHeader.Render(ap.Tool)
 	}
 	header := tierBadge + toolPart + " — " + ap.Summary
 
@@ -928,6 +1098,8 @@ func helpText() string {
 		"  /sessions              List sessions from vaskd",
 		"  /models                List configured profiles and local Ollama models",
 		"  /mcp [reload]          List active MCP servers & tools, or reload config",
+		"  /agents [cancel <id>]  List background subagents or cancel one",
+		"  /schedule [subcmd]     List or manage persistent schedules",
 		"  /model <prov>/<model>  Override model or profile for subsequent turns",
 		"  /compact [focus]       Summarize older turns to compact context",
 		"  /diff                  Show unified diff of session workspace edits",
@@ -1024,6 +1196,39 @@ func formatSessionsNotice(sessions []ipc.SessionSummary) string {
 	for _, s := range sessions {
 		fmt.Fprintf(&b, "\n  %s  %-17s  seq=%-4d  %s",
 			shortID(s.SessionID), s.Status, s.LastSeq, s.WorkspaceRoot)
+	}
+	return b.String()
+}
+
+func formatSubagentsNotice(list []ipc.SubagentInfo) string {
+	if len(list) == 0 {
+		return "No subagents found."
+	}
+	var b strings.Builder
+	b.WriteString("Subagents:")
+	for _, sa := range list {
+		fmt.Fprintf(&b, "\n  %s  %-8s  %-17s  child=%s  seq=%-4d  %s",
+			sa.ID, sa.Role, sa.Status, shortID(sa.ChildSessionID), sa.LastSeq, truncateUTF8Bytes(sa.Goal, 60))
+	}
+	return b.String()
+}
+
+func formatSchedulesNotice(list []ipc.ScheduleInfo) string {
+	if len(list) == 0 {
+		return "No schedules configured."
+	}
+	var b strings.Builder
+	b.WriteString("Schedules:")
+	for _, sc := range list {
+		state := "disabled"
+		if sc.Enabled {
+			state = "enabled"
+			if sc.LastStatus != nil && *sc.LastStatus != "" {
+				state = *sc.LastStatus
+			}
+		}
+		fmt.Fprintf(&b, "\n  %s  %-16s  %-12s  %-10s  approval=%s  %s",
+			sc.ID, sc.Name, sc.CronExpr, state, sc.ApprovalMode, sc.WorkspaceRoot)
 	}
 	return b.String()
 }
@@ -1193,5 +1398,86 @@ func detachCmd(b DaemonBackend, sessionID string) tea.Cmd {
 		defer cancel()
 		_, err := b.SessionDetach(ctx, sessionID)
 		return DetachedMsg{Err: err}
+	}
+}
+
+func listSubagentsCmd(b DaemonBackend, sessionID string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SubagentsListedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.SubagentList(ctx, ipc.SubagentListParams{SessionID: sessionID, Limit: 50})
+		return SubagentsListedMsg{Result: res, Err: err}
+	}
+}
+
+func cancelSubagentCmd(b DaemonBackend, subagentID string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SubagentCancelledMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.SubagentCancel(ctx, ipc.SubagentCancelParams{SubagentID: subagentID, Reason: "cancelled via /agents"})
+		return SubagentCancelledMsg{Result: res, Err: err}
+	}
+}
+
+func listSchedulesCmd(b DaemonBackend) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return SchedulesListedMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.ScheduleList(ctx)
+		return SchedulesListedMsg{Result: res, Err: err}
+	}
+}
+
+func toggleScheduleCmd(b DaemonBackend, id string, enabled bool) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return ScheduleActionMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.ScheduleToggle(ctx, ipc.ScheduleToggleParams{ID: id, Enabled: enabled})
+		if err != nil {
+			return ScheduleActionMsg{Err: err}
+		}
+		return ScheduleActionMsg{Notice: fmt.Sprintf("Schedule %s (%s) enabled=%v", res.Schedule.ID, res.Schedule.Name, res.Schedule.Enabled)}
+	}
+}
+
+func deleteScheduleCmd(b DaemonBackend, id string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return ScheduleActionMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.ScheduleDelete(ctx, id)
+		if err != nil {
+			return ScheduleActionMsg{Err: err}
+		}
+		return ScheduleActionMsg{Notice: fmt.Sprintf("Deleted schedule %s", res.ID)}
+	}
+}
+
+func runScheduleCmd(b DaemonBackend, id string) tea.Cmd {
+	return func() tea.Msg {
+		if b == nil {
+			return ScheduleActionMsg{Err: fmt.Errorf("no daemon backend")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		defer cancel()
+		res, err := b.ScheduleRunNow(ctx, id)
+		if err != nil {
+			return ScheduleActionMsg{Err: err}
+		}
+		return ScheduleActionMsg{Notice: fmt.Sprintf("Triggered schedule %s -> session %s", res.ScheduleID, res.SessionID)}
 	}
 }

@@ -23,6 +23,12 @@ type DaemonBackend interface {
 	SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error)
 	SessionDiff(ctx context.Context, params ipc.SessionDiffParams) (*ipc.SessionDiffResult, error)
 	SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error)
+	SubagentList(ctx context.Context, params ipc.SubagentListParams) (*ipc.SubagentListResult, error)
+	SubagentCancel(ctx context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, error)
+	ScheduleList(ctx context.Context) (*ipc.ScheduleListResult, error)
+	ScheduleToggle(ctx context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, error)
+	ScheduleDelete(ctx context.Context, id string) (*ipc.ScheduleDeleteResult, error)
+	ScheduleRunNow(ctx context.Context, id string) (*ipc.ScheduleRunNowResult, error)
 	Events() <-chan ipc.EventEmittedParams
 	Close() error
 }
@@ -83,6 +89,30 @@ func (b *ClientBackend) SessionDiff(ctx context.Context, params ipc.SessionDiffP
 
 func (b *ClientBackend) SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error) {
 	return b.c.SessionRewind(ctx, params)
+}
+
+func (b *ClientBackend) SubagentList(ctx context.Context, params ipc.SubagentListParams) (*ipc.SubagentListResult, error) {
+	return b.c.SubagentList(ctx, params)
+}
+
+func (b *ClientBackend) SubagentCancel(ctx context.Context, params ipc.SubagentCancelParams) (*ipc.SubagentCancelResult, error) {
+	return b.c.SubagentCancel(ctx, params)
+}
+
+func (b *ClientBackend) ScheduleList(ctx context.Context) (*ipc.ScheduleListResult, error) {
+	return b.c.ScheduleList(ctx)
+}
+
+func (b *ClientBackend) ScheduleToggle(ctx context.Context, params ipc.ScheduleToggleParams) (*ipc.ScheduleToggleResult, error) {
+	return b.c.ScheduleToggle(ctx, params)
+}
+
+func (b *ClientBackend) ScheduleDelete(ctx context.Context, id string) (*ipc.ScheduleDeleteResult, error) {
+	return b.c.ScheduleDelete(ctx, id)
+}
+
+func (b *ClientBackend) ScheduleRunNow(ctx context.Context, id string) (*ipc.ScheduleRunNowResult, error) {
+	return b.c.ScheduleRunNow(ctx, id)
 }
 
 func (b *ClientBackend) Events() <-chan ipc.EventEmittedParams {

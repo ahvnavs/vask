@@ -1049,3 +1049,251 @@ func runACPCmd(opts commonOpts, args []string) int {
 	}
 	return 0
 }
+
+func runAgentsCmd(opts commonOpts, args []string) int {
+	fs := flag.NewFlagSet("vask agents", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	sessionID := fs.String("session", "", "Filter subagents by parent session ID")
+	limit := fs.Int("limit", 50, "Maximum number of subagents to display")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	res, err := c.SubagentList(ctx, ipc.SubagentListParams{
+		SessionID: strings.TrimSpace(*sessionID),
+		Limit:     *limit,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "subagent.list failed: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+
+	if len(res.Subagents) == 0 {
+		fmt.Println("No subagents found.")
+		return 0
+	}
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPARENT\tCHILD\tROLE\tSTATUS\tSEQ\tGOAL")
+	for _, sa := range res.Subagents {
+		goal := strings.ReplaceAll(strings.TrimSpace(sa.Goal), "\n", " ")
+		if len(goal) > 60 {
+			goal = goal[:57] + "..."
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			sa.ID, sa.ParentSessionID, sa.ChildSessionID, sa.Role, sa.Status, sa.LastSeq, goal)
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+func runScheduleCmd(opts commonOpts, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: vask schedule <add|list|enable|disable|delete|run> [flags]")
+		return 2
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("vask schedule "+sub, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	var (
+		name      *string
+		cronExpr  *string
+		workspace *string
+		prompt    *string
+		profile   *string
+		model     *string
+		approval  *string
+	)
+	if sub == "add" {
+		name = fs.String("name", "", "Schedule name")
+		cronExpr = fs.String("cron", "", "Cron expression (min hour dom mon dow) or @every <dur>/@hourly/@daily")
+		workspace = fs.String("workspace", "", "Workspace directory path (defaults to cwd)")
+		prompt = fs.String("prompt", "", "Prompt to submit on trigger")
+		profile = fs.String("profile", "", "Provider profile")
+		model = fs.String("model", "", "Model override")
+		approval = fs.String("approval", "ask", "Approval mode (ask|auto)")
+	}
+
+	reordered, err := reorderFlagsBeforePositional(args[1:], map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
+		"name": true, "cron": true, "workspace": true, "prompt": true,
+		"profile": true, "model": true, "approval": true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	defer c.Close()
+
+	switch sub {
+	case "add":
+		if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask schedule add --name <name> --cron \"<expr>\" --workspace <dir> --prompt \"<prompt>\" [--approval ask|auto]")
+			return 2
+		}
+		ws := resolveWorkspaceFlag(*workspace)
+		res, err := c.ScheduleCreate(ctx, ipc.ScheduleCreateParams{
+			Name:          strings.TrimSpace(*name),
+			WorkspaceRoot: ws,
+			CronExpr:      strings.TrimSpace(*cronExpr),
+			Prompt:        *prompt,
+			Profile:       strings.TrimSpace(*profile),
+			Model:         strings.TrimSpace(*model),
+			ApprovalMode:  strings.TrimSpace(*approval),
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "schedule.create failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		nextAt := time.UnixMilli(res.Schedule.NextRunAt).Local().Format("2006-01-02 15:04:05")
+		fmt.Printf("Created schedule %s (%s, cron=%q, approval=%s, next=%s)\n",
+			res.Schedule.ID, res.Schedule.Name, res.Schedule.CronExpr, res.Schedule.ApprovalMode, nextAt)
+		return 0
+
+	case "list":
+		res, err := c.ScheduleList(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "schedule.list failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		if len(res.Schedules) == 0 {
+			fmt.Println("No schedules configured.")
+			return 0
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tNAME\tCRON\tENABLED\tAPPROVAL\tLAST STATUS\tNEXT RUN\tWORKSPACE")
+		for _, s := range res.Schedules {
+			lastSt := "-"
+			if s.LastStatus != nil && *s.LastStatus != "" {
+				lastSt = *s.LastStatus
+			}
+			nextAt := time.UnixMilli(s.NextRunAt).Local().Format("2006-01-02 15:04:05")
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\t%s\t%s\t%s\n",
+				s.ID, s.Name, s.CronExpr, s.Enabled, s.ApprovalMode, lastSt, nextAt, s.WorkspaceRoot)
+		}
+		_ = tw.Flush()
+		return 0
+
+	case "enable", "disable":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintf(os.Stderr, "usage: vask schedule %s <schedule-id> [--json]\n", sub)
+			return 2
+		}
+		enabled := sub == "enable"
+		res, err := c.ScheduleToggle(ctx, ipc.ScheduleToggleParams{
+			ID:      strings.TrimSpace(pos[0]),
+			Enabled: enabled,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "schedule.toggle failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		fmt.Printf("Schedule %s (%s) enabled=%v\n", res.Schedule.ID, res.Schedule.Name, res.Schedule.Enabled)
+		return 0
+
+	case "delete":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask schedule delete <schedule-id> [--json]")
+			return 2
+		}
+		res, err := c.ScheduleDelete(ctx, strings.TrimSpace(pos[0]))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "schedule.delete failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		fmt.Printf("Deleted schedule %s.\n", res.ID)
+		return 0
+
+	case "run":
+		pos := fs.Args()
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask schedule run <schedule-id> [--json]")
+			return 2
+		}
+		res, err := c.ScheduleRunNow(ctx, strings.TrimSpace(pos[0]))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "schedule.run_now failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		fmt.Printf("Triggered schedule %s -> session %s (turn %s)\n", res.ScheduleID, res.SessionID, res.TurnID)
+		return 0
+
+	default:
+		fmt.Fprintf(os.Stderr, "unknown schedule subcommand %q (expected add|list|enable|disable|delete|run)\n", sub)
+		return 2
+	}
+}

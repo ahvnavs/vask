@@ -46,10 +46,11 @@ type Config struct {
 	AllowEnvFallback     bool
 	WebAddr              string
 	HasWebAddr           bool
-	WebAllowRemote       bool
-	HasWebAllowRemote    bool
-	WebTokenPath         string
-	HTTPClient           *http.Client
+	WebAllowRemote        bool
+	HasWebAllowRemote     bool
+	WebTokenPath          string
+	HTTPClient            *http.Client
+	SchedulerTickInterval time.Duration
 }
 
 type violationNotice struct {
@@ -93,6 +94,9 @@ type Daemon struct {
 
 	webMu  sync.Mutex
 	webSrv *web.Server
+
+	subagentWaitersMu sync.Mutex
+	subagentWaiters   map[string]chan subagentOutcome
 }
 
 // New initializes all vaskd subsystems without yet binding the Unix socket.
@@ -177,6 +181,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		clients:              make(map[*clientConn]struct{}),
 		lockFile:             lf,
 		defaultWorkspace:     wd,
+		subagentWaiters:      make(map[string]chan subagentOutcome),
 	}
 
 	baseCfg, err := config.Load(cfg.ConfigDir, "", config.CLIOverrides{
@@ -239,6 +244,7 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 		mcpCancel()
 	}
 	d.tryGo(d.violationWorker)
+	d.tryGo(d.schedulerLoop)
 	return d, nil
 }
 
@@ -981,7 +987,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 				sendErr(ipc.CodeInvalidCursor, "afterSeq out of bounds")
 				return
 			}
-			pending, err := cc.daemon.store.ListPendingApprovals(ctx, params.SessionID)
+			pending, err := cc.daemon.store.ListPendingApprovalsWithSubagents(ctx, params.SessionID)
 			if err != nil {
 				sendErr(ipc.CodeInternalError, err.Error())
 				return
@@ -1011,7 +1017,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			return
 		}
 
-		pumpCtx, pumpCancel := context.WithCancel(cc.daemon.ctx)
+		pumpCtx, pumpCancel := context.WithCancel(cc.connCtx)
 		cc.mu.Lock()
 		if prev := cc.subs[params.SessionID]; prev != nil {
 			prev.cancel()
@@ -1035,6 +1041,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 		})
 
 		if !cc.daemon.tryGo(func() {
+			defer pumpCancel()
 			cc.pumpSubscription(pumpCtx, sub)
 		}) {
 			pumpCancel()
@@ -1129,6 +1136,103 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			return
 		}
 		sendOK(res)
+
+	case "subagent.list":
+		var params ipc.SubagentListParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.listSubagentsRPC(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "subagent.cancel":
+		var params ipc.SubagentCancelParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.cancelSubagentRPC(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "schedule.create":
+		var params ipc.ScheduleCreateParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.createScheduleRPC(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "schedule.list":
+		var params ipc.ScheduleListParams
+		if err := unmarshalOptionalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.listSchedulesRPC(ctx)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "schedule.toggle":
+		var params ipc.ScheduleToggleParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.toggleScheduleRPC(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "schedule.delete":
+		var params ipc.ScheduleDeleteParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		res, rpcErr := cc.daemon.deleteScheduleRPC(ctx, params)
+		if rpcErr != nil {
+			sendErr(rpcErr.Code, rpcErr.Message)
+			return
+		}
+		sendOK(res)
+
+	case "schedule.run_now":
+		var params ipc.ScheduleRunNowParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.runScheduleNowRPC(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
 
 	default:
 		sendErr(ipc.CodeMethodNotFound, fmt.Sprintf("unknown method %q", req.Method))
@@ -1239,11 +1343,6 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
-	actor := d.getOrCreateActor(sess.SessionID)
-	if actor == nil {
-		return nil, ipc.NewRPCError(ipc.CodeInternalError, "daemon shutting down")
-	}
-
 	opID := params.OpID
 	if opID == "" {
 		opID = store.NewID("op")
@@ -1267,13 +1366,24 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
-	depth, err := actor.enqueue(queuedOp{
-		opID:          opID,
-		turnID:        turnID,
-		prompt:        params.Prompt,
-		attachments:   params.Attachments,
-		modelOverride: modelOverride,
-	})
+	var depth int
+	for attempt := 0; attempt < 2; attempt++ {
+		actor := d.getOrCreateActor(sess.SessionID)
+		if actor == nil {
+			err = errors.New("daemon shutting down")
+			break
+		}
+		depth, err = actor.enqueue(queuedOp{
+			opID:          opID,
+			turnID:        turnID,
+			prompt:        params.Prompt,
+			attachments:   params.Attachments,
+			modelOverride: modelOverride,
+		})
+		if !errors.Is(err, errActorReaped) {
+			break
+		}
+	}
 	if err != nil {
 		now := time.Now().UnixMilli()
 		code := ipc.CodeInternalError
@@ -1333,7 +1443,10 @@ func (d *Daemon) decideApproval(ctx context.Context, params ipc.ApprovalDecidePa
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 	if params.SessionID != "" && ap.SessionID != params.SessionID {
-		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "approvalId does not belong to sessionId")
+		sub, serr := d.store.GetSubagentByChildSession(ctx, ap.SessionID)
+		if serr != nil || sub == nil || sub.ParentSessionID != params.SessionID {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "approvalId does not belong to sessionId")
+		}
 	}
 	// Tier 2 never grants blanket allow_session scope.
 	if ap.Tier >= TierElevated && normDecision == "allow_session" {
@@ -1376,6 +1489,8 @@ func (d *Daemon) decideApproval(ctx context.Context, params ipc.ApprovalDecidePa
 		Note:       redNote,
 		ResolvedBy: "local-client",
 	})
+	d.notifySubagentApprovalResolved(ctx, ap.SessionID, resolved)
+	d.notifyScheduleSessionStatus(ctx, ap.SessionID, "running")
 
 	return &ipc.ApprovalDecideResult{
 		Accepted:   true,
@@ -1627,10 +1742,10 @@ func (d *Daemon) runnerReady() bool {
 	return err == nil
 }
 
-func toPendingSummaries(list []store.Approval) []ipc.PendingApprovalSummary {
+func toPendingSummaries(list []store.PendingApprovalRecord) []ipc.PendingApprovalSummary {
 	out := make([]ipc.PendingApprovalSummary, 0, len(list))
 	for _, a := range list {
-		out = append(out, ipc.PendingApprovalSummary{
+		sum := ipc.PendingApprovalSummary{
 			ApprovalID: a.ApprovalID,
 			TurnID:     a.TurnID,
 			CallID:     a.CallID,
@@ -1639,7 +1754,13 @@ func toPendingSummaries(list []store.Approval) []ipc.PendingApprovalSummary {
 			Summary:    a.Summary,
 			Command:    a.Command,
 			Paths:      a.Paths,
-		})
+		}
+		if a.SubagentID != "" {
+			sum.SessionID = a.SessionID
+			sum.SubagentID = a.SubagentID
+			sum.SubagentRole = a.SubagentRole
+		}
+		out = append(out, sum)
 	}
 	return out
 }

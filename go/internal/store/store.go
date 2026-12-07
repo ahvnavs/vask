@@ -36,6 +36,8 @@ var (
 	ErrApprovalNotFound = errors.New("approval not found")
 	ErrApprovalResolved = errors.New("approval already resolved")
 	ErrTurnNotFound     = errors.New("turn not found")
+	ErrSubagentNotFound = errors.New("subagent not found")
+	ErrScheduleNotFound = errors.New("schedule not found")
 	ErrInvalidCursor    = errors.New("afterSeq out of bounds")
 	ErrSlowSubscriber   = errors.New("subscriber event buffer overflowed")
 )
@@ -48,6 +50,7 @@ type Session struct {
 	ProviderProfile string  `json:"providerProfile"`
 	Model           string  `json:"model"`
 	ApprovalPolicy  string  `json:"approvalPolicy"`
+	UserConfigOnly  bool    `json:"userConfigOnly,omitempty"`
 	Status          string  `json:"status"`
 	ActiveTurnID    *string `json:"activeTurnId,omitempty"`
 	LastSeq         int64   `json:"lastSeq"`
@@ -109,6 +112,7 @@ type CreateSessionParams struct {
 	ProviderProfile string
 	Model           string
 	ApprovalPolicy  string
+	UserConfigOnly  bool
 }
 
 // AppendEventInput defines an event to append atomically to a session.
@@ -126,7 +130,7 @@ type AppendEventInput struct {
 // Subscription represents a replay snapshot plus bounded live event stream.
 type Subscription struct {
 	Session          Session
-	PendingApprovals []Approval
+	PendingApprovals []PendingApprovalRecord
 	Replay           []Event
 	ReplayMaxSeq     int64
 
@@ -478,14 +482,15 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
 			session_id, title, workspace_root, provider_profile, model,
-			approval_policy, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
-		) VALUES (?, ?, ?, ?, ?, ?, 'idle', NULL, 1, ?, ?)`,
+			approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', NULL, 1, ?, ?)`,
 		params.SessionID,
 		params.Title,
 		params.WorkspaceRoot,
 		params.ProviderProfile,
 		params.Model,
 		params.ApprovalPolicy,
+		boolToInt(params.UserConfigOnly),
 		now,
 		now,
 	); err != nil {
@@ -513,6 +518,7 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 		ProviderProfile: params.ProviderProfile,
 		Model:           params.Model,
 		ApprovalPolicy:  params.ApprovalPolicy,
+		UserConfigOnly:  params.UserConfigOnly,
 		Status:          "idle",
 		LastSeq:         1,
 		CreatedAtUnixMs: now,
@@ -524,11 +530,12 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, error) {
 	row := s.readerDB.QueryRowContext(ctx, `
 		SELECT session_id, title, workspace_root, provider_profile, model,
-		       approval_policy, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
+		       approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
 		FROM sessions WHERE session_id = ?`, sessionID)
 
 	var sess Session
 	var activeTurn sql.NullString
+	var userCfgOnly int
 	err := row.Scan(
 		&sess.SessionID,
 		&sess.Title,
@@ -536,6 +543,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, err
 		&sess.ProviderProfile,
 		&sess.Model,
 		&sess.ApprovalPolicy,
+		&userCfgOnly,
 		&sess.Status,
 		&activeTurn,
 		&sess.LastSeq,
@@ -548,6 +556,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, err
 	if err != nil {
 		return nil, err
 	}
+	sess.UserConfigOnly = userCfgOnly != 0
 	if activeTurn.Valid {
 		v := activeTurn.String
 		sess.ActiveTurnID = &v
@@ -562,7 +571,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 	}
 	query := `
 		SELECT session_id, title, workspace_root, provider_profile, model,
-		       approval_policy, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
+		       approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
 		FROM sessions`
 	var args []any
 	if statusFilter != "" {
@@ -582,6 +591,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 	for rows.Next() {
 		var sess Session
 		var activeTurn sql.NullString
+		var userCfgOnly int
 		if err := rows.Scan(
 			&sess.SessionID,
 			&sess.Title,
@@ -589,6 +599,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 			&sess.ProviderProfile,
 			&sess.Model,
 			&sess.ApprovalPolicy,
+			&userCfgOnly,
 			&sess.Status,
 			&activeTurn,
 			&sess.LastSeq,
@@ -597,6 +608,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 		); err != nil {
 			return nil, err
 		}
+		sess.UserConfigOnly = userCfgOnly != 0
 		if activeTurn.Valid {
 			v := activeTurn.String
 			sess.ActiveTurnID = &v
@@ -872,7 +884,7 @@ func (s *Store) Subscribe(ctx context.Context, sessionID string, afterSeq int64)
 		sub.Close()
 		return nil, err
 	}
-	pending, err := s.ListPendingApprovals(ctx, sessionID)
+	pending, err := s.ListPendingApprovalsWithSubagents(ctx, sessionID)
 	if err != nil {
 		sub.Close()
 		return nil, err
@@ -1332,6 +1344,9 @@ func (s *Store) RecoverInterruptedState(ctx context.Context) (int, error) {
 		WHERE decision = 'pending'`, now)
 	s.writeMu.Unlock()
 	if err := errors.Join(err1, err2); err != nil {
+		return len(stale), err
+	}
+	if err := s.recoverInterruptedSubagents(ctx, now); err != nil {
 		return len(stale), err
 	}
 	return len(stale), nil
