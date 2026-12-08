@@ -895,3 +895,114 @@ func TestWinBridgePathHelpers(t *testing.T) {
 		t.Fatalf("wslPathToWindows non-mnt = %q", got)
 	}
 }
+
+func TestVaskDoctorCommand(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS + Landlock/seccomp E2E test requires Linux")
+	}
+
+	vaskBin, vaskdBin, runnerBin := buildTestBinaries(t)
+
+	// Mock Ollama tags + ps endpoint returning llama3.2:latest (3.2B, size_vram=0).
+	mockOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[{"name":"llama3.2:latest","size":2019393189,"details":{"parameter_size":"3.2B"}}]}`)
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[{"name":"llama3.2:latest","size":2567826307,"size_vram":0,"details":{"parameter_size":"3.2B"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockOllama.Close()
+
+	// Mock Streamable HTTP MCP server so doctor reports a connected MCP server.
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "doc-mcp", Version: "1.0.0"}, nil)
+	mcp.AddTool(mcpSrv, &mcp.Tool{Name: "ping", Description: "Ping"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil, nil
+	})
+	mcpHTTP := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server { return mcpSrv }, nil))
+	defer mcpHTTP.Close()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	cfgDir := filepath.Join(tmp, "cfg")
+	dataDir := filepath.Join(tmp, "data")
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+
+	userTOML := fmt.Sprintf(`
+[mcp.servers.demo_mcp]
+transport = "streamable_http"
+enabled = true
+url = %q
+`, mcpHTTP.URL)
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte(userTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := append(os.Environ(),
+		"XDG_STATE_HOME="+stateDir,
+		"VASKD_BIN="+vaskdBin,
+		"VASK_RUNNER_BIN="+runnerBin,
+		"VASK_OLLAMA_BASE_URL="+mockOllama.URL,
+	)
+	runVask := func(args ...string) (string, error) {
+		cmd := exec.Command(vaskBin, args...)
+		cmd.Dir = wsDir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	startOut, err := runVask("daemon", "start", "--socket", sockPath, "--data-dir", dataDir, "--config-dir", cfgDir, "--runner-bin", runnerBin)
+	if err != nil {
+		t.Fatalf("daemon start failed: %v\n%s", err, startOut)
+	}
+	defer func() {
+		_, _ = runVask("daemon", "stop", "--socket", sockPath)
+	}()
+
+	textOut, err := runVask("doctor", "--socket", sockPath, "--config-dir", cfgDir, "--runner-bin", runnerBin)
+	if err != nil {
+		t.Fatalf("vask doctor failed: %v\n%s", err, textOut)
+	}
+	for _, want := range []string{
+		"vaskd:",
+		"running",
+		"vask-runner: ok",
+		"landlockAbi=",
+		"llama3.2:latest",
+		"reachable",
+		"CPU-only",
+		"demo_mcp: status=connected tools=1",
+		"qwen2.5-coder:7b",
+		"vask auth set",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Fatalf("vask doctor output missing %q:\n%s", want, textOut)
+		}
+	}
+
+	jsonOut, err := runVask("doctor", "--socket", sockPath, "--config-dir", cfgDir, "--runner-bin", runnerBin, "--json")
+	if err != nil {
+		t.Fatalf("vask doctor --json failed: %v\n%s", err, jsonOut)
+	}
+	var rep doctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &rep); err != nil {
+		t.Fatalf("decode doctor json: %v\n%s", err, jsonOut)
+	}
+	if !rep.Daemon.Running || !rep.Runner.OK || !rep.Provider.OllamaReachable || !rep.Provider.SmallLocalModel || !rep.Provider.CPUOnly {
+		t.Fatalf("unexpected doctor JSON report: %+v", rep)
+	}
+	if len(rep.MCP.Servers) != 1 || rep.MCP.Servers[0].Name != "demo_mcp" || rep.MCP.Servers[0].ToolCount != 1 {
+		t.Fatalf("unexpected doctor MCP report: %+v", rep.MCP)
+	}
+}

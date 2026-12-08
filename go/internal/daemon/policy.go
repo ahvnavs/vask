@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/mcpclient"
+	"github.com/vask-ai/vask/internal/store"
 )
 
 const (
@@ -82,6 +84,8 @@ type ToolSelectionOptions struct {
 	ExposeMCPTools  string // "auto" (default), "always", or "never"
 	IsLocalProvider bool
 	Prompt          string
+	HasAttachments  bool
+	Step            int
 	WithMCP         bool
 	WithSubagents   bool
 	MCPUsed         bool
@@ -91,6 +95,7 @@ type ToolSelectionOptions struct {
 // ToolSelectionResult returns the selected tool definitions and which optional groups were attached.
 type ToolSelectionResult struct {
 	Tools             []llm.ToolDefinition
+	ActiveMCPTools    []mcpclient.DiscoveredTool
 	IncludedMCP       bool
 	IncludedSubagents bool
 }
@@ -136,6 +141,20 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 	exposeMCP, ok := config.NormalizeExposeMCPTools(opts.ExposeMCPTools)
 	if !ok {
 		exposeMCP = config.DefaultExposeMCPTools
+	}
+
+	// On local providers using core_tools_first, skip attaching tool schemas on pure
+	// conversational turns (e.g. "hi", "thanks") when no tools or attachments are requested.
+	if opts.IsLocalProvider &&
+		scope == config.ToolScopeCoreToolsFirst &&
+		opts.Step == 0 &&
+		!opts.HasAttachments &&
+		!opts.WithMCP &&
+		!opts.WithSubagents &&
+		!opts.MCPUsed &&
+		!opts.SubagentUsed &&
+		IsConversationalGreeting(opts.Prompt) {
+		return ToolSelectionResult{}
 	}
 
 	var includeSubagents, includeMCP bool
@@ -185,14 +204,17 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 			out = append(out, t)
 		}
 	}
+	var activeMCP []mcpclient.DiscoveredTool
 	attachedMCP := false
 	if includeMCP {
+		activeMCP = make([]mcpclient.DiscoveredTool, 0, len(mcpTools))
 		for _, mt := range mcpTools {
 			if seen[mt.FullName] {
 				continue
 			}
 			seen[mt.FullName] = true
 			attachedMCP = true
+			activeMCP = append(activeMCP, mt)
 			desc := strings.Join(strings.Fields(mt.Description), " ")
 			if desc == "" {
 				desc = strings.Join(strings.Fields(mt.Title), " ")
@@ -213,9 +235,178 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 	}
 	return ToolSelectionResult{
 		Tools:             out,
+		ActiveMCPTools:    activeMCP,
 		IncludedMCP:       attachedMCP,
 		IncludedSubagents: includeSubagents,
 	}
+}
+
+var conversationalGreetings = map[string]bool{
+	"hi":                  true,
+	"hi there":            true,
+	"hello":               true,
+	"hello there":         true,
+	"hey":                 true,
+	"hey there":           true,
+	"hiya":                true,
+	"howdy":               true,
+	"yo":                  true,
+	"greetings":           true,
+	"sup":                 true,
+	"good morning":        true,
+	"good afternoon":      true,
+	"good evening":        true,
+	"good night":          true,
+	"thanks":              true,
+	"thank you":           true,
+	"thx":                 true,
+	"ty":                  true,
+	"thanks a lot":        true,
+	"thank you very much": true,
+	"ok":                  true,
+	"okay":                true,
+	"cool":                true,
+	"great":               true,
+	"sounds good":         true,
+	"got it":              true,
+	"bye":                 true,
+	"goodbye":             true,
+	"see you":             true,
+	"later":               true,
+	"how are you":         true,
+	"who are you":         true,
+	"what are you":        true,
+	"what can you do":     true,
+}
+
+// IsConversationalGreeting reports whether prompt is a short pure greeting or
+// conversational pleasantry with no workspace, file, code, or tool intent.
+func IsConversationalGreeting(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" || len(trimmed) > 64 {
+		return false
+	}
+	if strings.ContainsAny(trimmed, `/\`+"`"+`_`) {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	normalized := strings.Join(strings.Fields(lower), " ")
+	normalized = strings.TrimRight(normalized, "!.?,;:")
+	normalized = strings.TrimSpace(normalized)
+	if normalized == "" || strings.Contains(normalized, ".") {
+		return false
+	}
+	if conversationalGreetings[normalized] {
+		return true
+	}
+	if strings.HasSuffix(normalized, " vask") {
+		base := strings.TrimSpace(strings.TrimSuffix(normalized, " vask"))
+		base = strings.TrimRight(base, ",")
+		base = strings.TrimSpace(base)
+		return conversationalGreetings[base]
+	}
+	return false
+}
+
+// ResolveTurnToolCall resolves a model-proposed tool name against the current turn's active
+// built-in, subagent, and MCP tools. Unprefixed MCP short names (e.g. "win_list_windows")
+// resolve cleanly when exactly one active MCP tool matches; ambiguous short names return
+// an explicit error reason.
+func ResolveTurnToolCall(
+	rawName string,
+	activeTools []llm.ToolDefinition,
+	activeMCPTools []mcpclient.DiscoveredTool,
+	subagentRole string,
+) (resolvedName string, matchedMCP *mcpclient.DiscoveredTool, ambiguousReason string) {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return "", nil, ""
+	}
+	if subagentRole == "" && strings.HasPrefix(name, "mcp__") {
+		for i := range activeMCPTools {
+			if activeMCPTools[i].FullName == name {
+				mt := activeMCPTools[i]
+				return mt.FullName, &mt, ""
+			}
+		}
+		return name, nil, ""
+	}
+	for _, t := range activeTools {
+		if t.Name == name {
+			return name, nil, ""
+		}
+	}
+	if _, isBuiltin := builtinSchemaByTool[name]; isBuiltin {
+		return name, nil, ""
+	}
+	if subagentRole != "" || len(activeMCPTools) == 0 {
+		return name, nil, ""
+	}
+
+	var matches []mcpclient.DiscoveredTool
+	for _, mt := range activeMCPTools {
+		if mt.ToolName == name {
+			matches = append(matches, mt)
+		}
+	}
+	if len(matches) == 1 {
+		mt := matches[0]
+		return mt.FullName, &mt, ""
+	}
+	if len(matches) > 1 {
+		names := make([]string, len(matches))
+		for i, mt := range matches {
+			names[i] = mt.FullName
+		}
+		sort.Strings(names)
+		return name, nil, fmt.Sprintf(
+			"ambiguous MCP tool short name %q matches multiple active tools (%s); use the full mcp__<server>__<tool> name",
+			name,
+			strings.Join(names, ", "),
+		)
+	}
+	return name, nil, ""
+}
+
+// RecoverOpenAICompatFallbackToolCall attempts safe fallback tool-call recovery when an
+// openai_compat step returns zero structured tool_calls and plain assistant text is a single
+// clean JSON object matching an active tool in the current turn.
+func RecoverOpenAICompatFallbackToolCall(
+	assistantText string,
+	activeTools []llm.ToolDefinition,
+	activeMCPTools []mcpclient.DiscoveredTool,
+	subagentRole string,
+) (llm.ToolCall, bool) {
+	if len(activeTools) == 0 {
+		return llm.ToolCall{}, false
+	}
+	tc, ok := llm.ParseFallbackToolCall(assistantText)
+	if !ok {
+		return llm.ToolCall{}, false
+	}
+
+	activeSet := make(map[string]bool, len(activeTools))
+	for _, t := range activeTools {
+		activeSet[t.Name] = true
+	}
+
+	resolved, _, ambigErr := ResolveTurnToolCall(tc.Name, activeTools, activeMCPTools, subagentRole)
+	if ambigErr != "" {
+		// Convert ambiguous short name into a ToolCall so handleToolCall rejects it clearly
+		// without executing anything.
+		if tc.ID == "" {
+			tc.ID = store.NewID("call")
+		}
+		return tc, true
+	}
+	if !activeSet[resolved] {
+		return llm.ToolCall{}, false
+	}
+	tc.Name = resolved
+	if tc.ID == "" {
+		tc.ID = store.NewID("call")
+	}
+	return tc, true
 }
 
 var mcpPromptTokens = map[string]bool{

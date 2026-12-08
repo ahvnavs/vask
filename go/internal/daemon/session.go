@@ -566,11 +566,23 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			ExposeMCPTools:  wsCfg.ExposeMCPTools,
 			IsLocalProvider: providerName == string(llm.ProviderOpenAICompat),
 			Prompt:          op.prompt,
+			HasAttachments:  len(op.attachments) > 0,
+			Step:            step,
 			WithMCP:         op.withMCP,
 			MCPUsed:         prevTurnMCP || stepUsedMCP,
 			SubagentUsed:    prevTurnSubagent || stepUsedSubagent,
 		}, mcpTools)
 		tools := toolSel.Tools
+
+		stepMessages := messages
+		if len(tools) == 0 && len(stepMessages) > 0 && stepMessages[0].Role == llm.RoleSystem && subagentRole == "" {
+			minimalSys := "You are vask, a helpful coding assistant. Reply concisely and naturally."
+			if strings.TrimSpace(agentsRes.Instructions) != "" {
+				minimalSys += "\n\n" + strings.TrimSpace(agentsRes.Instructions)
+			}
+			stepMessages = append([]llm.Message(nil), messages...)
+			stepMessages[0] = llm.TextMessage(llm.RoleSystem, minimalSys)
+		}
 
 		waitStatus := "Waiting for model..."
 		if modelName != "" {
@@ -598,6 +610,28 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		var stopReason string
 		var streamErr error
 		var callErr error
+		deferTextDelta := providerName == string(llm.ProviderOpenAICompat) && len(tools) > 0
+		var textDeltaFlushed bool
+		var pendingTextDeltas strings.Builder
+
+		emitTextDelta := func(delta string) {
+			if delta == "" {
+				return
+			}
+			if a.daemon.redactor != nil {
+				delta = a.daemon.redactor.Redact(delta)
+			}
+			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    op.turnID,
+				OpID:      op.opID,
+				Type:      "assistant.delta",
+				Payload: map[string]any{
+					"channel": "text",
+					"delta":   delta,
+				},
+			})
+		}
 
 		shouldRetryErr := func(err error, attemptStart time.Time) bool {
 			var pErr *llm.ProviderError
@@ -634,12 +668,20 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			stopReason = ""
 			streamErr = nil
 			callErr = nil
+			textDeltaFlushed = !deferTextDelta
+			pendingTextDeltas.Reset()
 
 			// Re-resolve credentials lazily before each LLM call so lock/unlock changes apply immediately.
+			var stepTemp *float64
+			if providerName == string(llm.ProviderOpenAICompat) && len(tools) > 0 {
+				t := 0.1
+				stepTemp = &t
+			}
 			_, _, chunkCh, err := a.daemon.router.StreamTurnWithOverrides(turnCtx, sess.ProviderProfile, op.modelOverride, llm.TurnRequest{
-				Model:    sess.Model,
-				Messages: messages,
-				Tools:    tools,
+				Model:       sess.Model,
+				Messages:    stepMessages,
+				Tools:       tools,
+				Temperature: stepTemp,
 			}, overrides)
 			if err != nil {
 				if turnCtx.Err() != nil {
@@ -689,21 +731,25 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 					stepText.WriteString(chunk.Delta)
 					appendTextPart(llm.PartText, chunk.Delta, chunk.ThoughtSignature)
 					if chunk.Delta != "" {
-						_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-							SessionID: a.sessionID,
-							TurnID:    op.turnID,
-							OpID:      op.opID,
-							Type:      "assistant.delta",
-							Payload: map[string]any{
-								"channel": "text",
-								"delta":   chunk.Delta,
-							},
-						})
+						if textDeltaFlushed {
+							emitTextDelta(chunk.Delta)
+						} else {
+							pendingTextDeltas.WriteString(chunk.Delta)
+							if trimmed := strings.TrimSpace(pendingTextDeltas.String()); trimmed != "" && !strings.HasPrefix(trimmed, "{") {
+								textDeltaFlushed = true
+								emitTextDelta(pendingTextDeltas.String())
+								pendingTextDeltas.Reset()
+							}
+						}
 					}
 				case llm.ChunkReasoningDelta:
 					emittedAny = true
 					appendTextPart(llm.PartReasoning, chunk.Delta, chunk.ThoughtSignature)
 					if chunk.Delta != "" {
+						delta := chunk.Delta
+						if a.daemon.redactor != nil {
+							delta = a.daemon.redactor.Redact(delta)
+						}
 						_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 							SessionID: a.sessionID,
 							TurnID:    op.turnID,
@@ -711,12 +757,19 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 							Type:      "assistant.delta",
 							Payload: map[string]any{
 								"channel": "reasoning",
-								"delta":   chunk.Delta,
+								"delta":   delta,
 							},
 						})
 					}
 				case llm.ChunkToolCall:
 					emittedAny = true
+					if !textDeltaFlushed {
+						textDeltaFlushed = true
+						if pendingTextDeltas.Len() > 0 {
+							emitTextDelta(pendingTextDeltas.String())
+							pendingTextDeltas.Reset()
+						}
+					}
 					if chunk.ToolCall != nil {
 						tc := *chunk.ToolCall
 						if tc.ID == "" {
@@ -788,9 +841,58 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 
 		finalText = stepText.String()
+		if len(toolCalls) == 0 && providerName == string(llm.ProviderOpenAICompat) && len(tools) > 0 {
+			if recoveredTC, ok := RecoverOpenAICompatFallbackToolCall(finalText, tools, toolSel.ActiveMCPTools, subagentRole); ok {
+				toolCalls = []llm.ToolCall{recoveredTC}
+				var keptParts []llm.Part
+				for _, p := range parts {
+					if p.Kind == llm.PartReasoning {
+						keptParts = append(keptParts, p)
+					}
+				}
+				keptParts = append(keptParts, llm.Part{
+					Kind:     llm.PartToolCall,
+					ToolCall: &recoveredTC,
+				})
+				parts = keptParts
+				finalText = ""
+				pendingTextDeltas.Reset()
+				textDeltaFlushed = true
+			}
+		}
+		if !textDeltaFlushed && pendingTextDeltas.Len() > 0 {
+			emitTextDelta(pendingTextDeltas.String())
+			pendingTextDeltas.Reset()
+			textDeltaFlushed = true
+		}
+
+		var ambigErrors map[string]string
+		if len(toolCalls) > 0 {
+			ambigErrors = make(map[string]string)
+			for i := range toolCalls {
+				resolved, _, ambigErr := ResolveTurnToolCall(toolCalls[i].Name, tools, toolSel.ActiveMCPTools, subagentRole)
+				if ambigErr != "" {
+					ambigErrors[toolCalls[i].ID] = ambigErr
+					continue
+				}
+				toolCalls[i].Name = resolved
+				for j := range parts {
+					if parts[j].Kind == llm.PartToolCall && parts[j].ToolCall != nil && parts[j].ToolCall.ID == toolCalls[i].ID {
+						parts[j].ToolCall.Name = resolved
+					}
+				}
+			}
+		}
+
 		if len(toolCalls) == 0 && strings.TrimSpace(finalText) == "" {
 			failTurn(ipc.CodeProviderFailed, fmt.Sprintf("model %q (%s) returned an empty response with no text or tool calls", modelName, providerName), true, "failed")
 			return
+		}
+		for i := range parts {
+			if parts[i].ToolCall != nil && !json.Valid(parts[i].ToolCall.Arguments) {
+				wrapped, _ := json.Marshal(map[string]any{"_invalidJson": string(parts[i].ToolCall.Arguments)})
+				parts[i].ToolCall.Arguments = wrapped
+			}
 		}
 		if a.daemon.redactor != nil {
 			finalText = a.daemon.redactor.Redact(finalText)
@@ -798,9 +900,8 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				if parts[i].Text != "" {
 					parts[i].Text = a.daemon.redactor.Redact(parts[i].Text)
 				}
-				if parts[i].ToolCall != nil && !json.Valid(parts[i].ToolCall.Arguments) {
-					wrapped, _ := json.Marshal(map[string]any{"_invalidJson": string(parts[i].ToolCall.Arguments)})
-					parts[i].ToolCall.Arguments = wrapped
+				if parts[i].ToolCall != nil && len(parts[i].ToolCall.Arguments) > 0 {
+					parts[i].ToolCall.Arguments = a.daemon.redactor.RedactJSON(parts[i].ToolCall.Arguments)
 				}
 			}
 		}
@@ -880,7 +981,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				stepUsedSubagent = true
 			}
 
-			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc, subagentRole)
+			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
@@ -899,25 +1000,48 @@ func (a *sessionActor) handleToolCall(
 	runnerPtr **ipc.RunnerClient,
 	tc llm.ToolCall,
 	subagentRole string,
+	activeMCPTools []mcpclient.DiscoveredTool,
+	ambiguousErr string,
 ) (llm.Message, bool) {
 	var cls ToolClassification
 	isMCPTool := false
-	if strings.HasPrefix(tc.Name, "mcp__") && a.daemon.mcp != nil && subagentRole == "" {
-		mcpWS := sess.WorkspaceRoot
-		if sess.UserConfigOnly {
-			mcpWS = ""
-		}
-		if mcpTool, found := a.daemon.mcp.LookupTool(mcpWS, tc.Name); found {
-			tc.Arguments = normalizeToolCallArgsWithSchema(tc.Arguments, mcpTool.InputSchema)
-			cls = ClassifyMCPToolCall(mcpTool, tc.Arguments)
-			isMCPTool = true
-		} else {
-			tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
-			cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+	if ambiguousErr != "" {
+		cls = ToolClassification{
+			Tier:          TierElevated,
+			Summary:       "Ambiguous MCP tool: " + tc.Name,
+			InvalidReason: ambiguousErr,
 		}
 	} else {
-		tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
-		cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+		if !strings.HasPrefix(tc.Name, "mcp__") && subagentRole == "" && len(activeMCPTools) > 0 {
+			if resolved, _, ambig := ResolveTurnToolCall(tc.Name, nil, activeMCPTools, subagentRole); ambig != "" {
+				cls = ToolClassification{
+					Tier:          TierElevated,
+					Summary:       "Ambiguous MCP tool: " + tc.Name,
+					InvalidReason: ambig,
+				}
+			} else {
+				tc.Name = resolved
+			}
+		}
+		if cls.InvalidReason == "" {
+			if strings.HasPrefix(tc.Name, "mcp__") && a.daemon.mcp != nil && subagentRole == "" {
+				mcpWS := sess.WorkspaceRoot
+				if sess.UserConfigOnly {
+					mcpWS = ""
+				}
+				if mcpTool, found := a.daemon.mcp.LookupTool(mcpWS, tc.Name); found {
+					tc.Arguments = normalizeToolCallArgsWithSchema(tc.Arguments, mcpTool.InputSchema)
+					cls = ClassifyMCPToolCall(mcpTool, tc.Arguments)
+					isMCPTool = true
+				} else {
+					tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
+					cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+				}
+			} else {
+				tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
+				cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+			}
+		}
 	}
 
 	safeArgs := tc.Arguments
@@ -1223,6 +1347,12 @@ func (a *sessionActor) executeRunnerTool(
 		if params.Path == "" {
 			params.Path = "."
 		}
+		if params.Depth != nil && *params.Depth <= 0 {
+			params.Depth = nil
+		}
+		if params.MaxEntries != nil && *params.MaxEntries <= 0 {
+			params.MaxEntries = nil
+		}
 		callCtx, cancel := context.WithTimeout(turnCtx, 15*time.Second)
 		res, err := runner.FSList(callCtx, params)
 		cancel()
@@ -1233,7 +1363,7 @@ func (a *sessionActor) executeRunnerTool(
 			b, _ := json.Marshal(map[string]any{"error": err.Error()})
 			return b, nil, false, err.Error(), false, isRunnerTransportErr(err)
 		}
-		b, _ := json.Marshal(res)
+		b := formatFSListToolOutput(res)
 		return b, nil, true, fmt.Sprintf("listed %s (%d entries)", res.Path, len(res.Entries)), false, false
 
 	case "fs_read":
@@ -1541,6 +1671,53 @@ func previousTurnToolUsage(events []store.Event, currentTurnID string) (usedMCP,
 		return usedMCP, usedSubagent
 	}
 	return false, false
+}
+
+func formatFSListToolOutput(res *ipc.FSListResult) json.RawMessage {
+	if res == nil {
+		return json.RawMessage(`{"path":".","entries":[],"files":[],"listing":"(empty directory)","truncated":false}`)
+	}
+	entries := res.Entries
+	if entries == nil {
+		entries = []ipc.FSListEntry{}
+	}
+	paths := make([]string, 0, len(entries))
+	lines := make([]string, 0, len(entries))
+	for _, e := range entries {
+		p := e.Path
+		if p == "" {
+			p = e.Name
+		}
+		if e.Kind == "dir" {
+			paths = append(paths, p+"/")
+			lines = append(lines, p+"/ (dir)")
+		} else {
+			paths = append(paths, p)
+			if e.Size != nil {
+				lines = append(lines, fmt.Sprintf("%s (file, %d bytes)", p, *e.Size))
+			} else {
+				lines = append(lines, p+" (file)")
+			}
+		}
+	}
+	listing := "(empty directory)"
+	if len(lines) > 0 {
+		listing = strings.Join(lines, "\n")
+	}
+	b, _ := json.Marshal(struct {
+		Path      string            `json:"path"`
+		Entries   []ipc.FSListEntry `json:"entries"`
+		Files     []string          `json:"files"`
+		Listing   string            `json:"listing"`
+		Truncated bool              `json:"truncated"`
+	}{
+		Path:      res.Path,
+		Entries:   entries,
+		Files:     paths,
+		Listing:   listing,
+		Truncated: res.Truncated,
+	})
+	return b
 }
 
 func toolResultMessage(tc llm.ToolCall, output json.RawMessage, isError bool) llm.Message {

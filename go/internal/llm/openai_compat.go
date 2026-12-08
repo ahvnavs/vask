@@ -664,3 +664,97 @@ func toOpenAITools(tools []ToolDefinition) []openAIToolDef {
 	}
 	return out
 }
+
+// ParseFallbackToolCall strictly parses a standalone JSON object emitted in plain assistant text
+// matching `{"name": "<tool>", "parameters"|"arguments": {...}}`.
+// It rejects malformed JSON, trailing characters, prose wrapping, or non-object arguments.
+func ParseFallbackToolCall(text string) (ToolCall, bool) {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return ToolCall{}, false
+	}
+
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return ToolCall{}, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return ToolCall{}, false
+	}
+
+	for k := range obj {
+		switch k {
+		case "name", "parameters", "arguments", "type", "id":
+		default:
+			return ToolCall{}, false
+		}
+	}
+	if typ, hasType := obj["type"]; hasType {
+		typStr, ok := typ.(string)
+		if !ok || typStr != "function" {
+			return ToolCall{}, false
+		}
+	}
+
+	rawName, ok := obj["name"].(string)
+	if !ok {
+		return ToolCall{}, false
+	}
+	name := strings.TrimSpace(rawName)
+	if name == "" || strings.ContainsAny(name, " \t\r\n") {
+		return ToolCall{}, false
+	}
+
+	var argsVal any
+	var hasArgs bool
+	if p, ok := obj["parameters"]; ok {
+		argsVal = p
+		hasArgs = true
+	} else if a, ok := obj["arguments"]; ok {
+		argsVal = a
+		hasArgs = true
+	}
+	if !hasArgs {
+		return ToolCall{}, false
+	}
+
+	var argsMap map[string]any
+	switch v := argsVal.(type) {
+	case map[string]any:
+		argsMap = v
+	case string:
+		argTrim := strings.TrimSpace(v)
+		if len(argTrim) < 2 || argTrim[0] != '{' || argTrim[len(argTrim)-1] != '}' {
+			return ToolCall{}, false
+		}
+		argDec := json.NewDecoder(strings.NewReader(argTrim))
+		argDec.UseNumber()
+		if err := argDec.Decode(&argsMap); err != nil || argsMap == nil {
+			return ToolCall{}, false
+		}
+		var argTrailing any
+		if err := argDec.Decode(&argTrailing); err != io.EOF {
+			return ToolCall{}, false
+		}
+	default:
+		return ToolCall{}, false
+	}
+
+	argsBytes, err := json.Marshal(argsMap)
+	if err != nil {
+		return ToolCall{}, false
+	}
+
+	var id string
+	if rawID, ok := obj["id"].(string); ok {
+		id = strings.TrimSpace(rawID)
+	}
+	return ToolCall{
+		ID:        id,
+		Name:      name,
+		Arguments: json.RawMessage(argsBytes),
+	}, true
+}

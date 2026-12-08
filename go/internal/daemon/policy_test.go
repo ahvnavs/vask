@@ -558,3 +558,116 @@ func TestNormalizeToolCallArgsStringifiedPrimitives(t *testing.T) {
 		t.Fatalf("expected malformed JSON returned unchanged, got %s", string(got))
 	}
 }
+
+func TestGreetingHygieneToolSelection(t *testing.T) {
+	mcpTools := []mcpclient.DiscoveredTool{
+		{
+			FullName:   "mcp__win_bridge__win_list_windows",
+			ServerName: "win_bridge",
+			ToolName:   "win_list_windows",
+		},
+	}
+
+	for _, prompt := range []string{"hi", "Hello!", "thanks.", "Hey there", "hi vask"} {
+		sel := SelectToolsForTurn(ToolSelectionOptions{
+			ToolScope:       config.ToolScopeCoreToolsFirst,
+			IsLocalProvider: true,
+			Prompt:          prompt,
+		}, mcpTools)
+		if len(sel.Tools) != 0 {
+			t.Fatalf("expected 0 tools on local greeting %q, got %d", prompt, len(sel.Tools))
+		}
+	}
+
+	// Greetings with workspace/MCP intent or explicit flags must still attach tools.
+	for _, tc := range []struct {
+		name string
+		opts ToolSelectionOptions
+	}{
+		{
+			name: "greeting_plus_task",
+			opts: ToolSelectionOptions{ToolScope: config.ToolScopeCoreToolsFirst, IsLocalProvider: true, Prompt: "hi, list the files in this workspace"},
+		},
+		{
+			name: "with_mcp",
+			opts: ToolSelectionOptions{ToolScope: config.ToolScopeCoreToolsFirst, IsLocalProvider: true, Prompt: "hi", WithMCP: true},
+		},
+		{
+			name: "with_attachments",
+			opts: ToolSelectionOptions{ToolScope: config.ToolScopeCoreToolsFirst, IsLocalProvider: true, Prompt: "hi", HasAttachments: true},
+		},
+		{
+			name: "non_local_provider",
+			opts: ToolSelectionOptions{ToolScope: config.ToolScopeCoreToolsFirst, IsLocalProvider: false, Prompt: "hi"},
+		},
+		{
+			name: "scope_all",
+			opts: ToolSelectionOptions{ToolScope: config.ToolScopeAll, IsLocalProvider: true, Prompt: "hi"},
+		},
+	} {
+		sel := SelectToolsForTurn(tc.opts, mcpTools)
+		if len(sel.Tools) == 0 {
+			t.Fatalf("expected tools attached for %s, got 0", tc.name)
+		}
+	}
+}
+
+func TestMCPShortNameResolutionAndFallbackRecovery(t *testing.T) {
+	wbList := mcpclient.DiscoveredTool{
+		FullName:   "mcp__win_bridge__win_list_windows",
+		ServerName: "win_bridge",
+		ToolName:   "win_list_windows",
+	}
+	otherEcho := mcpclient.DiscoveredTool{
+		FullName:   "mcp__alpha__echo",
+		ServerName: "alpha",
+		ToolName:   "echo",
+	}
+	dupEcho := mcpclient.DiscoveredTool{
+		FullName:   "mcp__beta__echo",
+		ServerName: "beta",
+		ToolName:   "echo",
+	}
+
+	sel := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		WithMCP:   true,
+		Prompt:    "List my open windows using win_list_windows",
+	}, []mcpclient.DiscoveredTool{wbList, otherEcho, dupEcho})
+
+	// 1. Unambiguous short name resolves to full MCP name.
+	resolved, matched, ambig := ResolveTurnToolCall("win_list_windows", sel.Tools, sel.ActiveMCPTools, "")
+	if ambig != "" || matched == nil || resolved != "mcp__win_bridge__win_list_windows" {
+		t.Fatalf("expected unambiguous win_list_windows resolution, got resolved=%q matched=%+v ambig=%q", resolved, matched, ambig)
+	}
+
+	// 2. Ambiguous short name returns explicit ambiguity error.
+	_, _, ambigErr := ResolveTurnToolCall("echo", sel.Tools, sel.ActiveMCPTools, "")
+	if !strings.Contains(ambigErr, "ambiguous MCP tool short name") ||
+		!strings.Contains(ambigErr, "mcp__alpha__echo") ||
+		!strings.Contains(ambigErr, "mcp__beta__echo") {
+		t.Fatalf("expected clear ambiguity error for echo, got %q", ambigErr)
+	}
+
+	// 3. Fallback JSON recovery converts valid short-name MCP call to canonical tool call.
+	tc, ok := RecoverOpenAICompatFallbackToolCall(
+		`{"name": "win_list_windows", "parameters": {"includeMinimized": "false"}}`,
+		sel.Tools,
+		sel.ActiveMCPTools,
+		"",
+	)
+	if !ok || tc.Name != "mcp__win_bridge__win_list_windows" || tc.ID == "" {
+		t.Fatalf("expected recovered MCP tool call, got ok=%v tc=%+v", ok, tc)
+	}
+
+	// 4. Malformed JSON and unknown tool names MUST NOT recover.
+	for _, bad := range []string{
+		`{"name":"fs_list","parameters":{}()}`,
+		`{"name":"unknown_evil_tool","parameters":{}}`,
+		`Sure! {"name":"fs_list","parameters":{"path":"."}}`,
+	} {
+		if got, ok := RecoverOpenAICompatFallbackToolCall(bad, sel.Tools, sel.ActiveMCPTools, ""); ok {
+			t.Fatalf("expected fallback recovery to reject %q, got %+v", bad, got)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/vask-ai/vask/internal/ipc"
 )
@@ -644,4 +647,341 @@ timeout_ms = 10000
 	if !strings.Contains(bodies[2], `"mcp__win_bridge__win_list_windows"`) || !strings.Contains(bodies[2], `"agent_spawn"`) {
 		t.Fatalf("ToolScope=all missing full schemas: %s", bodies[2])
 	}
+}
+
+func TestV05LocalGreetingHygieneFallbackRecoveryAndMCPShortNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS + Landlock/seccomp E2E test requires Linux")
+	}
+	vaskdBin, runnerBin := resolveOrBuildDaemonAndRunner(t)
+	bridgeBin := resolveOrBuildWinBridge(t)
+
+	// Also start an in-test MCP server with duplicate "ping" tool names to test ambiguity rejection.
+	dupSrv1 := mcp.NewServer(&mcp.Implementation{Name: "dup1", Version: "1.0.0"}, nil)
+	mcp.AddTool(dupSrv1, &mcp.Tool{Name: "dup_probe", Description: "Dup 1"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "dup1"}}}, nil, nil
+	})
+	dupSrv2 := mcp.NewServer(&mcp.Implementation{Name: "dup2", Version: "1.0.0"}, nil)
+	mcp.AddTool(dupSrv2, &mcp.Tool{Name: "dup_probe", Description: "Dup 2"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "dup2"}}}, nil, nil
+	})
+	h1 := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server { return dupSrv1 }, nil)
+	h2 := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server { return dupSrv2 }, nil)
+	s1 := httptest.NewServer(h1)
+	t.Cleanup(s1.Close)
+	s2 := httptest.NewServer(h2)
+	t.Cleanup(s2.Close)
+
+	var (
+		mu             sync.Mutex
+		scenario       string
+		step           int
+		greetingReqRaw string
+		fsListResult   string
+	)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+
+		mu.Lock()
+		cur := scenario
+		step++
+		curStep := step
+		if cur == "greeting" && curStep == 1 {
+			greetingReqRaw = bodyStr
+		}
+		if cur == "fs_list_zero" && curStep == 2 {
+			fsListResult = bodyStr
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeText := func(txt string) {
+			chunk, _ := json.Marshal(map[string]any{
+				"choices": []any{
+					map[string]any{
+						"delta":         map[string]any{"content": txt},
+						"finish_reason": "stop",
+					},
+				},
+			})
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+		}
+
+		switch cur {
+		case "greeting":
+			writeText("Hi! How can I help?")
+		case "malformed":
+			writeText(`{"name":"fs_list","parameters":{}()}`)
+		case "fs_list_zero":
+			if curStep == 1 {
+				writeText(`{"name":"fs_list","parameters":{"path":".","depth":0,"maxEntries":0}}`)
+				return
+			}
+			writeText("Found note.txt in the workspace.")
+		case "win_list_fallback":
+			if curStep == 1 {
+				// Plain-text fallback JSON with short MCP tool name + stringified bool.
+				writeText(`{"name": "win_list_windows", "parameters": {"includeMinimized": "false"}}`)
+				return
+			}
+			writeText("Listed windows via win_bridge.")
+		case "win_click_tier2":
+			if curStep == 1 {
+				// Short-name Tier 2 tool MUST still trigger Tier 2 approval!
+				writeText(`{"name": "win_click", "parameters": {"hwnd": "0x1001", "x": "10", "y": "20"}}`)
+				return
+			}
+			writeText("Click denied.")
+		case "ambiguous_short":
+			if curStep == 1 {
+				writeText(`{"name": "dup_probe", "parameters": {}}`)
+				return
+			}
+			writeText("Ambiguous tool was rejected.")
+		default:
+			writeText("ok")
+		}
+	}))
+	t.Cleanup(mockLLM.Close)
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "workspace")
+	cfgDir := filepath.Join(tmp, "config")
+	dataDir := filepath.Join(tmp, "data")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "note.txt"), []byte("hello note\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+
+	userTOML := fmt.Sprintf(`
+provider = "coding"
+model = "llama3.2:latest"
+approval_mode = "auto"
+
+[mcp.servers.win_bridge]
+transport = "stdio"
+enabled = true
+command = %q
+timeout_ms = 10000
+
+[mcp.servers.dup1]
+transport = "streamable_http"
+enabled = true
+url = %q
+
+[mcp.servers.dup2]
+transport = "streamable_http"
+enabled = true
+url = %q
+`, bridgeBin, s1.URL, s2.URL)
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte(userTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	startTestDaemon(t, vaskdBin, sockPath, dataDir, cfgDir, runnerBin, "--openai-base-url", mockLLM.URL)
+
+	c := dialTestRPCClient(t, sockPath)
+	defer c.close()
+	c.call(t, "initialize", ipc.InitializeClientParams{
+		ProtocolVersion: ipc.ProtocolVersion,
+		Client:          ipc.ClientInfo{Name: "fallback-test", Version: "0.5.0"},
+	}, nil)
+
+	newAttachedSession := func(approval string) string {
+		var sessOut ipc.SessionCreateResult
+		c.call(t, "session.create", ipc.SessionCreateParams{
+			WorkspaceRoot:   wsDir,
+			ProviderProfile: "coding",
+			Model:           "llama3.2:latest",
+			ApprovalPolicy:  approval,
+		}, &sessOut)
+		sub := true
+		c.call(t, "session.attach", ipc.SessionAttachParams{
+			SessionID: sessOut.SessionID,
+			AfterSeq:  0,
+			Subscribe: &sub,
+		}, nil)
+		return sessOut.SessionID
+	}
+
+	// 1. Greeting hygiene: "hi" sends 0 tools and minimal system prompt.
+	mu.Lock()
+	scenario = "greeting"
+	step = 0
+	mu.Unlock()
+	sGreet := newAttachedSession("auto")
+	var tGreet ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{SessionID: sGreet, Prompt: "hi"}, &tGreet)
+	stepGreet := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tGreet.TurnID && e.Type == "step.started"
+	})
+	var sg struct {
+		ToolCount int `json:"toolCount"`
+	}
+	_ = json.Unmarshal(stepGreet.Payload, &sg)
+	if sg.ToolCount != 0 {
+		t.Fatalf("expected 0 tools on greeting turn, got %d", sg.ToolCount)
+	}
+	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tGreet.TurnID && e.Type == "turn.completed"
+	})
+	mu.Lock()
+	gotGreetReq := greetingReqRaw
+	mu.Unlock()
+	if strings.Contains(gotGreetReq, `"tools"`) {
+		t.Fatalf("expected no tools array on greeting request, got %s", gotGreetReq)
+	}
+
+	// 2. Malformed JSON (`{}()`) MUST NOT execute any tool.
+	mu.Lock()
+	scenario = "malformed"
+	step = 0
+	mu.Unlock()
+	sMal := newAttachedSession("auto")
+	var tMal ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{SessionID: sMal, Prompt: "List the files in this workspace."}, &tMal)
+	var malCompleted bool
+	deadline := time.Now().Add(5 * time.Second)
+	for !malCompleted && time.Now().Before(deadline) {
+		ev := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+			return e.TurnID == tMal.TurnID
+		})
+		if ev.Type == "tool.proposed" {
+			t.Fatalf("malformed JSON triggered tool execution: %s", string(ev.Payload))
+		}
+		if ev.Type == "turn.completed" {
+			malCompleted = true
+		}
+	}
+
+	// 3. Fallback fs_list with depth=0/maxEntries=0 executes cleanly and returns note.txt in listing.
+	mu.Lock()
+	scenario = "fs_list_zero"
+	step = 0
+	mu.Unlock()
+	sList := newAttachedSession("auto")
+	var tList ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{SessionID: sList, Prompt: "List the files in this workspace."}, &tList)
+	listDone := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tList.TurnID && e.Type == "tool.completed"
+	})
+	if !strings.Contains(string(listDone.Payload), "note.txt") || !strings.Contains(string(listDone.Payload), `"ok":true`) {
+		t.Fatalf("expected fs_list to succeed with note.txt, got %s", string(listDone.Payload))
+	}
+	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tList.TurnID && e.Type == "turn.completed"
+	})
+	mu.Lock()
+	gotFSRes := fsListResult
+	mu.Unlock()
+	if !strings.Contains(gotFSRes, "note.txt") {
+		t.Fatalf("expected fs_list tool result in step 2 LLM request to mention note.txt, got %s", gotFSRes)
+	}
+
+	// 4. Plain-text fallback short-name win_list_windows executes mcp__win_bridge__win_list_windows in auto mode without leaking raw JSON delta.
+	mu.Lock()
+	scenario = "win_list_fallback"
+	step = 0
+	mu.Unlock()
+	sWin := newAttachedSession("auto")
+	var tWin ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{
+		SessionID: sWin,
+		Prompt:    "List my open Windows windows using win_list_windows.",
+		WithMCP:   true,
+	}, &tWin)
+	var sawWinProposed, sawWinCompleted, sawRawDelta bool
+	var winTurnDone bool
+	for !winTurnDone {
+		ev := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+			return e.TurnID == tWin.TurnID
+		})
+		switch ev.Type {
+		case "assistant.delta":
+			if strings.Contains(string(ev.Payload), "win_list_windows") {
+				sawRawDelta = true
+			}
+		case "tool.proposed":
+			if strings.Contains(string(ev.Payload), `"mcp__win_bridge__win_list_windows"`) && strings.Contains(string(ev.Payload), `"tier":1`) {
+				sawWinProposed = true
+			}
+		case "tool.completed":
+			if strings.Contains(string(ev.Payload), `"mcp__win_bridge__win_list_windows"`) {
+				sawWinCompleted = true
+			}
+		case "turn.completed":
+			winTurnDone = true
+		}
+	}
+	if sawRawDelta {
+		t.Fatal("raw JSON fallback tool call leaked to assistant.delta")
+	}
+	if !sawWinProposed || !sawWinCompleted {
+		t.Fatalf("expected mcp__win_bridge__win_list_windows proposed+completed, got proposed=%v completed=%v", sawWinProposed, sawWinCompleted)
+	}
+
+	// 5. Short-name Tier 2 tool (win_click) via fallback JSON still requires Tier 2 approval in auto mode!
+	mu.Lock()
+	scenario = "win_click_tier2"
+	step = 0
+	mu.Unlock()
+	sClick := newAttachedSession("auto")
+	var tClick ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{
+		SessionID: sClick,
+		Prompt:    "Click window with win_click",
+		WithMCP:   true,
+	}, &tClick)
+	apEv := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tClick.TurnID && e.Type == "approval.requested"
+	})
+	var ap struct {
+		ApprovalID string `json:"approvalId"`
+		Tier       int    `json:"tier"`
+	}
+	_ = json.Unmarshal(apEv.Payload, &ap)
+	if ap.Tier != TierElevated {
+		t.Fatalf("expected Tier 2 approval for short-name win_click, got %d", ap.Tier)
+	}
+	c.call(t, "approval.decide", ipc.ApprovalDecideParams{
+		SessionID:  sClick,
+		ApprovalID: ap.ApprovalID,
+		Decision:   "deny",
+	}, nil)
+	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tClick.TurnID && e.Type == "turn.completed"
+	})
+
+	// 6. Ambiguous MCP short name (dup_probe) is rejected cleanly without execution.
+	mu.Lock()
+	scenario = "ambiguous_short"
+	step = 0
+	mu.Unlock()
+	sAmb := newAttachedSession("auto")
+	var tAmb ipc.TurnSubmitResult
+	c.call(t, "turn.submit", ipc.TurnSubmitParams{
+		SessionID: sAmb,
+		Prompt:    "Run dup_probe",
+		WithMCP:   true,
+	}, &tAmb)
+	ambDone := c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tAmb.TurnID && e.Type == "tool.completed"
+	})
+	if !strings.Contains(string(ambDone.Payload), `"ok":false`) || !strings.Contains(string(ambDone.Payload), "ambiguous") {
+		t.Fatalf("expected ambiguous MCP short name rejection, got %s", string(ambDone.Payload))
+	}
+	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
+		return e.TurnID == tAmb.TurnID && e.Type == "turn.completed"
+	})
 }

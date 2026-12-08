@@ -644,3 +644,60 @@ func TestCompactOpenAISchemaAndErrorSurfacing(t *testing.T) {
 		t.Fatal("expected ChunkError when SSE stream closes with zero events")
 	}
 }
+
+func TestParseFallbackToolCall(t *testing.T) {
+	// Valid parameters object.
+	tc, ok := ParseFallbackToolCall(`{"name": "win_list_windows", "parameters": {"includeMinimized": "false"}}`)
+	if !ok || tc.Name != "win_list_windows" || string(tc.Arguments) != `{"includeMinimized":"false"}` {
+		t.Fatalf("unexpected ParseFallbackToolCall(parameters): ok=%v tc=%+v", ok, tc)
+	}
+
+	// Valid arguments object and stringified JSON object.
+	tcArgs, ok := ParseFallbackToolCall(`  {"name":"fs_list","arguments":{"path":"."}}  `)
+	if !ok || tcArgs.Name != "fs_list" || string(tcArgs.Arguments) != `{"path":"."}` {
+		t.Fatalf("unexpected ParseFallbackToolCall(arguments): ok=%v tc=%+v", ok, tcArgs)
+	}
+	tcStrArgs, ok := ParseFallbackToolCall(`{"name":"fs_read","arguments":"{\"path\":\"note.txt\"}"}`)
+	if !ok || tcStrArgs.Name != "fs_read" || string(tcStrArgs.Arguments) != `{"path":"note.txt"}` {
+		t.Fatalf("unexpected ParseFallbackToolCall(string arguments): ok=%v tc=%+v", ok, tcStrArgs)
+	}
+
+	// Invalid inputs MUST fail safe (return false).
+	invalidInputs := []string{
+		`{"name":"fs_list","parameters":{}()}`,
+		`{"name":"fs_list","parameters":{"depth":2,"maxEntries":None,"path":"."}}`,
+		`Here is the tool call: {"name":"fs_list","parameters":{"path":"."}}`,
+		`{"name":"fs_list","parameters":{"path":"."}} trailing text`,
+		`{"name":"fs_list"}`,
+		`{"name":"fs_list","parameters":"not-an-object"}`,
+		`{"name":"","parameters":{}}`,
+		`{"name":"fs_list","parameters":{},"extra":1}`,
+		`["not","an","object"]`,
+		`hello`,
+	}
+	for _, raw := range invalidInputs {
+		if got, ok := ParseFallbackToolCall(raw); ok {
+			t.Fatalf("expected ParseFallbackToolCall(%q) to reject, got %+v", raw, got)
+		}
+	}
+}
+
+func TestDiscoverOllamaRunning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ps" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3.2:latest","size":2567826307,"size_vram":0,"context_length":4096,"runner":"llamacpp","details":{"parameter_size":"3.2B"}}]}`)
+	}))
+	defer srv.Close()
+
+	models, reachable, err := DiscoverOllamaRunning(context.Background(), srv.URL, nil)
+	if err != nil || !reachable || len(models) != 1 {
+		t.Fatalf("DiscoverOllamaRunning failed: models=%+v reachable=%v err=%v", models, reachable, err)
+	}
+	if models[0].Name != "llama3.2:latest" || models[0].SizeVRAM != 0 || models[0].Details.ParameterSize != "3.2B" {
+		t.Fatalf("unexpected running model metadata: %+v", models[0])
+	}
+}
