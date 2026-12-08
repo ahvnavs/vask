@@ -213,6 +213,9 @@ func TestGeminiDefaultsAndWebAddrWorkspaceSafety(t *testing.T) {
 	if def.WebAddr != "" {
 		t.Fatalf("expected WebAddr disabled by default, got %q", def.WebAddr)
 	}
+	if def.ToolScope != ToolScopeCoreToolsFirst {
+		t.Fatalf("expected default ToolScope = %q, got %q", ToolScopeCoreToolsFirst, def.ToolScope)
+	}
 
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "usercfg")
@@ -414,5 +417,58 @@ timeout_ms = 12000
 	afterErr, _ := os.ReadFile(tomlPath)
 	if string(afterErr) != invalidTOML {
 		t.Fatalf("expected existing file untouched on validation failure, got %q", string(afterErr))
+	}
+}
+
+func TestToolScopePrecedenceAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	wsDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default -> core_tools_first.
+	cfg, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if cfg.ToolScope != ToolScopeCoreToolsFirst {
+		t.Fatalf("default ToolScope = %q, want %q", cfg.ToolScope, ToolScopeCoreToolsFirst)
+	}
+
+	// User config sets tool_scope = "all", workspace overrides to "core" (normalized from "minimal"),
+	// CLI overrides to "core_tools_first" (normalized from "lazy").
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte("tool_scope = \"all\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask.toml"), []byte("tool_scope = \"minimal\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgWS, err := Load(cfgDir, wsDir, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load workspace override: %v", err)
+	}
+	if cfgWS.ToolScope != ToolScopeCore {
+		t.Fatalf("workspace ToolScope = %q, want %q", cfgWS.ToolScope, ToolScopeCore)
+	}
+
+	cfgCLI, err := Load(cfgDir, wsDir, CLIOverrides{ToolScope: "lazy", HasToolScope: true})
+	if err != nil {
+		t.Fatalf("Load CLI override: %v", err)
+	}
+	if cfgCLI.ToolScope != ToolScopeCoreToolsFirst {
+		t.Fatalf("CLI ToolScope = %q, want %q", cfgCLI.ToolScope, ToolScopeCoreToolsFirst)
+	}
+
+	// Invalid tool_scope fails closed.
+	if _, err := Load(cfgDir, wsDir, CLIOverrides{ToolScope: "bogus", HasToolScope: true}); err == nil || !strings.Contains(err.Error(), "tool_scope") {
+		t.Fatalf("expected invalid tool_scope error, got %v", err)
+	}
+	if _, err := validateUserTOMLBytes([]byte("tool_scope = \"nope\"\n")); err == nil || !strings.Contains(err.Error(), "tool_scope") {
+		t.Fatalf("expected validateUserTOMLBytes error for invalid tool_scope, got %v", err)
 	}
 }

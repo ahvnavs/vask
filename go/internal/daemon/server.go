@@ -1347,6 +1347,14 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 	if opID == "" {
 		opID = store.NewID("op")
 	}
+	var normToolScope string
+	if strings.TrimSpace(params.ToolScope) != "" {
+		var ok bool
+		normToolScope, ok = config.NormalizeToolScope(params.ToolScope)
+		if !ok {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("invalid toolScope %q (expected core_tools_first, core, or all)", params.ToolScope))
+		}
+	}
 	turnID := store.NewID("trn")
 	model := sess.Model
 	var modelOverride string
@@ -1379,6 +1387,8 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 			prompt:        params.Prompt,
 			attachments:   params.Attachments,
 			modelOverride: modelOverride,
+			withMCP:       params.WithMCP,
+			toolScope:     normToolScope,
 		})
 		if !errors.Is(err, errActorReaped) {
 			break

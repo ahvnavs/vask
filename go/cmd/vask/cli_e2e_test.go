@@ -212,6 +212,8 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		"--provider", "fast",
 		"--model", "gemini-2.5-flash",
 		"--approval", "auto",
+		"--with-mcp",
+		"--tool-scope", "core_tools_first",
 		"--output-format", "text",
 		"-p", "Create cli_note.txt",
 	)
@@ -220,6 +222,9 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 	}
 	if !strings.Contains(out, "Created cli_note.txt cleanly.") {
 		t.Fatalf("expected final text in stdout, got %q", out)
+	}
+	if !strings.Contains(errOut, "Waiting for gemini-2.5-flash...") {
+		t.Fatalf("expected immediate step.started status in stderr during -p text mode, got %q", errOut)
 	}
 	noteBytes, rerr := os.ReadFile(filepath.Join(wsDir, "cli_note.txt"))
 	if rerr != nil || string(noteBytes) != "created via vask -p\n" {
@@ -262,16 +267,22 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headless -p ndjson failed: %v\nstdout: %s\nstderr: %s", err, out, errOut)
 	}
-	var sawCompleted bool
+	var sawCompleted, sawStepStarted bool
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
 		var ev ipc.EventEmittedParams
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
 			t.Fatalf("invalid NDJSON line %q: %v", scanner.Text(), err)
 		}
+		if ev.Type == "step.started" {
+			sawStepStarted = true
+		}
 		if ev.Type == "turn.completed" {
 			sawCompleted = true
 		}
+	}
+	if !sawStepStarted {
+		t.Fatalf("expected step.started in NDJSON stream, got:\n%s", out)
 	}
 	if !sawCompleted {
 		t.Fatalf("expected turn.completed in NDJSON stream, got:\n%s", out)

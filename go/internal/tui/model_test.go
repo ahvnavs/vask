@@ -729,3 +729,96 @@ func TestModelSubagentApprovalBubblingAndSlashCommands(t *testing.T) {
 		t.Fatalf("expected /agents and /schedule output in transcript, got:\n%s", view2)
 	}
 }
+
+func TestModelSurfacesTurnFailedAndStreamClosedErrors(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 38})
+
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_err", "turn.started", map[string]any{"model": "llama3.2:latest"})})
+	if !m.isTurnActive() {
+		t.Fatal("expected active turn after turn.started")
+	}
+
+	m = updateModel(t, m, EventMsg{Event: makeEvent(2, "trn_err", "turn.failed", map[string]any{
+		"code":    -32010,
+		"message": "model does not support tools",
+	})})
+	if m.isTurnActive() {
+		t.Fatal("expected turn inactive after turn.failed")
+	}
+	view := stripANSI(m.View().Content)
+	if !strings.Contains(view, "Error (-32010): model does not support tools") || !strings.Contains(view, "Turn failed: model does not support tools") {
+		t.Fatalf("expected clear error in transcript and status notice, got:\n%s", view)
+	}
+
+	m = updateModel(t, m, EventMsg{Event: makeEvent(3, "trn_err2", "turn.started", map[string]any{"model": "llama3.2:latest"})})
+	m = updateModel(t, m, StreamClosedMsg{})
+	if m.isTurnActive() || m.connStatus != "disconnected" {
+		t.Fatalf("expected disconnected idle state on StreamClosedMsg, active=%v conn=%s", m.isTurnActive(), m.connStatus)
+	}
+	if view2 := stripANSI(m.View().Content); !strings.Contains(view2, "Daemon event stream disconnected.") {
+		t.Fatalf("expected disconnect error in TUI view, got:\n%s", view2)
+	}
+}
+
+func TestModelStepStartedSpinnerAndMCPToggle(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 38})
+
+	// 1. step.started surfaces immediate cold-load waiting status next to the spinner.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_cold", "turn.started", map[string]any{"model": "llama3.2:latest"})})
+	m = updateModel(t, m, EventMsg{Event: makeEvent(2, "trn_cold", "step.started", map[string]any{
+		"step":   1,
+		"model":  "llama3.2:latest",
+		"status": "Waiting for llama3.2:latest...",
+	})})
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "Waiting for llama3.2:latest...") {
+		t.Fatalf("expected step.started waiting status in header spinner badge, got:\n%s", view)
+	}
+
+	// Streaming first token clears stepStatus while turn stays active.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(3, "trn_cold", "assistant.delta", map[string]any{"channel": "text", "delta": "Hi"})})
+	if strings.Contains(stripANSI(m.View().Content), "Waiting for llama3.2:latest...") {
+		t.Fatalf("expected stepStatus cleared once assistant.delta arrives")
+	}
+	if !m.isTurnActive() {
+		t.Fatal("expected turn still active while streaming")
+	}
+	m = updateModel(t, m, EventMsg{Event: makeEvent(4, "trn_cold", "turn.completed", map[string]any{"durationMs": 50, "finalText": "Hi"})})
+
+	// 2. /mcp on enables WithMCP on subsequent TurnSubmit calls; /mcp off disables it.
+	m.ta.SetValue("/mcp on")
+	u1, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u1.(Model)
+	if !m.withMCP {
+		t.Fatal("expected /mcp on to enable withMCP")
+	}
+
+	m.ta.SetValue("hello")
+	u2, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u2.(Model)
+	if cmd == nil {
+		t.Fatal("expected submitTurnCmd")
+	}
+	m = updateModel(t, m, cmd())
+
+	m.ta.SetValue("/mcp off")
+	u3, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u3.(Model)
+	if m.withMCP {
+		t.Fatal("expected /mcp off to disable withMCP")
+	}
+
+	m.ta.SetValue("hello again")
+	u4, cmd2 := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u4.(Model)
+	m = updateModel(t, m, cmd2())
+
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if len(fb.submitted) != 2 || !fb.submitted[0].WithMCP || fb.submitted[1].WithMCP {
+		t.Fatalf("unexpected TurnSubmit WithMCP sequence: %+v", fb.submitted)
+	}
+}

@@ -92,10 +92,10 @@ func sanitizeIdentPart(s, fallback string) string {
 	return out
 }
 
-// NormalizeInputSchema converts an MCP Tool.InputSchema (any) into a clean JSON Schema
-// object suitable for OpenAI-compatible and Gemini LLM tool declarations.
+// NormalizeInputSchema converts an MCP Tool.InputSchema (any) into a clean, compact
+// JSON Schema object suitable for OpenAI-compatible and Gemini LLM tool declarations.
 func NormalizeInputSchema(raw any) json.RawMessage {
-	defaultSchema := json.RawMessage(`{"type":"object","properties":{}}`)
+	defaultSchema := json.RawMessage(`{"type":"object"}`)
 	if raw == nil {
 		return defaultSchema
 	}
@@ -119,18 +119,68 @@ func NormalizeInputSchema(raw any) json.RawMessage {
 		return defaultSchema
 	}
 
-	if _, hasType := obj["type"]; !hasType {
-		obj["type"] = "object"
-	}
-	if t, ok := obj["type"].(string); ok && t == "object" {
-		if _, hasProps := obj["properties"]; !hasProps {
-			obj["properties"] = map[string]any{}
-		}
-	}
-
-	out, err := json.Marshal(obj)
+	cleaned := compactMCPSchemaNode(obj, true)
+	out, err := json.Marshal(cleaned)
 	if err != nil {
 		return defaultSchema
+	}
+	return out
+}
+
+var mcpStrippedSchemaKeys = map[string]bool{
+	"$schema":              true,
+	"$id":                  true,
+	"$comment":             true,
+	"title":                true,
+	"default":              true,
+	"examples":             true,
+	"readOnly":             true,
+	"writeOnly":            true,
+	"deprecated":           true,
+	"additionalProperties": true,
+}
+
+func compactMCPSchemaNode(node map[string]any, isRoot bool) map[string]any {
+	out := make(map[string]any, len(node))
+	for k, v := range node {
+		if mcpStrippedSchemaKeys[k] || v == nil {
+			continue
+		}
+		switch k {
+		case "description":
+			if s, ok := v.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out["description"] = trimmed
+				}
+			}
+		case "properties":
+			if props, ok := v.(map[string]any); ok && len(props) > 0 {
+				cleanedProps := make(map[string]any, len(props))
+				for pk, pv := range props {
+					if pm, ok := pv.(map[string]any); ok {
+						cleanedProps[pk] = compactMCPSchemaNode(pm, false)
+					}
+				}
+				if len(cleanedProps) > 0 {
+					out["properties"] = cleanedProps
+				}
+			}
+		case "items":
+			if itemMap, ok := v.(map[string]any); ok && len(itemMap) > 0 {
+				out["items"] = compactMCPSchemaNode(itemMap, false)
+			}
+		case "required", "enum":
+			if arr, ok := v.([]any); ok && len(arr) > 0 {
+				out[k] = arr
+			}
+		default:
+			out[k] = v
+		}
+	}
+	if isRoot {
+		if _, hasType := out["type"]; !hasType {
+			out["type"] = "object"
+		}
 	}
 	return out
 }

@@ -180,6 +180,8 @@ type TurnSubmitParams struct {
 	Prompt        string           `json:"prompt"`
 	Attachments   []TurnAttachment `json:"attachments,omitempty"`
 	ModelOverride *string          `json:"modelOverride,omitempty"`
+	WithMCP       bool             `json:"withMcp,omitempty"`
+	ToolScope     string           `json:"toolScope,omitempty"`
 }
 
 // TurnSubmitResult is the result payload for `turn.submit`.

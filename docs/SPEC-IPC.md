@@ -191,10 +191,13 @@ Enqueues a user `Op` onto the session's actor queue.
     "attachments": [
       { "type": "file_ref", "path": "go/internal/config/parser.go" }
     ],
-    "modelOverride": null
+    "modelOverride": null,
+    "withMcp": false,
+    "toolScope": "core_tools_first"
   }
 }
 ```
+Optional fields: `"withMcp"` (force-attach configured MCP tool schemas for this turn) and `"toolScope"` (`"core_tools_first" | "core" | "all"`).
 **Result:** `{ "accepted": true, "opId": "op_01J...", "turnId": "trn_01J...", "queuedDepth": 1 }`
 
 #### `turn.cancel` (`turn.interrupt`) (Request: Client -> Daemon)
@@ -253,6 +256,7 @@ Every session state transition uses one canonical envelope:
 | `op.accepted` | `{ "prompt", "attachments"?, "modelOverride"? }` | Accepted user turn input persisted for deterministic history replay |
 | `session.state_changed` | `{ "from", "to", "reason"? }` | Session transitioned (`idle`, `running`, `awaiting_approval`, `failed`) |
 | `turn.started` | `{ "provider", "model", "promptPreview" }` | Turn execution began |
+| `step.started` | `{ "step", "provider", "model", "status", "toolCount"?, "withMcp"?, "withSubagents"? }` | Step execution began and daemon is about to dial the LLM provider |
 | `assistant.delta` | `{ "channel": "text" \| "reasoning", "delta": string }` | Streaming LLM output token chunk |
 | `assistant.message` | `{ "text": string, "stopReason": string, "parts"?: array }` | Completed assistant message for this step (preserving opaque provider metadata such as `thoughtSignature`) |
 | `tool.proposed` | `{ "callId", "tool", "tier": 0 \| 1 \| 2, "args" }` | Model requested a tool execution |

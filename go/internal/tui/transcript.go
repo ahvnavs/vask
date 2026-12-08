@@ -395,8 +395,14 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		}
-		if json.Unmarshal(ev.Payload, &p) == nil {
-			t.appendError(p.Code, p.Message)
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			t.appendError(0, "Turn failed (malformed error payload)")
+		} else {
+			msg := strings.TrimSpace(p.Message)
+			if msg == "" {
+				msg = "turn failed"
+			}
+			t.appendError(p.Code, msg)
 		}
 
 	case "session.compacted":

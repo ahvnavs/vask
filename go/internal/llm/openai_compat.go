@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -42,7 +43,7 @@ func NewOpenAICompatProvider(cfg OpenAICompatConfig) *OpenAICompatProvider {
 	if client == nil {
 		client = &http.Client{
 			Transport: &http.Transport{
-				ResponseHeaderTimeout: 30 * time.Second,
+				ResponseHeaderTimeout: 120 * time.Second,
 			},
 		}
 	}
@@ -198,9 +199,180 @@ func (p *OpenAICompatProvider) StreamTurn(ctx context.Context, req TurnRequest) 
 		defer cleanupStream()
 		defer resp.Body.Close()
 		defer close(ch)
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
+			p.consumeJSONResponse(ctx, resp, ch)
+			return
+		}
 		p.consumeSSE(ctx, streamCtx, cancelStream, resp, ch)
 	}()
 	return ch, nil
+}
+
+type openAINonStreamResponse struct {
+	Choices []struct {
+		Message *struct {
+			Content          string           `json:"content"`
+			ReasoningContent string           `json:"reasoning_content"`
+			Reasoning        string           `json:"reasoning"`
+			ToolCalls        []openAIToolCall `json:"tool_calls"`
+		} `json:"message"`
+		Delta *struct {
+			Content          string           `json:"content"`
+			ReasoningContent string           `json:"reasoning_content"`
+			Reasoning        string           `json:"reasoning"`
+			ToolCalls        []openAIToolCall `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int64 `json:"prompt_tokens"`
+		CompletionTokens    int64 `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func (p *OpenAICompatProvider) consumeJSONResponse(parentCtx context.Context, resp *http.Response, ch chan<- StreamChunk) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		msg := err.Error()
+		if p.redactor != nil {
+			msg = p.redactor.Redact(msg)
+		}
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  &ProviderError{Provider: ProviderOpenAICompat, Retryable: true, Message: msg},
+		})
+		return
+	}
+
+	var parsed openAINonStreamResponse
+	if err := json.Unmarshal(bytes.TrimSpace(body), &parsed); err != nil {
+		msg := fmt.Sprintf("decode openai json response: %v", err)
+		if p.redactor != nil {
+			msg = p.redactor.Redact(msg)
+		}
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  &ProviderError{Provider: ProviderOpenAICompat, Message: msg},
+		})
+		return
+	}
+
+	if parsed.Error != nil {
+		msg := strings.TrimSpace(parsed.Error.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(parsed.Error.Type)
+		}
+		if msg == "" {
+			msg = "unknown provider error"
+		}
+		if p.redactor != nil {
+			msg = p.redactor.Redact(msg)
+		}
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  &ProviderError{Provider: ProviderOpenAICompat, Message: msg},
+		})
+		return
+	}
+
+	if parsed.Usage != nil {
+		var cached int64
+		if parsed.Usage.PromptTokensDetails != nil {
+			cached = parsed.Usage.PromptTokensDetails.CachedTokens
+		}
+		if !sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkUsage,
+			Usage: &Usage{
+				InputTokens:  parsed.Usage.PromptTokens,
+				OutputTokens: parsed.Usage.CompletionTokens,
+				CachedTokens: cached,
+			},
+		}) {
+			return
+		}
+	}
+
+	if len(parsed.Choices) == 0 {
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  &ProviderError{Provider: ProviderOpenAICompat, Message: "provider returned JSON response with no choices"},
+		})
+		return
+	}
+
+	c := parsed.Choices[0]
+	var stopReason string
+	if c.FinishReason != nil {
+		stopReason = *c.FinishReason
+	}
+	if stopReason == "error" {
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err:  &ProviderError{Provider: ProviderOpenAICompat, Message: "provider terminated response with finish_reason=error"},
+		})
+		return
+	}
+
+	var content, reasoning string
+	var toolCalls []openAIToolCall
+	if c.Message != nil {
+		content = c.Message.Content
+		reasoning = c.Message.ReasoningContent
+		if reasoning == "" {
+			reasoning = c.Message.Reasoning
+		}
+		toolCalls = c.Message.ToolCalls
+	} else if c.Delta != nil {
+		content = c.Delta.Content
+		reasoning = c.Delta.ReasoningContent
+		if reasoning == "" {
+			reasoning = c.Delta.Reasoning
+		}
+		toolCalls = c.Delta.ToolCalls
+	}
+
+	if reasoning != "" {
+		if !sendChunk(parentCtx, ch, StreamChunk{Type: ChunkReasoningDelta, Delta: reasoning}) {
+			return
+		}
+	}
+	if content != "" {
+		if !sendChunk(parentCtx, ch, StreamChunk{Type: ChunkTextDelta, Delta: content}) {
+			return
+		}
+	}
+	for _, tc := range toolCalls {
+		rawArgs := strings.TrimSpace(tc.Function.Arguments)
+		if rawArgs == "" {
+			rawArgs = `{}`
+		}
+		var argsJSON json.RawMessage
+		if json.Valid([]byte(rawArgs)) {
+			argsJSON = json.RawMessage(rawArgs)
+		} else {
+			wrapped, _ := json.Marshal(map[string]any{"_invalidArgumentsJson": rawArgs})
+			argsJSON = wrapped
+		}
+		if !sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkToolCall,
+			ToolCall: &ToolCall{
+				ID:        tc.ID,
+				Name:      tc.Function.Name,
+				Arguments: argsJSON,
+			},
+		}) {
+			return
+		}
+	}
+	sendChunk(parentCtx, ch, StreamChunk{Type: ChunkDone, StopReason: stopReason})
 }
 
 type pendingOpenAITool struct {
@@ -264,11 +436,13 @@ func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, 
 	}
 
 	doneSent := false
+	sawSSEData := false
 	err := readSSEEvents(streamCtx, resp.Body, p.idleTimeout, cancelStream, func(data []byte) error {
 		trimmed := bytes.TrimSpace(data)
 		if len(trimmed) == 0 {
 			return nil
 		}
+		sawSSEData = true
 		if bytes.Equal(trimmed, []byte("[DONE]")) {
 			if !flushTools() {
 				return context.Canceled
@@ -285,7 +459,13 @@ func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, 
 			return fmt.Errorf("decode openai sse chunk: %w", err)
 		}
 		if ev.Error != nil {
-			msg := ev.Error.Message
+			msg := strings.TrimSpace(ev.Error.Message)
+			if msg == "" {
+				msg = strings.TrimSpace(ev.Error.Type)
+			}
+			if msg == "" {
+				msg = "unknown provider stream error"
+			}
 			if p.redactor != nil {
 				msg = p.redactor.Redact(msg)
 			}
@@ -333,7 +513,7 @@ func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, 
 			}
 			for _, tc := range c.Delta.ToolCalls {
 				entry := pendingCalls[tc.Index]
-				if entry != nil && tc.ID != "" && entry.id != "" && tc.ID != entry.id {
+				if entry != nil && ((tc.ID != "" && entry.id != "" && tc.ID != entry.id) || (tc.ID == "" && tc.Function.Name != "" && entry.name != "")) {
 					completedBeforeReuse = append(completedBeforeReuse, entry)
 					entry = nil
 				}
@@ -353,6 +533,9 @@ func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, 
 			}
 			if c.FinishReason != nil && *c.FinishReason != "" {
 				stopReason = *c.FinishReason
+				if stopReason == "error" {
+					return &ProviderError{Provider: ProviderOpenAICompat, Message: "provider terminated stream with finish_reason=error"}
+				}
 			}
 		}
 		return nil
@@ -365,12 +548,24 @@ func (p *OpenAICompatProvider) consumeSSE(parentCtx, streamCtx context.Context, 
 			if p.redactor != nil {
 				msg = p.redactor.Redact(msg)
 			}
-			retryable := errors.Is(err, errStreamIdleTimeout) || errors.Is(err, errStreamMaxDuration)
+			retryable := errors.Is(err, errStreamIdleTimeout)
 			pErr = &ProviderError{Provider: ProviderOpenAICompat, Retryable: retryable, Message: msg}
 		}
 		sendChunk(parentCtx, ch, StreamChunk{
 			Type: ChunkError,
 			Err:  pErr,
+		})
+		return
+	}
+
+	if !sawSSEData {
+		sendChunk(parentCtx, ch, StreamChunk{
+			Type: ChunkError,
+			Err: &ProviderError{
+				Provider:  ProviderOpenAICompat,
+				Retryable: true,
+				Message:   "provider closed stream without returning any response data",
+			},
 		})
 		return
 	}
@@ -462,8 +657,8 @@ func toOpenAITools(tools []ToolDefinition) []openAIToolDef {
 			Type: "function",
 			Function: openAIToolDefFunc{
 				Name:        t.Name,
-				Description: t.Description,
-				Parameters:  t.Parameters,
+				Description: strings.TrimSpace(t.Description),
+				Parameters:  CompactOpenAISchema(t.Parameters),
 			},
 		})
 	}

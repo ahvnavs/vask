@@ -173,13 +173,13 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_list_windows",
             title: "List Windows Desktop Windows",
-            description: "List visible top-level Windows desktop windows (excluding blocklisted shell/elevation/credential processes) with hwnd, title, processName, pid, and bounding rect.",
+            description: "List visible top-level Windows desktop windows with hwnd, title, processName, pid, and bounds.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "includeMinimized": {
                         "type": "boolean",
-                        "description": "Include minimized top-level windows (default false)"
+                        "description": "Include minimized windows"
                     }
                 }
             }),
@@ -194,21 +194,21 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_inspect_tree",
             title: "Inspect Windows UI Automation Tree",
-            description: "Inspect the bounded Windows UI Automation control tree of an allowed hwnd. Password fields (IsPassword=true) are always redacted.",
+            description: "Inspect the UI Automation control tree of an allowed hwnd (password fields redacted).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "hwnd": {
-                        "type": ["string", "integer"],
-                        "description": "Target window handle (hex string e.g. '0x1234' or decimal)"
+                        "type": "string",
+                        "description": "Window handle (e.g. '0x1234')"
                     },
                     "maxDepth": {
                         "type": "integer",
-                        "description": "Maximum UI tree depth (default 6, max 12)"
+                        "description": "Max tree depth (default 6, max 12)"
                     },
                     "maxNodes": {
                         "type": "integer",
-                        "description": "Maximum UI elements returned (default 200, max 500)"
+                        "description": "Max elements (default 200, max 500)"
                     }
                 },
                 "required": ["hwnd"]
@@ -224,25 +224,25 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_screenshot",
             title: "Capture Bounded Window Screenshot",
-            description: "Capture a bounded PNG screenshot of an allowed hwnd, downscaled to stay well under the 64 KiB MCP output budget.",
+            description: "Capture a bounded PNG screenshot of an allowed hwnd.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "hwnd": {
-                        "type": ["string", "integer"],
-                        "description": "Target window handle"
+                        "type": "string",
+                        "description": "Window handle"
                     },
                     "maxWidth": {
                         "type": "integer",
-                        "description": "Maximum image width in pixels (default/cap 1024)"
+                        "description": "Max width px (cap 1024)"
                     },
                     "maxHeight": {
                         "type": "integer",
-                        "description": "Maximum image height in pixels (default/cap 1024)"
+                        "description": "Max height px (cap 1024)"
                     },
                     "maxBytes": {
                         "type": "integer",
-                        "description": "Maximum raw PNG byte size (default 20480, hard cap 24576)"
+                        "description": "Max PNG bytes (cap 24576)"
                     }
                 },
                 "required": ["hwnd"]
@@ -258,13 +258,13 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_focus_window",
             title: "Focus Windows Desktop Window",
-            description: "Restore and bring an allowed Windows desktop window to the foreground.",
+            description: "Bring an allowed Windows desktop window to the foreground.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "hwnd": {
-                        "type": ["string", "integer"],
-                        "description": "Target window handle"
+                        "type": "string",
+                        "description": "Window handle"
                     }
                 },
                 "required": ["hwnd"]
@@ -280,34 +280,32 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_click",
             title: "Click Windows UI Element or Point",
-            description: "Click a structured UI Automation elementId (preferred, via InvokePattern or element center) or explicit window-relative (x, y) coordinates inside an allowed hwnd.",
+            description: "Click a UI Automation elementId or window-relative (x, y) coordinates inside an allowed hwnd.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "hwnd": {
-                        "type": ["string", "integer"],
-                        "description": "Target window handle"
+                        "type": "string",
+                        "description": "Window handle"
                     },
                     "elementId": {
                         "type": "string",
-                        "description": "Element ID from a prior win_inspect_tree call"
+                        "description": "Element ID from win_inspect_tree"
                     },
                     "x": {
                         "type": "integer",
-                        "description": "Window-relative X coordinate in pixels (used when elementId is omitted)"
+                        "description": "Window-relative X px"
                     },
                     "y": {
                         "type": "integer",
-                        "description": "Window-relative Y coordinate in pixels (used when elementId is omitted)"
+                        "description": "Window-relative Y px"
                     },
                     "button": {
                         "type": "string",
-                        "enum": ["left", "right", "middle"],
-                        "description": "Mouse button (default left)"
+                        "enum": ["left", "right", "middle"]
                     },
                     "doubleClick": {
-                        "type": "boolean",
-                        "description": "Send a double-click (default false)"
+                        "type": "boolean"
                     }
                 },
                 "required": ["hwnd"]
@@ -323,22 +321,22 @@ pub fn bridge_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "win_type",
             title: "Type Text or Keys into Window",
-            description: "Type text or bounded key combinations into a focused allowed Windows desktop window. Shell-escape chords (e.g. Win+R, Ctrl+Shift+Esc) are blocked.",
+            description: "Type text or key chords into a focused allowed window (shell-escape chords blocked).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "hwnd": {
-                        "type": ["string", "integer"],
-                        "description": "Target window handle"
+                        "type": "string",
+                        "description": "Window handle"
                     },
                     "text": {
                         "type": "string",
-                        "description": "Text string to type (max 4096 chars)"
+                        "description": "Text to type (max 4096 chars)"
                     },
                     "keys": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional sequence of key names or chords (e.g. ['Enter'], ['Ctrl+S'])"
+                        "description": "Key names or chords (e.g. ['Enter'])"
                     }
                 },
                 "required": ["hwnd"]

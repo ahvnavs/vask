@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 )
 
@@ -28,6 +29,9 @@ type headlessConfig struct {
 	HasModel     bool
 	Approval     string
 	HasApproval  bool
+	WithMCP      bool
+	ToolScope    string
+	HasToolScope bool
 	Title        string
 }
 
@@ -80,6 +84,15 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	if !ok {
 		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", approvalArg)
 		return 2
+	}
+	var toolScopeOverride string
+	if cfg.HasToolScope {
+		normScope, ok := config.NormalizeToolScope(cfg.ToolScope)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "invalid --tool-scope %q (expected core_tools_first, core, or all)\n", cfg.ToolScope)
+			return 2
+		}
+		toolScopeOverride = normScope
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -169,6 +182,8 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		SessionID:     sessID,
 		Prompt:        cfg.Prompt,
 		ModelOverride: modelOverride,
+		WithMCP:       cfg.WithMCP,
+		ToolScope:     toolScopeOverride,
 	})
 	scancel()
 	if err != nil {
@@ -217,10 +232,21 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 
 		case ev, ok := <-c.Events():
 			if !ok {
+				errMsg := "daemon connection closed before turn completed"
 				if err := c.Err(); err != nil && !errors.Is(err, context.Canceled) {
-					fmt.Fprintf(os.Stderr, "daemon connection closed: %v\n", err)
-				} else {
-					fmt.Fprintln(os.Stderr, "daemon connection closed before turn completed")
+					errMsg = fmt.Sprintf("daemon connection closed: %v", err)
+				}
+				fmt.Fprintln(os.Stderr, errMsg)
+				if format == "json" {
+					writeHeadlessJSON(headlessJSONSummary{
+						SessionID: sessID,
+						TurnID:    turnRes.TurnID,
+						Status:    "failed",
+						FinalText: streamedText.String(),
+						Usage:     usageList,
+						Events:    collected,
+						Error:     &headlessJSONError{Code: ipc.CodeInternalError, Message: errMsg},
+					})
 				}
 				return 1
 			}
@@ -238,6 +264,30 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 			}
 
 			switch ev.Type {
+			case "step.started":
+				if format == "text" {
+					var p struct {
+						Step   int    `json:"step"`
+						Model  string `json:"model"`
+						Status string `json:"status"`
+					}
+					if json.Unmarshal(ev.Payload, &p) == nil {
+						msg := strings.TrimSpace(p.Status)
+						if msg == "" {
+							if p.Model != "" {
+								msg = fmt.Sprintf("Waiting for %s...", p.Model)
+							} else {
+								msg = "Waiting for model..."
+							}
+						}
+						if p.Step > 1 {
+							fmt.Fprintf(os.Stderr, "[step %d] %s\n", p.Step, msg)
+						} else {
+							fmt.Fprintf(os.Stderr, "%s\n", msg)
+						}
+					}
+				}
+
 			case "assistant.delta":
 				var p struct {
 					Channel string `json:"channel"`
@@ -325,8 +375,12 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 						_, _ = os.Stdout.WriteString(finalText)
 					}
 				}
-				if format == "text" && finalText != "" && !strings.HasSuffix(finalText, "\n") {
-					_, _ = os.Stdout.WriteString("\n")
+				if format == "text" {
+					if finalText == "" {
+						fmt.Fprintln(os.Stderr, "warning: turn completed with empty output")
+					} else if !strings.HasSuffix(finalText, "\n") {
+						_, _ = os.Stdout.WriteString("\n")
+					}
 				}
 				turnStatus = "completed"
 				exitCode = 0
@@ -348,12 +402,16 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 					Message string `json:"message"`
 				}
 				_ = json.Unmarshal(ev.Payload, &p)
-				turnErr = &headlessJSONError{Code: p.Code, Message: p.Message}
+				errMsg := strings.TrimSpace(p.Message)
+				if errMsg == "" {
+					errMsg = "turn failed (no error message from daemon)"
+				}
+				turnErr = &headlessJSONError{Code: p.Code, Message: errMsg}
 				if format == "text" {
 					if streamedText.Len() > 0 && !strings.HasSuffix(streamedText.String(), "\n") {
 						_, _ = os.Stdout.WriteString("\n")
 					}
-					fmt.Fprintf(os.Stderr, "error (%d): %s\n", p.Code, p.Message)
+					fmt.Fprintf(os.Stderr, "error (%d): %s\n", p.Code, errMsg)
 				} else if format == "json" {
 					writeHeadlessJSON(headlessJSONSummary{
 						SessionID: sessID,

@@ -20,6 +20,10 @@ const (
 	DefaultOllamaBaseURL     = "http://127.0.0.1:11434"
 	DefaultGeminiBaseURL     = "https://generativelanguage.googleapis.com"
 	DefaultApprovalMode      = "ask"
+	DefaultToolScope         = "core_tools_first"
+	ToolScopeCoreToolsFirst  = "core_tools_first"
+	ToolScopeCore            = "core"
+	ToolScopeAll             = "all"
 	DefaultAutoCompactTokens = int64(24000)
 	DefaultAgentsMDMaxBytes  = 32 * 1024
 )
@@ -43,6 +47,7 @@ type Config struct {
 	Provider          string
 	Model             string
 	ApprovalMode      string
+	ToolScope         string
 	OllamaBaseURL     string
 	OpenAIBaseURL     string
 	GeminiBaseURL     string
@@ -69,6 +74,9 @@ type CLIOverrides struct {
 
 	ApprovalMode    string
 	HasApprovalMode bool
+
+	ToolScope    string
+	HasToolScope bool
 
 	OllamaBaseURL    string
 	HasOllamaBaseURL bool
@@ -100,6 +108,7 @@ func DefaultConfig() Config {
 	return Config{
 		Provider:          DefaultProvider,
 		ApprovalMode:      DefaultApprovalMode,
+		ToolScope:         DefaultToolScope,
 		OllamaBaseURL:     DefaultOllamaBaseURL,
 		GeminiBaseURL:     DefaultGeminiBaseURL,
 		AutoCompactTokens: DefaultAutoCompactTokens,
@@ -142,6 +151,7 @@ type rawTOMLConfig struct {
 	DefaultModel               string                   `toml:"default_model"`
 	ApprovalMode               string                   `toml:"approval_mode"`
 	Approval                   string                   `toml:"approval"`
+	ToolScope                  string                   `toml:"tool_scope"`
 	OllamaBaseURL              string                   `toml:"ollama_base_url"`
 	OpenAIBaseURL              string                   `toml:"openai_base_url"`
 	GeminiBaseURL              string                   `toml:"gemini_base_url"`
@@ -205,6 +215,9 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		cfg.ApprovalMode = strings.TrimSpace(cli.ApprovalMode)
 		cfg.ExplicitApproval = true
 	}
+	if cli.HasToolScope && strings.TrimSpace(cli.ToolScope) != "" {
+		cfg.ToolScope = strings.TrimSpace(cli.ToolScope)
+	}
 	if cli.HasOllamaBaseURL && strings.TrimSpace(cli.OllamaBaseURL) != "" {
 		cfg.OllamaBaseURL = strings.TrimSpace(cli.OllamaBaseURL)
 	}
@@ -225,6 +238,11 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
 	} else {
 		cfg.ApprovalMode = normApproval
+	}
+	if normScope, ok := NormalizeToolScope(cfg.ToolScope); !ok {
+		return Config{}, fmt.Errorf("invalid tool_scope %q (expected core_tools_first, core, or all)", cfg.ToolScope)
+	} else {
+		cfg.ToolScope = normScope
 	}
 
 	if cfg.AgentsMDMaxBytes < 0 {
@@ -287,6 +305,11 @@ func validateUserTOMLBytes(rawBytes []byte) (Config, error) {
 		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
 	}
 	cfg.ApprovalMode = normApproval
+	normScope, ok := NormalizeToolScope(cfg.ToolScope)
+	if !ok {
+		return Config{}, fmt.Errorf("invalid tool_scope %q (expected core_tools_first, core, or all)", cfg.ToolScope)
+	}
+	cfg.ToolScope = normScope
 	return cfg, nil
 }
 
@@ -322,6 +345,9 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 	if meta.IsDefined("approval_mode") {
 		cfg.ApprovalMode = strings.TrimSpace(raw.ApprovalMode)
 		cfg.ExplicitApproval = true
+	}
+	if meta.IsDefined("tool_scope") {
+		cfg.ToolScope = strings.TrimSpace(raw.ToolScope)
 	}
 
 	if meta.IsDefined("ollama_base_url") {
@@ -516,6 +542,20 @@ func normalizeApproval(v string) (string, bool) {
 		return "ask", true
 	case "auto", "workspace-write":
 		return "auto", true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeToolScope validates and normalizes tool_scope values.
+func NormalizeToolScope(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", ToolScopeCoreToolsFirst, "core-tools-first", "auto", "lazy":
+		return ToolScopeCoreToolsFirst, true
+	case ToolScopeCore, "minimal":
+		return ToolScopeCore, true
+	case ToolScopeAll, "full":
+		return ToolScopeAll, true
 	default:
 		return "", false
 	}

@@ -533,3 +533,114 @@ func TestSanitizeGeminiSchemaStripsUnsupportedKeywords(t *testing.T) {
 		t.Fatalf("Gemini tool parameters still contain unsupported keywords: %s", paramStr)
 	}
 }
+
+func TestCompactOpenAISchemaAndErrorSurfacing(t *testing.T) {
+	raw := json.RawMessage(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"title": "SampleTool",
+		"type": "object",
+		"additionalProperties": false,
+		"properties": {
+			"hwnd": {
+				"type": ["string", "integer"],
+				"description": "  Window handle  ",
+				"default": "0x1"
+			},
+			"nested": {
+				"type": "object",
+				"properties": {},
+				"required": []
+			}
+		},
+		"required": ["hwnd", "stale"]
+	}`)
+	compact := CompactOpenAISchema(raw)
+	compactStr := string(compact)
+	for _, forbidden := range []string{"$schema", "title", "additionalProperties", "default", "stale", `"properties":{}`, `"required":[]`, "\n", "\t"} {
+		if strings.Contains(compactStr, forbidden) {
+			t.Fatalf("CompactOpenAISchema still contains %q: %s", forbidden, compactStr)
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(compact, &parsed); err != nil {
+		t.Fatalf("CompactOpenAISchema invalid JSON: %v", err)
+	}
+	props := parsed["properties"].(map[string]any)
+	hwnd := props["hwnd"].(map[string]any)
+	if hwnd["type"] != "string" || hwnd["description"] != "Window handle" {
+		t.Fatalf("unexpected hwnd schema after compaction: %+v", hwnd)
+	}
+
+	// Empty schema collapses to minimal {"type":"object"}.
+	emptyCompact := string(CompactOpenAISchema(json.RawMessage(`{"type":"object","properties":{},"required":[]}`)))
+	if emptyCompact != `{"type":"object"}` {
+		t.Fatalf("emptyCompact = %s, want {\"type\":\"object\"}", emptyCompact)
+	}
+
+	// 1. HTTP 400 JSON error (e.g. Ollama "does not support tools") extracts clean non-retryable error.
+	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"registry.ollama.ai/library/llama3.2:1b does not support tools","type":"api_error"}}`)
+	}))
+	defer srv400.Close()
+
+	p400 := NewOpenAICompatProvider(OpenAICompatConfig{BaseURL: srv400.URL})
+	_, err := p400.StreamTurn(context.Background(), TurnRequest{
+		Model:    "llama3.2:1b",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	var pErr *ProviderError
+	if !errors.As(err, &pErr) || pErr.Retryable || pErr.StatusCode != 400 || !strings.Contains(pErr.Message, "does not support tools") {
+		t.Fatalf("expected non-retryable 400 ProviderError with extracted message, got %v", err)
+	}
+
+	// 2. HTTP 200 application/json non-SSE error envelope surfaces ChunkError instead of silent ChunkDone.
+	srv200JSONErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"error":{"message":"context length exceeded","type":"invalid_request_error"}}`)
+	}))
+	defer srv200JSONErr.Close()
+
+	pJSONErr := NewOpenAICompatProvider(OpenAICompatConfig{BaseURL: srv200JSONErr.URL})
+	chErr, err := pJSONErr.StreamTurn(context.Background(), TurnRequest{
+		Model:    "llama3.2:latest",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn: %v", err)
+	}
+	var gotStreamErr error
+	for c := range chErr {
+		if c.Type == ChunkError {
+			gotStreamErr = c.Err
+		}
+	}
+	if gotStreamErr == nil || !strings.Contains(gotStreamErr.Error(), "context length exceeded") {
+		t.Fatalf("expected ChunkError from 200 JSON error envelope, got %v", gotStreamErr)
+	}
+
+	// 3. HTTP 200 SSE stream with zero SSE data events surfaces ChunkError instead of silent ChunkDone.
+	srvEmptySSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}))
+	defer srvEmptySSE.Close()
+
+	pEmpty := NewOpenAICompatProvider(OpenAICompatConfig{BaseURL: srvEmptySSE.URL})
+	chEmpty, err := pEmpty.StreamTurn(context.Background(), TurnRequest{
+		Model:    "llama3.2:latest",
+		Messages: []Message{TextMessage(RoleUser, "hi")},
+	})
+	if err != nil {
+		t.Fatalf("StreamTurn: %v", err)
+	}
+	var emptyErr error
+	for c := range chEmpty {
+		if c.Type == ChunkError {
+			emptyErr = c.Err
+		}
+	}
+	if emptyErr == nil {
+		t.Fatal("expected ChunkError when SSE stream closes with zero events")
+	}
+}

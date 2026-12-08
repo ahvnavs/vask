@@ -29,6 +29,8 @@ type Options struct {
 	ProviderProfile string
 	Model           string
 	ApprovalMode    string // "ask" or "auto"
+	WithMCP         bool
+	ToolScope       string
 	RunnerReady     bool
 	LandlockABI     int
 	InitialStatus   string
@@ -114,6 +116,8 @@ type Model struct {
 	modelOverride   string
 	approvalMode    string
 	daemonAuto      bool
+	withMCP         bool
+	toolScope       string
 	runnerReady     bool
 	landlockABI     int
 	sandboxDegraded bool
@@ -121,6 +125,7 @@ type Model struct {
 
 	connStatus    string
 	sessionStatus string
+	stepStatus    string
 	activeTurnID  string
 	lastSeq       int64
 	replayCutoff  int64
@@ -197,6 +202,8 @@ func NewModel(opts Options) Model {
 		model:            opts.Model,
 		approvalMode:     approvalMode,
 		daemonAuto:       daemonAuto,
+		withMCP:          opts.WithMCP,
+		toolScope:        opts.ToolScope,
 		runnerReady:      opts.RunnerReady,
 		landlockABI:      landlockABI,
 		connStatus:       "connected",
@@ -273,12 +280,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case StreamClosedMsg:
 		m.connStatus = "disconnected"
+		m.activeTurnID = ""
+		m.sessionStatus = "idle"
+		m.stepStatus = ""
+		m.setStatusNotice("Daemon event stream disconnected.")
 		m.transcript.appendError(0, "Daemon event stream disconnected.")
 		m.refreshViewport()
 		return m, nil
 
 	case TurnSubmittedMsg:
 		if msg.Err != nil {
+			m.stepStatus = ""
 			m.setStatusNotice("Submit failed: " + msg.Err.Error())
 			m.transcript.appendError(0, "Failed to submit turn: "+msg.Err.Error())
 			m.refreshViewport()
@@ -503,7 +515,8 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if strings.HasPrefix(raw, "/") {
 			return m.handleSlashCommand(raw)
 		}
-		return m, submitTurnCmd(m.backend, m.sessionID, raw, m.modelOverride)
+		m.stepStatus = "submitting..."
+		return m, submitTurnCmd(m.backend, m.sessionID, raw, m.modelOverride, m.withMCP, m.toolScope)
 
 	case "shift+enter", "ctrl+j":
 		var cmd tea.Cmd
@@ -554,8 +567,18 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			m.transcript.appendNotice("Reloading MCP servers...")
 			m.refreshViewport()
 			return m, reloadMCPCmd(m.backend, m.workspaceRoot)
+		case "on", "enable":
+			m.withMCP = true
+			m.transcript.appendNotice("MCP tool schemas enabled for subsequent turns in this session (/mcp off to revert to lazy core-first mode).")
+			m.refreshViewport()
+			return m, nil
+		case "off", "disable":
+			m.withMCP = false
+			m.transcript.appendNotice("MCP tool schemas set to lazy core_tools_first mode for subsequent turns.")
+			m.refreshViewport()
+			return m, nil
 		default:
-			m.transcript.appendNotice("Usage: /mcp [reload]")
+			m.transcript.appendNotice("Usage: /mcp [reload|on|off]")
 			m.refreshViewport()
 			return m, nil
 		}
@@ -718,6 +741,7 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 			m.sessionStatus = p.To
 			if p.To == "idle" || p.To == "failed" {
 				m.activeTurnID = ""
+				m.stepStatus = ""
 			}
 		}
 
@@ -731,8 +755,43 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 		if json.Unmarshal(ev.Payload, &p) == nil && p.Model != "" && m.model == "" {
 			m.model = p.Model
 		}
+		if m.stepStatus == "" {
+			if m.model != "" {
+				m.stepStatus = fmt.Sprintf("Waiting for %s...", m.model)
+			} else {
+				m.stepStatus = "Waiting for model..."
+			}
+		}
+
+	case "step.started":
+		if ev.TurnID != "" {
+			m.activeTurnID = ev.TurnID
+		}
+		var p struct {
+			Step   int    `json:"step"`
+			Model  string `json:"model"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			if p.Model != "" && m.model == "" {
+				m.model = p.Model
+			}
+			status := strings.TrimSpace(p.Status)
+			if status == "" {
+				if p.Model != "" {
+					status = fmt.Sprintf("Waiting for %s...", p.Model)
+				} else {
+					status = "Waiting for model..."
+				}
+			}
+			m.stepStatus = status
+		}
+
+	case "assistant.delta", "assistant.message":
+		m.stepStatus = ""
 
 	case "tool.proposed":
+		m.stepStatus = ""
 		var p struct {
 			CallID string `json:"callId"`
 			Tool   string `json:"tool"`
@@ -742,6 +801,7 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 		}
 
 	case "approval.requested":
+		m.stepStatus = ""
 		var p struct {
 			ApprovalID string   `json:"approvalId"`
 			CallID     string   `json:"callId"`
@@ -842,12 +902,34 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 			}
 		}
 
-	case "turn.completed", "turn.failed":
+	case "turn.completed":
 		if ev.TurnID != "" {
 			m.finishedTurns[ev.TurnID] = true
 		}
 		m.activeTurnID = ""
 		m.sessionStatus = "idle"
+		m.stepStatus = ""
+
+	case "turn.failed":
+		if ev.TurnID != "" {
+			m.finishedTurns[ev.TurnID] = true
+		}
+		m.activeTurnID = ""
+		m.sessionStatus = "idle"
+		m.stepStatus = ""
+		var p struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		msg := strings.TrimSpace(strings.ReplaceAll(p.Message, "\n", " "))
+		if msg == "" {
+			msg = "turn failed"
+		}
+		if len(msg) > 120 {
+			msg = msg[:117] + "..."
+		}
+		m.setStatusNotice("Turn failed: " + msg)
 	}
 
 	return nil
@@ -882,7 +964,7 @@ func (m *Model) removePendingSubagentApprovals(subagentID string) {
 }
 
 func (m *Model) isTurnActive() bool {
-	return m.activeTurnID != "" || m.sessionStatus == "running" || m.sessionStatus == "awaiting_approval"
+	return m.activeTurnID != "" || m.sessionStatus == "running" || m.sessionStatus == "awaiting_approval" || m.stepStatus != ""
 }
 
 func (m *Model) resizeLayout() {
@@ -976,7 +1058,11 @@ func (m Model) renderHeader() string {
 	if m.connStatus != "connected" {
 		connBadge = m.theme.BadgeDanger.Render(m.connStatus)
 	} else if m.isTurnActive() {
-		connBadge = m.theme.BadgeWarn.Render(m.sp.View() + " " + m.sessionStatus)
+		label := m.sessionStatus
+		if m.stepStatus != "" && (m.sessionStatus == "running" || m.sessionStatus == "idle") {
+			label = m.stepStatus
+		}
+		connBadge = m.theme.BadgeWarn.Render(m.sp.View() + " " + label)
 	} else {
 		connBadge = m.theme.BadgeOK.Render("connected")
 	}
@@ -1097,7 +1183,7 @@ func helpText() string {
 		"  /help                  Show this help",
 		"  /sessions              List sessions from vaskd",
 		"  /models                List configured profiles and local Ollama models",
-		"  /mcp [reload]          List active MCP servers & tools, or reload config",
+		"  /mcp [reload|on|off] List MCP servers, reload config, or force MCP schemas",
 		"  /agents [cancel <id>]  List background subagents or cancel one",
 		"  /schedule [subcmd]     List or manage persistent schedules",
 		"  /model <prov>/<model>  Override model or profile for subsequent turns",
@@ -1245,7 +1331,7 @@ func waitForEventCmd(events <-chan ipc.EventEmittedParams) tea.Cmd {
 	}
 }
 
-func submitTurnCmd(b DaemonBackend, sessionID, prompt, modelOverride string) tea.Cmd {
+func submitTurnCmd(b DaemonBackend, sessionID, prompt, modelOverride string, withMCP bool, toolScope string) tea.Cmd {
 	return func() tea.Msg {
 		if b == nil {
 			return TurnSubmittedMsg{Err: fmt.Errorf("no daemon backend")}
@@ -1261,6 +1347,8 @@ func submitTurnCmd(b DaemonBackend, sessionID, prompt, modelOverride string) tea
 			SessionID:     sessionID,
 			Prompt:        prompt,
 			ModelOverride: mo,
+			WithMCP:       withMCP,
+			ToolScope:     toolScope,
 		})
 		return TurnSubmittedMsg{Result: res, Err: err}
 	}

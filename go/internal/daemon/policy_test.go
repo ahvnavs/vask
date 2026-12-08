@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/vask-ai/vask/internal/config"
+	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/mcpclient"
 )
 
@@ -271,5 +273,163 @@ func TestSubagentRolePolicyAndToolProfiles(t *testing.T) {
 	}
 	if cls := ClassifyToolCallForRole("verifier", "fs_patch", json.RawMessage(`{"operations":[{"op":"create","path":"a.txt","content":"x"}]}`), false); cls.InvalidReason == "" {
 		t.Fatalf("expected verifier fs_patch to be rejected, got %+v", cls)
+	}
+}
+
+func TestCompactMergedToolSchemas(t *testing.T) {
+	longDesc := strings.Repeat("verbose mcp description ", 20)
+	mcpTools := []mcpclient.DiscoveredTool{
+		{
+			FullName:    "mcp__win_bridge__win_list_windows",
+			ServerName:  "win_bridge",
+			ToolName:    "win_list_windows",
+			Description: longDesc,
+			InputSchema: mcpclient.NormalizeInputSchema(map[string]any{
+				"$schema":              "https://json-schema.org/draft/2020-12/schema",
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{},
+				"required":             []string{},
+			}),
+		},
+	}
+
+	tools := MergeToolsForRole("", mcpTools)
+	for _, td := range tools {
+		if !json.Valid(td.Parameters) {
+			t.Fatalf("tool %s has invalid JSON schema: %s", td.Name, string(td.Parameters))
+		}
+		raw := string(td.Parameters)
+		if strings.ContainsAny(raw, "\n\t") {
+			t.Fatalf("tool %s schema should be compact single-line JSON, got: %s", td.Name, raw)
+		}
+		if td.Name == "mcp__win_bridge__win_list_windows" {
+			if raw != `{"type":"object"}` {
+				t.Fatalf("expected empty optional fields omitted on MCP schema, got %s", raw)
+			}
+			if len(td.Description) > 220 {
+				t.Fatalf("expected MCP description capped, got len=%d", len(td.Description))
+			}
+		}
+	}
+}
+
+func TestToolScopeLazyExposure(t *testing.T) {
+	mcpTools := []mcpclient.DiscoveredTool{
+		{
+			FullName:    "mcp__win_bridge__win_list_windows",
+			ServerName:  "win_bridge",
+			ToolName:    "win_list_windows",
+			Description: "List open Windows.",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		},
+		{
+			FullName:    "mcp__win_bridge__win_click",
+			ServerName:  "win_bridge",
+			ToolName:    "win_click",
+			Description: "Click a window coordinate.",
+			InputSchema: json.RawMessage(`{"type":"object"}`),
+		},
+	}
+
+	toolNames := func(defs []llm.ToolDefinition) map[string]bool {
+		m := make(map[string]bool, len(defs))
+		for _, d := range defs {
+			m[d.Name] = true
+		}
+		return m
+	}
+
+	// 1. Default core_tools_first on plain coding prompt: ONLY 5 core workspace tools!
+	plain := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		Prompt:    "Read go/internal/config/config.go, build it, and fix any type error",
+	}, mcpTools)
+	if plain.IncludedMCP || plain.IncludedSubagents || len(plain.Tools) != 5 {
+		t.Fatalf("expected 5 core tools only on plain coding prompt, got len=%d mcp=%v sub=%v", len(plain.Tools), plain.IncludedMCP, plain.IncludedSubagents)
+	}
+	names := toolNames(plain.Tools)
+	for _, core := range []string{"fs_list", "fs_read", "fs_search", "fs_patch", "exec_run"} {
+		if !names[core] {
+			t.Fatalf("missing core tool %s", core)
+		}
+	}
+	if names["agent_spawn"] || names["mcp__win_bridge__win_list_windows"] {
+		t.Fatalf("unexpected optional tools attached on plain coding prompt: %+v", names)
+	}
+
+	// 2. Desktop / Windows prompt attaches MCP tools while keeping subagent tools off.
+	desk := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		Prompt:    "Take a screenshot of the Notepad window",
+	}, mcpTools)
+	if !desk.IncludedMCP || desk.IncludedSubagents || len(desk.Tools) != 7 {
+		t.Fatalf("expected 5 core + 2 MCP tools on desktop prompt, got len=%d mcp=%v sub=%v", len(desk.Tools), desk.IncludedMCP, desk.IncludedSubagents)
+	}
+
+	// 3. Explicit --with-mcp attaches MCP tools even on plain prompt.
+	withMCP := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		Prompt:    "Check status",
+		WithMCP:   true,
+	}, mcpTools)
+	if !withMCP.IncludedMCP || withMCP.IncludedSubagents || len(withMCP.Tools) != 7 {
+		t.Fatalf("expected WithMCP=true to attach MCP tools, got len=%d mcp=%v sub=%v", len(withMCP.Tools), withMCP.IncludedMCP, withMCP.IncludedSubagents)
+	}
+
+	// 4. Subagent prompt attaches 3 subagent tools without MCP.
+	sub := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		Prompt:    "Spawn an explorer subagent to inspect the repo",
+	}, mcpTools)
+	if sub.IncludedMCP || !sub.IncludedSubagents || len(sub.Tools) != 8 {
+		t.Fatalf("expected 5 core + 3 subagent tools, got len=%d mcp=%v sub=%v", len(sub.Tools), sub.IncludedMCP, sub.IncludedSubagents)
+	}
+
+	// 5. MCPUsed=true (follow-up step/turn) preserves MCP schemas on generic follow-up prompt.
+	followUp := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCoreToolsFirst,
+		Prompt:    "Now do the next step",
+		MCPUsed:   true,
+	}, mcpTools)
+	if !followUp.IncludedMCP {
+		t.Fatal("expected MCPUsed=true to keep MCP tools attached")
+	}
+
+	// 6. tool_scope="core" ignores prompt keywords unless WithMCP=true.
+	coreOnly := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCore,
+		Prompt:    "Inspect window and spawn a subagent",
+	}, mcpTools)
+	if coreOnly.IncludedMCP || coreOnly.IncludedSubagents || len(coreOnly.Tools) != 5 {
+		t.Fatalf("expected strict core scope to expose 5 core tools only, got len=%d", len(coreOnly.Tools))
+	}
+	coreWithMCP := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeCore,
+		Prompt:    "Inspect window",
+		WithMCP:   true,
+	}, mcpTools)
+	if !coreWithMCP.IncludedMCP || coreWithMCP.IncludedSubagents || len(coreWithMCP.Tools) != 7 {
+		t.Fatalf("expected core + WithMCP=true to attach MCP tools only, got len=%d", len(coreWithMCP.Tools))
+	}
+
+	// 7. tool_scope="all" attaches all 5 + 3 + 2 = 10 tools unconditionally.
+	allTools := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope: config.ToolScopeAll,
+		Prompt:    "hello",
+	}, mcpTools)
+	if !allTools.IncludedMCP || !allTools.IncludedSubagents || len(allTools.Tools) != 10 {
+		t.Fatalf("expected all scope to attach all 10 tools, got len=%d mcp=%v sub=%v", len(allTools.Tools), allTools.IncludedMCP, allTools.IncludedSubagents)
+	}
+
+	// 8. Child subagent role still strips fs_patch (for explorer/verifier), subagents, and MCP even in "all".
+	exp := SelectToolsForTurn(ToolSelectionOptions{
+		Role:      "explorer",
+		ToolScope: config.ToolScopeAll,
+		Prompt:    "Inspect window and mcp",
+		WithMCP:   true,
+	}, mcpTools)
+	if exp.IncludedMCP || exp.IncludedSubagents || len(exp.Tools) != 4 {
+		t.Fatalf("expected explorer role to remain restricted to 4 read-only core tools, got len=%d", len(exp.Tools))
 	}
 }

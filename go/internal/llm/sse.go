@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -111,7 +112,10 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 
 func readHTTPError(provider ProviderKind, resp *http.Response, redactor *vault.Redactor) *ProviderError {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	msg := strings.TrimSpace(string(body))
+	msg := extractAPIErrorMessage(body)
+	if msg == "" {
+		msg = strings.TrimSpace(string(body))
+	}
 	if msg == "" {
 		msg = resp.Status
 	}
@@ -127,6 +131,43 @@ func readHTTPError(provider ProviderKind, resp *http.Response, redactor *vault.R
 		Retryable:  retryable,
 		Message:    msg,
 	}
+}
+
+func extractAPIErrorMessage(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ""
+	}
+	var env struct {
+		Error json.RawMessage `json:"error"`
+		Msg   string          `json:"message"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return ""
+	}
+	if len(env.Error) > 0 {
+		var errStr string
+		if json.Unmarshal(env.Error, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+			return strings.TrimSpace(errStr)
+		}
+		var errObj struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Status  string `json:"status"`
+		}
+		if json.Unmarshal(env.Error, &errObj) == nil {
+			if m := strings.TrimSpace(errObj.Message); m != "" {
+				return m
+			}
+			if t := strings.TrimSpace(errObj.Type); t != "" {
+				return t
+			}
+			if s := strings.TrimSpace(errObj.Status); s != "" {
+				return s
+			}
+		}
+	}
+	return strings.TrimSpace(env.Msg)
 }
 
 func withStreamTimeouts(ctx context.Context, idleTimeout, maxDuration time.Duration) (context.Context, func(error), context.CancelFunc) {

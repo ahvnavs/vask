@@ -40,6 +40,8 @@ type queuedOp struct {
 	prompt        string
 	attachments   []ipc.TurnAttachment
 	modelOverride string
+	withMCP       bool
+	toolScope     string
 }
 
 type approvalResolution struct {
@@ -268,6 +270,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	sess, err := a.daemon.store.GetSession(sessLookupCtx, a.sessionID)
 	sessLookupCancel()
 	if err != nil {
+		doneMs := time.Now().UnixMilli()
+		code := ipc.CodeInternalError
+		msg := err.Error()
+		_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, "failed", &nowMs, &doneMs, &code, &msg)
 		return
 	}
 
@@ -538,7 +544,14 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 		mcpTools = a.daemon.mcp.ToolsForWorkspace(mcpWS)
 	}
-	tools := MergeToolsForRole(subagentRole, mcpTools)
+
+	effectiveToolScope := wsCfg.ToolScope
+	if op.toolScope != "" {
+		effectiveToolScope = op.toolScope
+	}
+	prevTurnMCP, prevTurnSubagent := previousTurnToolUsage(events, op.turnID)
+	stepUsedMCP := false
+	stepUsedSubagent := false
 
 	var finalText string
 	for step := 0; step < maxTurnSteps; step++ {
@@ -547,12 +560,57 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			return
 		}
 
+		toolSel := SelectToolsForTurn(ToolSelectionOptions{
+			Role:         subagentRole,
+			ToolScope:    effectiveToolScope,
+			Prompt:       op.prompt,
+			WithMCP:      op.withMCP,
+			MCPUsed:      prevTurnMCP || stepUsedMCP,
+			SubagentUsed: prevTurnSubagent || stepUsedSubagent,
+		}, mcpTools)
+		tools := toolSel.Tools
+
+		waitStatus := "Waiting for model..."
+		if modelName != "" {
+			waitStatus = fmt.Sprintf("Waiting for %s...", modelName)
+		}
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "step.started",
+			Payload: map[string]any{
+				"step":          step + 1,
+				"provider":      providerName,
+				"model":         modelName,
+				"status":        waitStatus,
+				"toolCount":     len(tools),
+				"withMcp":       toolSel.IncludedMCP,
+				"withSubagents": toolSel.IncludedSubagents,
+			},
+		})
+
 		var stepText strings.Builder
 		var parts []llm.Part
 		var toolCalls []llm.ToolCall
 		var stopReason string
 		var streamErr error
 		var callErr error
+
+		shouldRetryErr := func(err error, attemptStart time.Time) bool {
+			var pErr *llm.ProviderError
+			if !errors.As(err, &pErr) || !pErr.Retryable {
+				return false
+			}
+			if time.Since(attemptStart) > 10*time.Second || errors.Is(err, context.DeadlineExceeded) {
+				return false
+			}
+			lower := strings.ToLower(err.Error())
+			if strings.Contains(lower, "timeout") || strings.Contains(lower, "exceeded maximum duration") {
+				return false
+			}
+			return true
+		}
 
 		for attempt := 0; attempt <= maxLLMRetries; attempt++ {
 			if attempt > 0 {
@@ -567,6 +625,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				}
 			}
 
+			attemptStart := time.Now()
 			stepText.Reset()
 			parts = nil
 			toolCalls = nil
@@ -585,8 +644,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 					failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 					return
 				}
-				var pErr *llm.ProviderError
-				if attempt < maxLLMRetries && errors.As(err, &pErr) && pErr.Retryable {
+				if attempt < maxLLMRetries && shouldRetryErr(err, attemptStart) {
 					callErr = err
 					continue
 				}
@@ -595,6 +653,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				if errors.Is(err, vault.ErrVaultLocked) {
 					code = ipc.CodeVaultLocked
 				}
+				var pErr *llm.ProviderError
 				if errors.As(err, &pErr) {
 					retryable = pErr.Retryable
 				}
@@ -603,6 +662,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			}
 
 			emittedAny := false
+			sawDone := false
 			appendTextPart := func(kind llm.PartKind, delta, sig string) {
 				if len(parts) > 0 && parts[len(parts)-1].Kind == kind && (sig == "" || parts[len(parts)-1].ThoughtSignature == sig) {
 					parts[len(parts)-1].Text += delta
@@ -687,6 +747,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 						})
 					}
 				case llm.ChunkDone:
+					sawDone = true
 					stopReason = chunk.StopReason
 				case llm.ChunkError:
 					streamErr = chunk.Err
@@ -697,8 +758,14 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
-			var pErr *llm.ProviderError
-			if streamErr != nil && !emittedAny && attempt < maxLLMRetries && errors.As(streamErr, &pErr) && pErr.Retryable {
+			if streamErr == nil && !sawDone {
+				streamErr = &llm.ProviderError{
+					Provider:  llm.ProviderKind(providerName),
+					Retryable: !emittedAny,
+					Message:   "provider stream ended unexpectedly without completion",
+				}
+			}
+			if streamErr != nil && !emittedAny && attempt < maxLLMRetries && shouldRetryErr(streamErr, attemptStart) {
 				continue
 			}
 			break
@@ -719,6 +786,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 
 		finalText = stepText.String()
+		if len(toolCalls) == 0 && strings.TrimSpace(finalText) == "" {
+			failTurn(ipc.CodeProviderFailed, fmt.Sprintf("model %q (%s) returned an empty response with no text or tool calls", modelName, providerName), true, "failed")
+			return
+		}
 		if a.daemon.redactor != nil {
 			finalText = a.daemon.redactor.Redact(finalText)
 			for i := range parts {
@@ -800,6 +871,11 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			if turnCtx.Err() != nil {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
+			}
+			if strings.HasPrefix(tc.Name, "mcp__") {
+				stepUsedMCP = true
+			} else if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
+				stepUsedSubagent = true
 			}
 
 			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc, subagentRole)
@@ -1430,6 +1506,35 @@ func (a *sessionActor) executeRunnerTool(
 		b, _ := json.Marshal(map[string]any{"error": "unknown tool " + tc.Name})
 		return b, nil, false, "unknown tool", false, false
 	}
+}
+
+func previousTurnToolUsage(events []store.Event, currentTurnID string) (usedMCP, usedSubagent bool) {
+	timeline := activeTimeline(events)
+	comp := latestCompactionInTimeline(timeline)
+	turns := extractTurnsFromTimeline(timeline)
+	for i := len(turns) - 1; i >= 0; i-- {
+		tr := turns[i]
+		if tr.TurnID == currentTurnID || tr.EndSeq <= comp.ThroughSeq {
+			continue
+		}
+		for _, ev := range tr.Events {
+			switch ev.Type {
+			case "tool.proposed", "tool.started", "tool.completed":
+				var p struct {
+					Tool string `json:"tool"`
+				}
+				if json.Unmarshal(ev.Payload, &p) == nil && p.Tool != "" {
+					if strings.HasPrefix(p.Tool, "mcp__") {
+						usedMCP = true
+					} else if p.Tool == "agent_spawn" || p.Tool == "agent_status" || p.Tool == "agent_cancel" {
+						usedSubagent = true
+					}
+				}
+			}
+		}
+		return usedMCP, usedSubagent
+	}
+	return false, false
 }
 
 func toolResultMessage(tc llm.ToolCall, output json.RawMessage, isError bool) llm.Message {

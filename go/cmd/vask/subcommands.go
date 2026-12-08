@@ -88,11 +88,13 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	bindCommonFlags(fs, &opts)
 	afterSeq := fs.Int64("after-seq", 0, "Replay events after sequence number")
 	approval := fs.String("approval", "ask", "Approval mode in TUI (ask|auto)")
+	withMCP := fs.Bool("with-mcp", false, "Attach configured MCP tool schemas on every turn (bypass lazy core_tools_first scoping)")
+	toolScope := fs.String("tool-scope", "", "Tool schema exposure scope: core_tools_first|core|all")
 
 	reordered, err := reorderFlagsBeforePositional(args, map[string]bool{
 		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
 		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
-		"after-seq": true, "approval": true,
+		"after-seq": true, "approval": true, "tool-scope": true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -115,10 +117,13 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
-		SessionID:   pos[0],
-		AfterSeq:    *afterSeq,
-		Approval:    *approval,
-		HasApproval: opts.setFlags["approval"],
+		SessionID:    pos[0],
+		AfterSeq:     *afterSeq,
+		Approval:     *approval,
+		HasApproval:  opts.setFlags["approval"],
+		WithMCP:      *withMCP,
+		ToolScope:    *toolScope,
+		HasToolScope: opts.setFlags["tool-scope"],
 	})
 }
 

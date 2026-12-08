@@ -19,148 +19,75 @@ const (
 	TierElevated       = 2
 )
 
-// BuiltinTools returns the JSON Schema definitions for the built-in runner tools.
+// BuiltinTools returns compact JSON Schema definitions for the built-in runner tools.
 func BuiltinTools() []llm.ToolDefinition {
 	return []llm.ToolDefinition{
 		{
 			Name:        "fs_list",
-			Description: "List files and directories inside a workspace directory (workspace-relative path, defaults to '.').",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"path": { "type": "string", "description": "Workspace-relative directory path (defaults to '.')" },
-					"depth": { "type": "integer", "description": "Maximum traversal depth (default 2, max 4)" },
-					"maxEntries": { "type": "integer", "description": "Maximum number of entries to return (default 200)" }
-				}
-			}`),
+			Description: "List workspace files and directories.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Relative dir (default '.')"},"depth":{"type":"integer","description":"Max depth (default 2, max 4)"},"maxEntries":{"type":"integer"}}}`),
 		},
 		{
 			Name:        "fs_read",
-			Description: "Read a file inside the workspace (workspace-relative path).",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"path": { "type": "string", "description": "Workspace-relative file path" },
-					"startLine": { "type": "integer", "description": "1-based inclusive start line" },
-					"endLine": { "type": "integer", "description": "1-based inclusive end line" },
-					"maxBytes": { "type": "integer", "description": "Maximum bytes to return" }
-				},
-				"required": ["path"]
-			}`),
+			Description: "Read a workspace file.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Relative file path"},"startLine":{"type":"integer"},"endLine":{"type":"integer"},"maxBytes":{"type":"integer"}},"required":["path"]}`),
 		},
 		{
 			Name:        "fs_search",
-			Description: "Search files in the workspace using regex or literal matching.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"query": { "type": "string", "description": "Search pattern" },
-					"mode": { "type": "string", "enum": ["regex", "literal"] },
-					"glob": { "type": "string", "description": "Optional glob filter" },
-					"caseSensitive": { "type": "boolean" },
-					"maxResults": { "type": "integer" },
-					"includeHidden": { "type": "boolean" }
-				},
-				"required": ["query"]
-			}`),
+			Description: "Search workspace files by regex or literal.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"mode":{"type":"string","enum":["regex","literal"]},"glob":{"type":"string"},"caseSensitive":{"type":"boolean"},"maxResults":{"type":"integer"},"includeHidden":{"type":"boolean"}},"required":["query"]}`),
 		},
 		{
 			Name:        "fs_patch",
-			Description: "Create, replace hunks in, rename, or delete files inside the workspace atomically.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"dryRun": { "type": "boolean" },
-					"operations": {
-						"type": "array",
-						"items": {
-							"type": "object",
-							"properties": {
-								"op": { "type": "string", "enum": ["create", "replace", "delete", "rename"] },
-								"path": { "type": "string" },
-								"newPath": { "type": "string" },
-								"expectedSha256": { "type": "string" },
-								"content": { "type": "string" },
-								"hunks": {
-									"type": "array",
-									"items": {
-										"type": "object",
-										"properties": {
-											"oldStart": { "type": "integer" },
-											"oldLines": { "type": "integer" },
-											"oldText": { "type": "string" },
-											"newText": { "type": "string" }
-										},
-										"required": ["oldStart", "oldLines", "oldText", "newText"]
-									}
-								}
-							},
-							"required": ["op", "path"]
-						}
-					}
-				},
-				"required": ["operations"]
-			}`),
+			Description: "Create, replace hunks in, rename, or delete workspace files atomically.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"dryRun":{"type":"boolean"},"operations":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["create","replace","delete","rename"]},"path":{"type":"string"},"newPath":{"type":"string"},"expectedSha256":{"type":"string"},"content":{"type":"string"},"hunks":{"type":"array","items":{"type":"object","properties":{"oldStart":{"type":"integer"},"oldLines":{"type":"integer"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldStart","oldLines","oldText","newText"]}}},"required":["op","path"]}}},"required":["operations"]}`),
 		},
 		{
 			Name:        "exec_run",
-			Description: "Run a command inside the isolated workspace sandbox.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"argv": { "type": "array", "items": { "type": "string" } },
-					"cwd": { "type": "string", "description": "Workspace-relative working directory (defaults to '.')" },
-					"sandboxProfile": { "type": "string", "enum": ["read_only", "workspace_write", "unrestricted_host"] },
-					"networkMode": { "type": "string", "enum": ["deny", "localhost_only", "allow"] },
-					"allowGitWrite": { "type": "boolean" },
-					"timeoutMs": { "type": "integer" },
-					"maxOutputBytes": { "type": "integer" }
-				},
-				"required": ["argv"]
-			}`),
+			Description: "Run a command in the workspace sandbox.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"Relative dir (default '.')"},"sandboxProfile":{"type":"string","enum":["read_only","workspace_write","unrestricted_host"]},"networkMode":{"type":"string","enum":["deny","localhost_only","allow"]},"allowGitWrite":{"type":"boolean"},"timeoutMs":{"type":"integer"},"maxOutputBytes":{"type":"integer"}},"required":["argv"]}`),
 		},
 	}
 }
 
-// SubagentTools returns the JSON Schema definitions for built-in subagent orchestration tools.
+// SubagentTools returns compact JSON Schema definitions for built-in subagent orchestration tools.
 func SubagentTools() []llm.ToolDefinition {
 	return []llm.ToolDefinition{
 		{
 			Name:        "agent_spawn",
-			Description: "Spawn a durable child subagent in the same workspace (explorer=read-only, coder=workspace-write, verifier=read-only+tests). Max depth is 1.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"role": { "type": "string", "enum": ["explorer", "coder", "verifier"], "description": "Subagent role profile" },
-					"goal": { "type": "string", "description": "Focused task or question for the subagent" },
-					"wait": { "type": "boolean", "description": "Wait for completion before returning (default true)" }
-				},
-				"required": ["role", "goal"]
-			}`),
+			Description: "Spawn a child subagent (explorer=read-only, coder=write, verifier=read-only+tests; max depth 1).",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"role":{"type":"string","enum":["explorer","coder","verifier"]},"goal":{"type":"string"},"wait":{"type":"boolean"}},"required":["role","goal"]}`),
 		},
 		{
 			Name:        "agent_status",
-			Description: "Check status, latest seq, and summary of one or all subagents spawned by the current session.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"subagentId": { "type": "string", "description": "Optional subagent ID; omit to list all subagents for this session" }
-				}
-			}`),
+			Description: "Check status and summary of spawned subagents.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"subagentId":{"type":"string"}}}`),
 		},
 		{
 			Name:        "agent_cancel",
-			Description: "Cancel a running background subagent cleanly.",
-			Parameters: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"subagentId": { "type": "string", "description": "Subagent ID to cancel" },
-					"reason": { "type": "string", "description": "Optional cancellation reason" }
-				},
-				"required": ["subagentId"]
-			}`),
+			Description: "Cancel a running subagent.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"subagentId":{"type":"string"},"reason":{"type":"string"}},"required":["subagentId"]}`),
 		},
 	}
+}
+
+// ToolSelectionOptions controls which optional tool groups (subagents, MCP servers)
+// are attached to an LLM request alongside the 5 core workspace tools.
+type ToolSelectionOptions struct {
+	Role          string
+	ToolScope     string // "core_tools_first" (default), "core", or "all"
+	Prompt        string
+	WithMCP       bool
+	WithSubagents bool
+	MCPUsed       bool
+	SubagentUsed  bool
+}
+
+// ToolSelectionResult returns the selected tool definitions and which optional groups were attached.
+type ToolSelectionResult struct {
+	Tools             []llm.ToolDefinition
+	IncludedMCP       bool
+	IncludedSubagents bool
 }
 
 // MergeTools combines built-in runner tools, subagent tools, and active MCP tools for a parent session.
@@ -171,11 +98,22 @@ func MergeTools(mcpTools []mcpclient.DiscoveredTool) []llm.ToolDefinition {
 // MergeToolsForRole returns the permitted tool definitions for either a parent session (role == "")
 // or a child subagent role ("explorer", "coder", "verifier").
 func MergeToolsForRole(role string, mcpTools []mcpclient.DiscoveredTool) []llm.ToolDefinition {
+	return SelectToolsForTurn(ToolSelectionOptions{
+		Role:      role,
+		ToolScope: config.ToolScopeAll,
+	}, mcpTools).Tools
+}
+
+// SelectToolsForTurn builds the active tool schema list for a turn according to role and tool_scope.
+// The 5 core workspace tools (fs_list, fs_read, fs_search, fs_patch, exec_run) are always active for
+// parent sessions, while subagent and MCP schemas are attached lazily when tool_scope is
+// "core_tools_first" (or omitted when tool_scope is "core") unless explicitly requested or used.
+func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.DiscoveredTool) ToolSelectionResult {
 	builtins := BuiltinTools()
-	if role != "" {
+	if opts.Role != "" {
 		var filtered []llm.ToolDefinition
 		for _, t := range builtins {
-			switch role {
+			switch opts.Role {
 			case "explorer", "verifier":
 				if t.Name == "fs_patch" {
 					continue
@@ -183,39 +121,214 @@ func MergeToolsForRole(role string, mcpTools []mcpclient.DiscoveredTool) []llm.T
 			}
 			filtered = append(filtered, t)
 		}
-		return filtered
+		return ToolSelectionResult{Tools: filtered}
 	}
 
-	subTools := SubagentTools()
-	seen := make(map[string]bool, len(builtins)+len(subTools)+len(mcpTools))
-	out := make([]llm.ToolDefinition, 0, len(builtins)+len(subTools)+len(mcpTools))
+	scope, ok := config.NormalizeToolScope(opts.ToolScope)
+	if !ok {
+		scope = config.DefaultToolScope
+	}
+
+	var includeSubagents, includeMCP bool
+	switch scope {
+	case config.ToolScopeAll:
+		includeSubagents = true
+		includeMCP = len(mcpTools) > 0
+	case config.ToolScopeCore:
+		includeSubagents = opts.WithSubagents || opts.SubagentUsed
+		includeMCP = len(mcpTools) > 0 && (opts.WithMCP || opts.MCPUsed)
+	default: // config.ToolScopeCoreToolsFirst
+		includeSubagents = opts.WithSubagents || opts.SubagentUsed || PromptMentionsSubagents(opts.Prompt)
+		includeMCP = len(mcpTools) > 0 && (opts.WithMCP || opts.MCPUsed || PromptMentionsMCP(opts.Prompt, mcpTools))
+	}
+
+	capHint := len(builtins)
+	if includeSubagents {
+		capHint += 3
+	}
+	if includeMCP {
+		capHint += len(mcpTools)
+	}
+	seen := make(map[string]bool, capHint)
+	out := make([]llm.ToolDefinition, 0, capHint)
 	for _, t := range builtins {
 		seen[t.Name] = true
 		out = append(out, t)
 	}
-	for _, t := range subTools {
-		seen[t.Name] = true
-		out = append(out, t)
+	if includeSubagents {
+		for _, t := range SubagentTools() {
+			if seen[t.Name] {
+				continue
+			}
+			seen[t.Name] = true
+			out = append(out, t)
+		}
+	}
+	attachedMCP := false
+	if includeMCP {
+		for _, mt := range mcpTools {
+			if seen[mt.FullName] {
+				continue
+			}
+			seen[mt.FullName] = true
+			attachedMCP = true
+			desc := strings.Join(strings.Fields(mt.Description), " ")
+			if desc == "" {
+				desc = strings.Join(strings.Fields(mt.Title), " ")
+			}
+			if desc == "" {
+				desc = mt.ToolName
+			}
+			const maxMCPDescBytes = 200
+			if len(desc) > maxMCPDescBytes {
+				desc = truncateUTF8(desc, maxMCPDescBytes-3) + "..."
+			}
+			out = append(out, llm.ToolDefinition{
+				Name:        mt.FullName,
+				Description: fmt.Sprintf("[MCP:%s] %s", mt.ServerName, desc),
+				Parameters:  mt.InputSchema,
+			})
+		}
+	}
+	return ToolSelectionResult{
+		Tools:             out,
+		IncludedMCP:       attachedMCP,
+		IncludedSubagents: includeSubagents,
+	}
+}
+
+var mcpPromptTokens = map[string]bool{
+	"mcp":         true,
+	"desktop":     true,
+	"window":      true,
+	"windows":     true,
+	"gui":         true,
+	"uia":         true,
+	"screenshot":  true,
+	"screenshots": true,
+	"hwnd":        true,
+	"notepad":     true,
+	"calculator":  true,
+	"click":       true,
+	"win_bridge":  true,
+	"win-bridge":  true,
+}
+
+var mcpPromptPhrases = []string{
+	"mcp__",
+	"/mcp",
+	"ui automation",
+	"screen shot",
+	"inspect tree",
+	"list windows",
+	"focus window",
+	"win_bridge",
+	"win-bridge",
+}
+
+var subagentPromptTokens = map[string]bool{
+	"subagent":     true,
+	"subagents":    true,
+	"sub-agent":    true,
+	"sub-agents":   true,
+	"agent_spawn":  true,
+	"agent_status": true,
+	"agent_cancel": true,
+	"delegate":     true,
+	"delegation":   true,
+	"agents":       true,
+}
+
+var subagentPromptPhrases = []string{
+	"subagent",
+	"sub-agent",
+	"spawn agent",
+	"spawn an agent",
+	"child agent",
+	"explorer agent",
+	"coder agent",
+	"verifier agent",
+	"parallel agent",
+	"background agent",
+	"multi-agent",
+}
+
+func tokenizePromptWords(lowerPrompt string) map[string]bool {
+	tokens := make(map[string]bool)
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens[cur.String()] = true
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(lowerPrompt); i++ {
+		c := lowerPrompt[i]
+		isWord := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if isWord {
+			cur.WriteByte(c)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+// PromptMentionsMCP reports whether prompt explicitly asks for MCP, desktop/Windows GUI automation,
+// or references a configured MCP server/tool name.
+func PromptMentionsMCP(prompt string, mcpTools []mcpclient.DiscoveredTool) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	normalized := strings.Join(strings.Fields(lower), " ")
+	for _, phrase := range mcpPromptPhrases {
+		if strings.Contains(normalized, phrase) {
+			return true
+		}
+	}
+	tokens := tokenizePromptWords(lower)
+	for tok := range tokens {
+		if mcpPromptTokens[tok] {
+			return true
+		}
 	}
 	for _, mt := range mcpTools {
-		if seen[mt.FullName] {
-			continue
+		if mt.FullName != "" && strings.Contains(lower, strings.ToLower(mt.FullName)) {
+			return true
 		}
-		seen[mt.FullName] = true
-		desc := strings.TrimSpace(mt.Description)
-		if desc == "" {
-			desc = strings.TrimSpace(mt.Title)
+		if len(mt.ToolName) >= 4 && tokens[strings.ToLower(mt.ToolName)] {
+			return true
 		}
-		if desc == "" {
-			desc = mt.ToolName
+		if srv := strings.ToLower(strings.TrimSpace(mt.ServerName)); len(srv) >= 3 && tokens[srv] {
+			return true
 		}
-		out = append(out, llm.ToolDefinition{
-			Name:        mt.FullName,
-			Description: fmt.Sprintf("[MCP:%s] %s", mt.ServerName, desc),
-			Parameters:  mt.InputSchema,
-		})
 	}
-	return out
+	return false
+}
+
+// PromptMentionsSubagents reports whether prompt references subagent orchestration or delegation.
+func PromptMentionsSubagents(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	normalized := strings.Join(strings.Fields(lower), " ")
+	for _, phrase := range subagentPromptPhrases {
+		if strings.Contains(normalized, phrase) {
+			return true
+		}
+	}
+	tokens := tokenizePromptWords(lower)
+	for tok := range tokens {
+		if subagentPromptTokens[tok] {
+			return true
+		}
+	}
+	return false
 }
 
 var winBridgeMutatingTools = map[string]bool{

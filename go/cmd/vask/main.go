@@ -120,6 +120,8 @@ func runCLI(args []string) int {
 	provider := rootFS.String("provider", "", "Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)")
 	model := rootFS.String("model", "", "Model name override")
 	approval := rootFS.String("approval", "ask", "Approval mode: ask|auto")
+	withMCP := rootFS.Bool("with-mcp", false, "Attach configured MCP tool schemas on every turn (bypass lazy core_tools_first scoping)")
+	toolScope := rootFS.String("tool-scope", "", "Tool schema exposure scope: core_tools_first|core|all")
 	title := rootFS.String("title", "", "Optional title when creating a new session")
 
 	rootFS.Usage = printRootUsage
@@ -198,33 +200,42 @@ func runCLI(args []string) int {
 			HasModel:     opts.setFlags["model"],
 			Approval:     *approval,
 			HasApproval:  opts.setFlags["approval"],
+			WithMCP:      *withMCP,
+			ToolScope:    *toolScope,
+			HasToolScope: opts.setFlags["tool-scope"],
 			Title:        *title,
 		})
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
-		SessionID:   *sessionID,
-		AfterSeq:    *afterSeq,
-		Provider:    *provider,
-		HasProvider: opts.setFlags["provider"],
-		Model:       *model,
-		HasModel:    opts.setFlags["model"],
-		Approval:    *approval,
-		HasApproval: opts.setFlags["approval"],
-		Title:       *title,
+		SessionID:    *sessionID,
+		AfterSeq:     *afterSeq,
+		Provider:     *provider,
+		HasProvider:  opts.setFlags["provider"],
+		Model:        *model,
+		HasModel:     opts.setFlags["model"],
+		Approval:     *approval,
+		HasApproval:  opts.setFlags["approval"],
+		WithMCP:      *withMCP,
+		ToolScope:    *toolScope,
+		HasToolScope: opts.setFlags["tool-scope"],
+		Title:        *title,
 	})
 }
 
 type interactiveConfig struct {
-	SessionID   string
-	AfterSeq    int64
-	Provider    string
-	HasProvider bool
-	Model       string
-	HasModel    bool
-	Approval    string
-	HasApproval bool
-	Title       string
+	SessionID    string
+	AfterSeq     int64
+	Provider     string
+	HasProvider  bool
+	Model        string
+	HasModel     bool
+	Approval     string
+	HasApproval  bool
+	WithMCP      bool
+	ToolScope    string
+	HasToolScope bool
+	Title        string
 }
 
 func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
@@ -250,6 +261,15 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	if !ok {
 		fmt.Fprintf(os.Stderr, "invalid --approval %q (expected ask or auto)\n", approvalArg)
 		return 2
+	}
+	var toolScopeOverride string
+	if cfg.HasToolScope {
+		normScope, ok := config.NormalizeToolScope(cfg.ToolScope)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "invalid --tool-scope %q (expected core_tools_first, core, or all)\n", cfg.ToolScope)
+			return 2
+		}
+		toolScopeOverride = normScope
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -344,6 +364,8 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		ProviderProfile: displayProfile,
 		Model:           displayModel,
 		ApprovalMode:    approvalPolicy,
+		WithMCP:         cfg.WithMCP,
+		ToolScope:       toolScopeOverride,
 		RunnerReady:     initRes.RunnerReady,
 		LandlockABI:     tui.ProbeLandlockABI(),
 		InitialStatus:   attachRes.Status,
@@ -457,6 +479,8 @@ Common Flags:
   --provider <name>           Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)
   --model <name>              Model name override
   --approval <ask|auto>       Approval policy (default: ask)
+  --with-mcp                  Attach configured MCP tool schemas on every turn
+  --tool-scope <mode>         Tool schema scope: core_tools_first|core|all
   --session <id>              Attach to an existing session ID
   --after-seq <N>             Replay events after sequence number N
   --output-format <fmt>       Headless output format: text|json|ndjson
