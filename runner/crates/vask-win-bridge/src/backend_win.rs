@@ -8,7 +8,7 @@ use crate::policy::ProcessPolicy;
 use crate::tree::{CachedElement, Rect, TreeLimits, UiNode, format_element_id};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -25,7 +25,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
     IUIAutomationTreeWalker, IUIAutomationValuePattern, UIA_ButtonControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypeId,
+    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
     UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId,
@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     SW_RESTORE, SetForegroundWindow, ShowWindow, WindowFromPoint,
 };
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 
 const MAX_CAPTURE_DIM: u32 = 16_384;
 const MAX_CAPTURE_BYTES: usize = 128 * 1024 * 1024;
@@ -276,7 +276,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
-fn control_type_name(id: UIA_ControlTypeId) -> &'static str {
+fn control_type_name(id: UIA_CONTROLTYPE_ID) -> &'static str {
     if id == UIA_ButtonControlTypeId {
         "Button"
     } else if id == UIA_CheckBoxControlTypeId {
