@@ -186,6 +186,7 @@ func (d *Daemon) spawnSubagentTool(
 	modelOverride string,
 	rawArgs json.RawMessage,
 ) (outputJSON json.RawMessage, ok bool, summary string, cancelled bool) {
+	rawArgs = normalizeToolCallArgsForTool("agent_spawn", rawArgs)
 	var args agentSpawnArgs
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		b, _ := json.Marshal(map[string]any{"error": err.Error()})

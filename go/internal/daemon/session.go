@@ -561,12 +561,14 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 
 		toolSel := SelectToolsForTurn(ToolSelectionOptions{
-			Role:         subagentRole,
-			ToolScope:    effectiveToolScope,
-			Prompt:       op.prompt,
-			WithMCP:      op.withMCP,
-			MCPUsed:      prevTurnMCP || stepUsedMCP,
-			SubagentUsed: prevTurnSubagent || stepUsedSubagent,
+			Role:            subagentRole,
+			ToolScope:       effectiveToolScope,
+			ExposeMCPTools:  wsCfg.ExposeMCPTools,
+			IsLocalProvider: providerName == string(llm.ProviderOpenAICompat),
+			Prompt:          op.prompt,
+			WithMCP:         op.withMCP,
+			MCPUsed:         prevTurnMCP || stepUsedMCP,
+			SubagentUsed:    prevTurnSubagent || stepUsedSubagent,
 		}, mcpTools)
 		tools := toolSel.Tools
 
@@ -906,12 +908,15 @@ func (a *sessionActor) handleToolCall(
 			mcpWS = ""
 		}
 		if mcpTool, found := a.daemon.mcp.LookupTool(mcpWS, tc.Name); found {
+			tc.Arguments = normalizeToolCallArgsWithSchema(tc.Arguments, mcpTool.InputSchema)
 			cls = ClassifyMCPToolCall(mcpTool, tc.Arguments)
 			isMCPTool = true
 		} else {
+			tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
 			cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 		}
 	} else {
+		tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
 		cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 	}
 
@@ -1204,6 +1209,7 @@ func (a *sessionActor) executeRunnerTool(
 	tc llm.ToolCall,
 	subagentRole string,
 ) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, cancelled bool, transportErr bool) {
+	tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
 	switch tc.Name {
 	case "fs_list":
 		var params ipc.FSListParams

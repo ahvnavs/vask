@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/vask-ai/vask/internal/config"
@@ -74,13 +77,15 @@ func SubagentTools() []llm.ToolDefinition {
 // ToolSelectionOptions controls which optional tool groups (subagents, MCP servers)
 // are attached to an LLM request alongside the 5 core workspace tools.
 type ToolSelectionOptions struct {
-	Role          string
-	ToolScope     string // "core_tools_first" (default), "core", or "all"
-	Prompt        string
-	WithMCP       bool
-	WithSubagents bool
-	MCPUsed       bool
-	SubagentUsed  bool
+	Role            string
+	ToolScope       string // "core_tools_first" (default), "core", or "all"
+	ExposeMCPTools  string // "auto" (default), "always", or "never"
+	IsLocalProvider bool
+	Prompt          string
+	WithMCP         bool
+	WithSubagents   bool
+	MCPUsed         bool
+	SubagentUsed    bool
 }
 
 // ToolSelectionResult returns the selected tool definitions and which optional groups were attached.
@@ -128,18 +133,34 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 	if !ok {
 		scope = config.DefaultToolScope
 	}
+	exposeMCP, ok := config.NormalizeExposeMCPTools(opts.ExposeMCPTools)
+	if !ok {
+		exposeMCP = config.DefaultExposeMCPTools
+	}
 
 	var includeSubagents, includeMCP bool
 	switch scope {
 	case config.ToolScopeAll:
 		includeSubagents = true
-		includeMCP = len(mcpTools) > 0
 	case config.ToolScopeCore:
 		includeSubagents = opts.WithSubagents || opts.SubagentUsed
-		includeMCP = len(mcpTools) > 0 && (opts.WithMCP || opts.MCPUsed)
 	default: // config.ToolScopeCoreToolsFirst
 		includeSubagents = opts.WithSubagents || opts.SubagentUsed || PromptMentionsSubagents(opts.Prompt)
-		includeMCP = len(mcpTools) > 0 && (opts.WithMCP || opts.MCPUsed || PromptMentionsMCP(opts.Prompt, mcpTools))
+	}
+
+	switch {
+	case opts.WithMCP:
+		includeMCP = len(mcpTools) > 0
+	case exposeMCP == config.ExposeMCPNever:
+		includeMCP = false
+	case exposeMCP == config.ExposeMCPAlways && scope != config.ToolScopeCore:
+		includeMCP = len(mcpTools) > 0
+	case scope == config.ToolScopeAll:
+		includeMCP = len(mcpTools) > 0
+	case scope == config.ToolScopeCore:
+		includeMCP = len(mcpTools) > 0 && opts.MCPUsed
+	default: // config.ToolScopeCoreToolsFirst + ExposeMCPAuto
+		includeMCP = len(mcpTools) > 0 && (opts.MCPUsed || PromptMentionsMCP(opts.Prompt, mcpTools))
 	}
 
 	capHint := len(builtins)
@@ -383,6 +404,7 @@ func ClassifyMCPToolTier(tool mcpclient.DiscoveredTool) int {
 
 // ClassifyMCPToolCall produces a deterministic ToolClassification for an MCP tool call.
 func ClassifyMCPToolCall(tool mcpclient.DiscoveredTool, rawArgs json.RawMessage) ToolClassification {
+	rawArgs = normalizeToolCallArgsWithSchema(rawArgs, tool.InputSchema)
 	tier := ClassifyMCPToolTier(tool)
 	summary := fmt.Sprintf("MCP %s/%s", tool.ServerName, tool.ToolName)
 	trimmed := strings.TrimSpace(string(rawArgs))
@@ -431,6 +453,7 @@ type ToolClassification struct {
 
 // ClassifyToolCall deterministically maps a proposed tool call to Tier 0, 1, or 2.
 func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSandbox bool) ToolClassification {
+	rawArgs = normalizeToolCallArgsForTool(toolName, rawArgs)
 	switch toolName {
 	case "fs_list":
 		var p ipc.FSListParams
@@ -836,4 +859,263 @@ func isElevatedArgv(argv []string) bool {
 		}
 	}
 	return false
+}
+
+var builtinSchemaByTool = func() map[string]json.RawMessage {
+	m := make(map[string]json.RawMessage)
+	for _, t := range BuiltinTools() {
+		m[t.Name] = t.Parameters
+	}
+	for _, t := range SubagentTools() {
+		m[t.Name] = t.Parameters
+	}
+	return m
+}()
+
+var preservedStringArgFields = map[string]bool{
+	"path":           true,
+	"newpath":        true,
+	"expectedsha256": true,
+	"content":        true,
+	"oldtext":        true,
+	"newtext":        true,
+	"op":             true,
+	"query":          true,
+	"pattern":        true,
+	"mode":           true,
+	"glob":           true,
+	"argv":           true,
+	"cwd":            true,
+	"command":        true,
+	"sandboxprofile": true,
+	"networkmode":    true,
+	"role":           true,
+	"goal":           true,
+	"subagentid":     true,
+	"reason":         true,
+	"hwnd":           true,
+	"elementid":      true,
+	"button":         true,
+	"text":           true,
+	"keys":           true,
+	"name":           true,
+	"title":          true,
+	"description":    true,
+	"url":            true,
+}
+
+// normalizeToolCallArgs recursively coerces stringified base-10 integers and booleans
+// (e.g. "2" -> 2, "true" -> true) while preserving string fields like path, pattern,
+// command, and text as strings.
+func normalizeToolCallArgs(raw json.RawMessage) json.RawMessage {
+	return normalizeToolCallArgsWithSchema(raw, nil)
+}
+
+func normalizeToolCallArgsForTool(toolName string, raw json.RawMessage, mcpSchema ...json.RawMessage) json.RawMessage {
+	if len(mcpSchema) > 0 && len(bytes.TrimSpace(mcpSchema[0])) > 0 {
+		return normalizeToolCallArgsWithSchema(raw, mcpSchema[0])
+	}
+	if schema, ok := builtinSchemaByTool[toolName]; ok {
+		return normalizeToolCallArgsWithSchema(raw, schema)
+	}
+	return normalizeToolCallArgsWithSchema(raw, nil)
+}
+
+func normalizeToolCallArgsWithSchema(raw json.RawMessage, schema json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return raw
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err == nil {
+		return raw
+	}
+
+	var schemaNode map[string]any
+	if len(bytes.TrimSpace(schema)) > 0 {
+		_ = json.Unmarshal(schema, &schemaNode)
+	}
+
+	normalized := normalizeArgValue(parsed, schemaNode, "")
+	out, err := json.Marshal(normalized)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(out)
+}
+
+func normalizeArgValue(val any, schemaNode map[string]any, fieldKey string) any {
+	switch v := val.(type) {
+	case map[string]any:
+		var props map[string]any
+		var addlSchema map[string]any
+		if schemaNode != nil {
+			props, _ = schemaNode["properties"].(map[string]any)
+			addlSchema, _ = schemaNode["additionalProperties"].(map[string]any)
+		}
+		out := make(map[string]any, len(v))
+		for k, elem := range v {
+			var childSchema map[string]any
+			if props != nil {
+				childSchema, _ = props[k].(map[string]any)
+			}
+			if childSchema == nil && addlSchema != nil {
+				childSchema = addlSchema
+			}
+			out[k] = normalizeArgValue(elem, childSchema, k)
+		}
+		return out
+
+	case []any:
+		var itemsSchema map[string]any
+		if schemaNode != nil {
+			itemsSchema, _ = schemaNode["items"].(map[string]any)
+		}
+		out := make([]any, len(v))
+		for i, elem := range v {
+			out[i] = normalizeArgValue(elem, itemsSchema, fieldKey)
+		}
+		return out
+
+	case string:
+		return coerceStringArg(v, schemaNode, fieldKey)
+
+	default:
+		return val
+	}
+}
+
+func coerceStringArg(s string, schemaNode map[string]any, fieldKey string) any {
+	if schemaNode != nil {
+		allowsInt, allowsNum, allowsBool, allowsStr := schemaAllowedTypes(schemaNode)
+		if allowsStr && !allowsInt && !allowsNum && !allowsBool {
+			return s
+		}
+		if allowsInt {
+			if num, ok := parseBase10IntNumber(s); ok {
+				return num
+			}
+		}
+		if allowsNum {
+			if num, ok := parseJSONNumber(s); ok {
+				return num
+			}
+		}
+		if allowsBool {
+			if b, ok := parseBoolString(s); ok {
+				return b
+			}
+		}
+		return s
+	}
+
+	// Fallback heuristic when no schema is supplied: preserve known string fields and array items.
+	if fieldKey == "" || preservedStringArgFields[strings.ToLower(strings.TrimSpace(fieldKey))] {
+		return s
+	}
+	if num, ok := parseBase10IntNumber(s); ok {
+		return num
+	}
+	if b, ok := parseBoolString(s); ok {
+		return b
+	}
+	return s
+}
+
+func schemaAllowedTypes(node map[string]any) (allowsInt, allowsNum, allowsBool, allowsStr bool) {
+	markType := func(t string) {
+		switch strings.ToLower(strings.TrimSpace(t)) {
+		case "integer":
+			allowsInt = true
+		case "number":
+			allowsNum = true
+		case "boolean":
+			allowsBool = true
+		case "string":
+			allowsStr = true
+		}
+	}
+	switch tv := node["type"].(type) {
+	case string:
+		markType(tv)
+	case []any:
+		for _, item := range tv {
+			if s, ok := item.(string); ok {
+				markType(s)
+			}
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		if branches, ok := node[key].([]any); ok {
+			for _, br := range branches {
+				if bm, ok := br.(map[string]any); ok {
+					bi, bn, bb, bs := schemaAllowedTypes(bm)
+					allowsInt = allowsInt || bi
+					allowsNum = allowsNum || bn
+					allowsBool = allowsBool || bb
+					allowsStr = allowsStr || bs
+				}
+			}
+		}
+	}
+	return allowsInt, allowsNum, allowsBool, allowsStr
+}
+
+func parseBase10IntNumber(s string) (json.Number, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "", false
+	}
+	digits := trimmed
+	if digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return "", false
+	}
+	if len(digits) > 1 && digits[0] == '0' {
+		return "", false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	return json.Number(strconv.FormatInt(n, 10)), true
+}
+
+func parseJSONNumber(s string) (json.Number, bool) {
+	if num, ok := parseBase10IntNumber(s); ok {
+		return num, true
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "", false
+	}
+	f, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return "", false
+	}
+	return json.Number(trimmed), true
+}
+
+func parseBoolString(s string) (bool, bool) {
+	trimmed := strings.TrimSpace(s)
+	if strings.EqualFold(trimmed, "true") {
+		return true, true
+	}
+	if strings.EqualFold(trimmed, "false") {
+		return false, true
+	}
+	return false, false
 }

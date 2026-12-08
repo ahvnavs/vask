@@ -216,6 +216,9 @@ func TestGeminiDefaultsAndWebAddrWorkspaceSafety(t *testing.T) {
 	if def.ToolScope != ToolScopeCoreToolsFirst {
 		t.Fatalf("expected default ToolScope = %q, got %q", ToolScopeCoreToolsFirst, def.ToolScope)
 	}
+	if def.ExposeMCPTools != ExposeMCPAuto {
+		t.Fatalf("expected default ExposeMCPTools = %q, got %q", ExposeMCPAuto, def.ExposeMCPTools)
+	}
 
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "usercfg")
@@ -470,5 +473,29 @@ func TestToolScopePrecedenceAndValidation(t *testing.T) {
 	}
 	if _, err := validateUserTOMLBytes([]byte("tool_scope = \"nope\"\n")); err == nil || !strings.Contains(err.Error(), "tool_scope") {
 		t.Fatalf("expected validateUserTOMLBytes error for invalid tool_scope, got %v", err)
+	}
+
+	// expose_mcp_tools (string or bool) and lazy_mcp options.
+	for _, tc := range []struct {
+		toml string
+		want string
+	}{
+		{"lazy_mcp = true\n", ExposeMCPAuto},
+		{"lazy_mcp = false\n", ExposeMCPAlways},
+		{"expose_mcp_tools = \"always\"\n", ExposeMCPAlways},
+		{"expose_mcp_tools = \"never\"\n", ExposeMCPNever},
+		{"expose_mcp_tools = true\n", ExposeMCPAlways},
+		{"expose_mcp_tools = false\n", ExposeMCPNever},
+	} {
+		parsed, err := validateUserTOMLBytes([]byte(tc.toml))
+		if err != nil {
+			t.Fatalf("validateUserTOMLBytes(%q): %v", tc.toml, err)
+		}
+		if parsed.ExposeMCPTools != tc.want {
+			t.Fatalf("ExposeMCPTools for %q = %q, want %q", tc.toml, parsed.ExposeMCPTools, tc.want)
+		}
+	}
+	if _, err := validateUserTOMLBytes([]byte("expose_mcp_tools = \"bogus\"\n")); err == nil {
+		t.Fatal("expected invalid expose_mcp_tools error")
 	}
 }

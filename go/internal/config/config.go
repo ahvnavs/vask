@@ -24,6 +24,10 @@ const (
 	ToolScopeCoreToolsFirst  = "core_tools_first"
 	ToolScopeCore            = "core"
 	ToolScopeAll             = "all"
+	DefaultExposeMCPTools    = "auto"
+	ExposeMCPAuto            = "auto"
+	ExposeMCPAlways          = "always"
+	ExposeMCPNever           = "never"
 	DefaultAutoCompactTokens = int64(24000)
 	DefaultAgentsMDMaxBytes  = 32 * 1024
 )
@@ -48,6 +52,7 @@ type Config struct {
 	Model             string
 	ApprovalMode      string
 	ToolScope         string
+	ExposeMCPTools    string
 	OllamaBaseURL     string
 	OpenAIBaseURL     string
 	GeminiBaseURL     string
@@ -109,6 +114,7 @@ func DefaultConfig() Config {
 		Provider:          DefaultProvider,
 		ApprovalMode:      DefaultApprovalMode,
 		ToolScope:         DefaultToolScope,
+		ExposeMCPTools:    DefaultExposeMCPTools,
 		OllamaBaseURL:     DefaultOllamaBaseURL,
 		GeminiBaseURL:     DefaultGeminiBaseURL,
 		AutoCompactTokens: DefaultAutoCompactTokens,
@@ -152,6 +158,8 @@ type rawTOMLConfig struct {
 	ApprovalMode               string                   `toml:"approval_mode"`
 	Approval                   string                   `toml:"approval"`
 	ToolScope                  string                   `toml:"tool_scope"`
+	ExposeMCPTools             any                      `toml:"expose_mcp_tools"`
+	LazyMCP                    *bool                    `toml:"lazy_mcp"`
 	OllamaBaseURL              string                   `toml:"ollama_base_url"`
 	OpenAIBaseURL              string                   `toml:"openai_base_url"`
 	GeminiBaseURL              string                   `toml:"gemini_base_url"`
@@ -244,6 +252,11 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 	} else {
 		cfg.ToolScope = normScope
 	}
+	if normExpose, ok := NormalizeExposeMCPTools(cfg.ExposeMCPTools); !ok {
+		return Config{}, fmt.Errorf("invalid expose_mcp_tools %q (expected auto, always, or never)", cfg.ExposeMCPTools)
+	} else {
+		cfg.ExposeMCPTools = normExpose
+	}
 
 	if cfg.AgentsMDMaxBytes < 0 {
 		cfg.AgentsMDMaxBytes = 0
@@ -310,6 +323,11 @@ func validateUserTOMLBytes(rawBytes []byte) (Config, error) {
 		return Config{}, fmt.Errorf("invalid tool_scope %q (expected core_tools_first, core, or all)", cfg.ToolScope)
 	}
 	cfg.ToolScope = normScope
+	normExpose, ok := NormalizeExposeMCPTools(cfg.ExposeMCPTools)
+	if !ok {
+		return Config{}, fmt.Errorf("invalid expose_mcp_tools %q (expected auto, always, or never)", cfg.ExposeMCPTools)
+	}
+	cfg.ExposeMCPTools = normExpose
 	return cfg, nil
 }
 
@@ -348,6 +366,20 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 	}
 	if meta.IsDefined("tool_scope") {
 		cfg.ToolScope = strings.TrimSpace(raw.ToolScope)
+	}
+	if meta.IsDefined("lazy_mcp") && raw.LazyMCP != nil {
+		if *raw.LazyMCP {
+			cfg.ExposeMCPTools = ExposeMCPAuto
+		} else {
+			cfg.ExposeMCPTools = ExposeMCPAlways
+		}
+	}
+	if meta.IsDefined("expose_mcp_tools") {
+		parsed, ok := parseExposeMCPValue(raw.ExposeMCPTools)
+		if !ok {
+			return fmt.Errorf("invalid expose_mcp_tools %v (expected auto, lazy, always, never, or boolean)", raw.ExposeMCPTools)
+		}
+		cfg.ExposeMCPTools = parsed
 	}
 
 	if meta.IsDefined("ollama_base_url") {
@@ -556,6 +588,34 @@ func NormalizeToolScope(v string) (string, bool) {
 		return ToolScopeCore, true
 	case ToolScopeAll, "full":
 		return ToolScopeAll, true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeExposeMCPTools validates and normalizes expose_mcp_tools values.
+func NormalizeExposeMCPTools(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", ExposeMCPAuto, "lazy", "relevant":
+		return ExposeMCPAuto, true
+	case ExposeMCPAlways, "true", "on", "all":
+		return ExposeMCPAlways, true
+	case ExposeMCPNever, "false", "off", "none":
+		return ExposeMCPNever, true
+	default:
+		return "", false
+	}
+}
+
+func parseExposeMCPValue(v any) (string, bool) {
+	switch tv := v.(type) {
+	case bool:
+		if tv {
+			return ExposeMCPAlways, true
+		}
+		return ExposeMCPNever, true
+	case string:
+		return NormalizeExposeMCPTools(tv)
 	default:
 		return "", false
 	}

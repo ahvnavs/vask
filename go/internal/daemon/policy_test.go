@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/vask-ai/vask/internal/config"
+	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/mcpclient"
 )
@@ -431,5 +432,129 @@ func TestToolScopeLazyExposure(t *testing.T) {
 	}, mcpTools)
 	if exp.IncludedMCP || exp.IncludedSubagents || len(exp.Tools) != 4 {
 		t.Fatalf("expected explorer role to remain restricted to 4 read-only core tools, got len=%d", len(exp.Tools))
+	}
+
+	// 9. expose_mcp_tools = "never" suppresses MCP unless WithMCP=true; "always" includes MCP.
+	never := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope:      config.ToolScopeAll,
+		ExposeMCPTools: config.ExposeMCPNever,
+		Prompt:         "Inspect window",
+	}, mcpTools)
+	if never.IncludedMCP {
+		t.Fatal("expected expose_mcp_tools=never to suppress MCP without WithMCP")
+	}
+	neverForced := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope:      config.ToolScopeAll,
+		ExposeMCPTools: config.ExposeMCPNever,
+		Prompt:         "hello",
+		WithMCP:        true,
+	}, mcpTools)
+	if !neverForced.IncludedMCP {
+		t.Fatal("expected WithMCP=true to override expose_mcp_tools=never")
+	}
+	always := SelectToolsForTurn(ToolSelectionOptions{
+		ToolScope:      config.ToolScopeCoreToolsFirst,
+		ExposeMCPTools: config.ExposeMCPAlways,
+		Prompt:         "Read main.go",
+	}, mcpTools)
+	if !always.IncludedMCP {
+		t.Fatal("expected expose_mcp_tools=always to attach MCP tools")
+	}
+}
+
+func TestNormalizeToolCallArgsStringifiedPrimitives(t *testing.T) {
+	// 1. Direct normalizeToolCallArgs coerces integers/booleans while preserving path/pattern/command/text.
+	raw := json.RawMessage(`{"depth":"2","maxEntries":"0","dryRun":"true","path":"123","pattern":"true","command":"0","text":"false"}`)
+	norm := normalizeToolCallArgs(raw)
+	var obj map[string]any
+	if err := json.Unmarshal(norm, &obj); err != nil {
+		t.Fatalf("unmarshal normalized: %v", err)
+	}
+	if obj["depth"] != float64(2) || obj["maxEntries"] != float64(0) || obj["dryRun"] != true {
+		t.Fatalf("expected coerced depth/maxEntries/dryRun, got %+v", obj)
+	}
+	if obj["path"] != "123" || obj["pattern"] != "true" || obj["command"] != "0" || obj["text"] != "false" {
+		t.Fatalf("expected string fields preserved as strings, got %+v", obj)
+	}
+
+	// 2. fs_list with stringified depth & maxEntries unmarshals cleanly and classifies Tier 0.
+	fsListRaw := json.RawMessage(`{"depth":"2","maxEntries":"0","path":"."}`)
+	clsList := ClassifyToolCall("fs_list", fsListRaw, false)
+	if clsList.InvalidReason != "" || clsList.Tier != TierReadOnly {
+		t.Fatalf("fs_list with stringified ints failed: %+v", clsList)
+	}
+	var listParams ipc.FSListParams
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("fs_list", fsListRaw), &listParams); err != nil {
+		t.Fatalf("unmarshal normalized fs_list: %v", err)
+	}
+	if listParams.Path != "." || listParams.Depth == nil || *listParams.Depth != 2 || listParams.MaxEntries == nil || *listParams.MaxEntries != 0 {
+		t.Fatalf("unexpected normalized FSListParams: %+v", listParams)
+	}
+
+	// 3. fs_read with stringified startLine, endLine, maxBytes, and numeric-looking path.
+	fsReadRaw := json.RawMessage(`{"path":"42","startLine":"10","endLine":"25","maxBytes":"4096"}`)
+	clsRead := ClassifyToolCall("fs_read", fsReadRaw, false)
+	if clsRead.InvalidReason != "" || clsRead.Tier != TierReadOnly {
+		t.Fatalf("fs_read with stringified ints failed: %+v", clsRead)
+	}
+	var readParams ipc.FSReadParams
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("fs_read", fsReadRaw), &readParams); err != nil {
+		t.Fatalf("unmarshal normalized fs_read: %v", err)
+	}
+	if readParams.Path != "42" || readParams.StartLine == nil || *readParams.StartLine != 10 || readParams.EndLine == nil || *readParams.EndLine != 25 || readParams.MaxBytes == nil || *readParams.MaxBytes != 4096 {
+		t.Fatalf("unexpected normalized FSReadParams: %+v", readParams)
+	}
+
+	// 4. exec_run with stringified allowGitWrite, timeoutMs, maxOutputBytes, and numeric argv elements.
+	execRaw := json.RawMessage(`{"argv":["echo","2","true"],"cwd":".","allowGitWrite":"true","timeoutMs":"5000","maxOutputBytes":"65536"}`)
+	clsExec := ClassifyToolCall("exec_run", execRaw, false)
+	if clsExec.InvalidReason != "" || clsExec.Tier != TierElevated {
+		t.Fatalf("exec_run with stringified bool/ints failed (expected Tier 2 for allowGitWrite=true): %+v", clsExec)
+	}
+	var execParams execRunArgs
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("exec_run", execRaw), &execParams); err != nil {
+		t.Fatalf("unmarshal normalized exec_run: %v", err)
+	}
+	if len(execParams.Argv) != 3 || execParams.Argv[1] != "2" || execParams.Argv[2] != "true" || !execParams.AllowGitWrite || execParams.TimeoutMs != 5000 || execParams.MaxOutputBytes != 65536 {
+		t.Fatalf("unexpected normalized execRunArgs: %+v", execParams)
+	}
+
+	// 5. fs_search and fs_patch preserve string query/content/newText while coercing booleans/ints.
+	searchRaw := json.RawMessage(`{"query":"true","caseSensitive":"false","maxResults":"25","includeHidden":"true"}`)
+	var searchParams ipc.FSSearchParams
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("fs_search", searchRaw), &searchParams); err != nil {
+		t.Fatalf("unmarshal normalized fs_search: %v", err)
+	}
+	if searchParams.Query != "true" || searchParams.CaseSensitive || searchParams.MaxResults != 25 || !searchParams.IncludeHidden {
+		t.Fatalf("unexpected normalized FSSearchParams: %+v", searchParams)
+	}
+
+	patchRaw := json.RawMessage(`{"dryRun":"false","operations":[{"op":"replace","path":"a.txt","hunks":[{"oldStart":"1","oldLines":"2","oldText":"0","newText":"false"}]}]}`)
+	var patchParams fsPatchArgs
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("fs_patch", patchRaw), &patchParams); err != nil {
+		t.Fatalf("unmarshal normalized fs_patch: %v", err)
+	}
+	if patchParams.DryRun || len(patchParams.Operations) != 1 || patchParams.Operations[0].Hunks[0].OldStart != 1 || patchParams.Operations[0].Hunks[0].OldText != "0" || patchParams.Operations[0].Hunks[0].NewText != "false" {
+		t.Fatalf("unexpected normalized fsPatchArgs: %+v", patchParams)
+	}
+
+	// 6. agent_spawn with stringified wait boolean.
+	spawnRaw := json.RawMessage(`{"role":"explorer","goal":"123","wait":"false"}`)
+	clsSpawn := ClassifyToolCall("agent_spawn", spawnRaw, false)
+	if clsSpawn.InvalidReason != "" {
+		t.Fatalf("agent_spawn with stringified bool failed: %+v", clsSpawn)
+	}
+	var spawnParams agentSpawnArgs
+	if err := json.Unmarshal(normalizeToolCallArgsForTool("agent_spawn", spawnRaw), &spawnParams); err != nil {
+		t.Fatalf("unmarshal normalized agent_spawn: %v", err)
+	}
+	if spawnParams.Goal != "123" || spawnParams.Wait == nil || *spawnParams.Wait {
+		t.Fatalf("unexpected normalized agentSpawnArgs: %+v", spawnParams)
+	}
+
+	// 7. Malformed JSON passes through safely without panicking.
+	malformed := json.RawMessage(`{"depth":"2",`)
+	if got := normalizeToolCallArgs(malformed); string(got) != string(malformed) {
+		t.Fatalf("expected malformed JSON returned unchanged, got %s", string(got))
 	}
 }
