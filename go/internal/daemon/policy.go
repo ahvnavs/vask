@@ -218,16 +218,44 @@ func MergeToolsForRole(role string, mcpTools []mcpclient.DiscoveredTool) []llm.T
 	return out
 }
 
+var winBridgeMutatingTools = map[string]bool{
+	"win_focus_window": true,
+	"win_click":        true,
+	"win_type":         true,
+}
+
+var winBridgeReadOnlyTools = map[string]bool{
+	"win_list_windows": true,
+	"win_inspect_tree": true,
+	"win_screenshot":   true,
+}
+
+func isWinBridgeTool(tool mcpclient.DiscoveredTool) bool {
+	if strings.EqualFold(strings.TrimSpace(tool.ServerName), "win_bridge") {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(tool.ToolName))
+	return winBridgeMutatingTools[name] || winBridgeReadOnlyTools[name]
+}
+
 // ClassifyMCPToolTier maps an MCP tool to Tier 0, 1, or 2.
 // Default is Tier 1 unless DestructiveHint==true or server require_approval=="always" (Tier 2),
 // or a user-configured server explicitly sets trust_readonly_annotations=true with ReadOnlyHint==true
 // and OpenWorldHint==false (Tier 0).
+// Desktop bridge tools (win_bridge) are never auto-bypassed to Tier 0, and mutating bridge tools
+// (win_focus_window, win_click, win_type) always map to Tier 2.
 func ClassifyMCPToolTier(tool mcpclient.DiscoveredTool) int {
 	if strings.EqualFold(tool.RequireApproval, "always") {
 		return TierElevated
 	}
+	if winBridgeMutatingTools[strings.ToLower(strings.TrimSpace(tool.ToolName))] {
+		return TierElevated
+	}
 	if tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint {
 		return TierElevated
+	}
+	if isWinBridgeTool(tool) {
+		return TierWorkspaceWrite
 	}
 	if tool.TrustReadOnly &&
 		tool.Source == config.MCPSourceUser &&

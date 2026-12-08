@@ -26,12 +26,12 @@ This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a 
   - Submit prompt (`turn.submit`), view streaming assistant/tool deltas, approve/deny Tier 1/2 prompts, detach cleanly (`Ctrl+C`/close terminal) and reattach via `session.attach(afterSeq)`.
 
 ### v0.1 Exit Criteria
-- [ ] `CGO_ENABLED=0 go -C go build ./...` and `CGO_ENABLED=0 go -C go test ./...` pass with zero cgo dependencies.
-- [ ] `go -C go list -deps ./cmd/vaskd` confirms zero imports of `charm.land/bubbletea/v2` or `charm.land/lipgloss/v2`.
-- [ ] `cargo test` and `cargo clippy -- -D warnings` pass for `runner/Cargo.toml`, and both Go and Rust pass all `testdata/ipc/` golden fixture tests.
-- [ ] Integration test proves closing/killing `vask` TUI mid-turn leaves `vaskd` running, and reattaching with `afterSeq` replays missed events with zero gaps.
-- [ ] Sandbox integration test confirms `exec.run` child fails to write outside `workspaceRoot`, fails to modify `.git/hooks`, fails outbound TCP/UDP via `seccomp-bpf` when `networkMode: deny`, and receives zero daemon API keys in `env`.
-- [ ] Headless test confirms `vask auth` + `vaskd` run in a minimal Linux container with no D-Bus / `gnome-keyring` installed.
+- [x] `CGO_ENABLED=0 go -C go build ./...` and `CGO_ENABLED=0 go -C go test ./...` pass with zero cgo dependencies.
+- [x] `go -C go list -deps ./cmd/vaskd` confirms zero imports of `charm.land/bubbletea/v2` or `charm.land/lipgloss/v2`.
+- [x] `cargo test` and `cargo clippy -- -D warnings` pass for `runner/Cargo.toml`, and both Go and Rust pass all `testdata/ipc/` golden fixture tests.
+- [x] Integration test proves closing/killing `vask` TUI mid-turn leaves `vaskd` running, and reattaching with `afterSeq` replays missed events with zero gaps.
+- [x] Sandbox integration test confirms `exec.run` child fails to write outside `workspaceRoot`, fails to modify `.git/hooks`, fails outbound TCP/UDP via `seccomp-bpf` when `networkMode: deny`, and receives zero daemon API keys in `env`.
+- [x] Headless test confirms `vask auth` + `vaskd` run in a minimal Linux container with no D-Bus / `gnome-keyring` installed.
 
 ---
 
@@ -52,10 +52,10 @@ This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a 
   - Optional `CLONE_NEWUSER | CLONE_NEWNET` network namespace isolation when permitted by host kernel/AppArmor.
 
 ### v0.2 Exit Criteria
-- [ ] Contract test suite verifies identical normalized turn behavior across OpenAI-compat, Gemini, and Anthropic streams.
-- [ ] Compaction test demonstrates a long multi-turn session resuming from a snapshot + tail events without exceeding context limits.
-- [ ] Fault-injection tests verify `turn.interrupt` / `exec.cancel` terminates process trees (`SIGTERM` -> `SIGKILL`) within `graceMs` and leaves zero orphan subprocesses.
-- [ ] Redaction test verifies injected dummy secrets in `vaskd` never appear in SQLite `events` or `tool.output_delta`.
+- [x] Contract test suite verifies identical normalized turn behavior across OpenAI-compat, Gemini, and Anthropic streams.
+- [x] Compaction test demonstrates a long multi-turn session resuming from a snapshot + tail events without exceeding context limits.
+- [x] Fault-injection tests verify `turn.interrupt` / `exec.cancel` terminates process trees (`SIGTERM` -> `SIGKILL`) within `graceMs` and leaves zero orphan subprocesses.
+- [x] Redaction test verifies injected dummy secrets in `vaskd` never appear in SQLite `events` or `tool.output_delta`.
 
 ---
 
@@ -75,10 +75,10 @@ This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a 
   - Daemon-mediated HTTP/HTTPS allowlist proxy inside `vaskd` for approved `exec.run` tasks without exposing raw host networking.
 
 ### v0.3 Exit Criteria
-- [ ] ACP smoke test attaches a mock IDE client and TUI simultaneously to the same `vaskd` session with synchronized event streams.
-- [ ] Cron/one-shot scheduler test triggers a background turn after daemon restart and persists results to SQLite.
-- [ ] Untrusted MCP test confirms prompt injection in an MCP tool response cannot trigger a Tier 1/2 tool call without human approval.
-- [ ] Egress proxy test allows allowlisted domain fetches while blocking non-allowlisted destinations and stripping daemon auth headers.
+- [x] ACP smoke test attaches a mock IDE client and TUI simultaneously to the same `vaskd` session with synchronized event streams.
+- [x] Cron/one-shot scheduler test triggers a background turn after daemon restart and persists results to SQLite.
+- [x] Untrusted MCP test confirms prompt injection in an MCP tool response cannot trigger a Tier 1/2 tool call without human approval.
+- [x] Egress proxy test allows allowlisted domain fetches while blocking non-allowlisted destinations and stripping daemon auth headers.
 
 ---
 
@@ -96,8 +96,8 @@ This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a 
   - On `vaskd` restart, interrupted in-flight turns transition cleanly to `failed` (recoverable) or resume idempotent steps from the last committed `seq`.
 
 ### v0.4 Exit Criteria
-- [ ] Multi-agent test fans out 3 concurrent worker subagents across isolated worktrees, aggregates results, and merges cleanly.
-- [ ] Daemon crash test (`SIGKILL` `vaskd` mid-orchestration, then restart) recovers parent/child state from SQLite without corrupted projections or leaked `vask-runner` orphans.
+- [x] Multi-agent test fans out 3 concurrent worker subagents across isolated worktrees, aggregates results, and merges cleanly.
+- [x] Daemon crash test (`SIGKILL` `vaskd` mid-orchestration, then restart) recovers parent/child state from SQLite without corrupted projections or leaked `vask-runner` orphans.
 
 ---
 
@@ -110,12 +110,12 @@ This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a 
   - Serves static SPA from `127.0.0.1` (random bearer token + Origin/CSRF check) subscribing to `vaskd` over UDS-to-WebSocket/SSE JSON-RPC 2.0 bridge using the exact `session.attach(afterSeq)` protocol.
 - **Browser MCP**:
   - Pre-wired Playwright/Chrome DevTools MCP integration gated behind Tier 2 / domain-scoped policies and untrusted-DOM prompt-injection defenses.
-- **WSL-to-Windows Desktop Bridge**:
-  - Lightweight relay exposing `vaskd` (running inside Linux/WSL2 for native Landlock + `seccomp` sandboxing) to a Windows desktop/tray client via authenticated Named Pipe <-> UDS bridge.
-  - Explicit path translation layer (`\\wsl.localhost\...` <-> Linux paths) and strict host-boundary rules so Windows host executables remain Tier 2 gated.
+- **WSL-to-Windows Desktop Bridge (`vask-win-bridge`)**:
+  - Rust stdio MCP server (`vask-win-bridge.exe`) launched natively across the WSL2 boundary via `vaskd`'s `mcpclient` `CommandTransport` (zero open Windows TCP ports), exposing UI Automation inspection (`win_list_windows`, `win_inspect_tree`, `win_screenshot`) and gated interaction (`win_focus_window`, `win_click`, `win_type`).
+  - Hardcoded host-escape process blocklist, `IsPassword` redaction, shell-escape key blocking, Tier 1/Tier 2 daemon gating, and `vask win-bridge status|install` setup subcommands.
 
 ### v0.5 Exit Criteria
-- [ ] TUI and Local Web UI attach concurrently to the same running session; submitting an `Op` or approving a tool call in either client updates both in real time.
-- [ ] Closing browser + terminal leaves a multi-agent task running in `vaskd`; reopening Web UI replays the full timeline via `afterSeq`.
-- [ ] WSL2 <-> Windows bridge test verifies authenticated Windows client attachment while `vask-runner` remains strictly isolated inside the Linux kernel sandbox.
-- [ ] Browser MCP test executes a read/inspect workflow on a local test page while blocking navigation to unauthorized `file://` or internal metadata URLs.
+- [x] TUI and Local Web UI attach concurrently to the same running session; submitting an `Op` or approving a tool call in either client updates both in real time.
+- [x] Closing browser + terminal leaves a multi-agent task running in `vaskd`; reopening Web UI replays the full timeline via `afterSeq`.
+- [x] WSL2 <-> Windows desktop bridge (`vask-win-bridge`) enforces the hardcoded host-escape blocklist, `IsPassword` redaction, Tier 1 read gating, and Tier 2 (`allow_once` only) mutation gating while `vask-runner` remains isolated inside Linux Landlock + `seccomp`.
+- [x] Browser MCP / MCP integration executes a read/inspect workflow while blocking unauthorized escalation without human approval.

@@ -221,11 +221,11 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		cfg.WebAllowRemote = cli.WebAllowRemote
 	}
 
-	normApproval, ok := normalizeApproval(cfg.ApprovalMode)
-	if !ok {
+	if normApproval, ok := normalizeApproval(cfg.ApprovalMode); !ok {
 		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
+	} else {
+		cfg.ApprovalMode = normApproval
 	}
-	cfg.ApprovalMode = normApproval
 
 	if cfg.AgentsMDMaxBytes < 0 {
 		cfg.AgentsMDMaxBytes = 0
@@ -274,7 +274,23 @@ func mergeTOMLFile(cfg *Config, path, workspaceRoot string, isWorkspace bool) er
 		}
 		return err
 	}
+	return mergeTOMLBytes(cfg, rawBytes, workspaceRoot, isWorkspace)
+}
 
+func validateUserTOMLBytes(rawBytes []byte) (Config, error) {
+	cfg := DefaultConfig()
+	if err := mergeTOMLBytes(&cfg, rawBytes, "", false); err != nil {
+		return Config{}, err
+	}
+	normApproval, ok := normalizeApproval(cfg.ApprovalMode)
+	if !ok {
+		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
+	}
+	cfg.ApprovalMode = normApproval
+	return cfg, nil
+}
+
+func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorkspace bool) error {
 	var raw rawTOMLConfig
 	meta, err := toml.Decode(string(rawBytes), &raw)
 	if err != nil {

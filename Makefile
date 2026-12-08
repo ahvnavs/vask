@@ -9,7 +9,7 @@ RUNNER_RELEASE_BIN := $(ROOT_DIR)/runner/target/release/vask-runner
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 
-.PHONY: build build-release install test lint verify clean
+.PHONY: build build-release build-win-bridge install test lint verify clean
 
 build:
 	mkdir -p "$(ROOT_DIR)/bin"
@@ -23,6 +23,18 @@ build-release:
 	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w" -o "$(ROOT_DIR)/bin/vask" ./cmd/vask
 	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w" -o "$(ROOT_DIR)/bin/vaskd" ./cmd/vaskd
 	cargo build --release --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
+
+build-win-bridge:
+	@mkdir -p "$(ROOT_DIR)/bin"
+	@if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; then \
+		cargo build --release --manifest-path "$(CARGO_MANIFEST)" --target x86_64-pc-windows-gnu --bin vask-win-bridge; \
+		cp "$(ROOT_DIR)/runner/target/x86_64-pc-windows-gnu/release/vask-win-bridge.exe" "$(ROOT_DIR)/bin/vask-win-bridge.exe"; \
+	elif command -v cargo-xwin >/dev/null 2>&1; then \
+		cargo xwin build --release --manifest-path "$(CARGO_MANIFEST)" --target x86_64-pc-windows-msvc --bin vask-win-bridge; \
+		cp "$(ROOT_DIR)/runner/target/x86_64-pc-windows-msvc/release/vask-win-bridge.exe" "$(ROOT_DIR)/bin/vask-win-bridge.exe"; \
+	else \
+		echo "Skipping build-win-bridge: neither x86_64-pc-windows-gnu (x86_64-w64-mingw32-gcc) nor cargo-xwin is installed."; \
+	fi
 
 install: build-release
 	install -d "$(BINDIR)"
@@ -39,6 +51,9 @@ lint:
 	fi
 	cargo fmt --check --manifest-path "$(CARGO_MANIFEST)"
 	cargo clippy --manifest-path "$(CARGO_MANIFEST)" --all-targets -- -D warnings
+	@if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; then \
+		cargo clippy --manifest-path "$(CARGO_MANIFEST)" --target x86_64-pc-windows-gnu -p vask-win-bridge --all-targets -- -D warnings; \
+	fi
 
 test:
 	cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner

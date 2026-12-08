@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -1296,4 +1298,468 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown schedule subcommand %q (expected add|list|enable|disable|delete|run)\n", sub)
 		return 2
 	}
+}
+
+type winBridgeStatusInfo struct {
+	WSLDetected      bool     `json:"wslDetected"`
+	WSLDistro        string   `json:"wslDistro,omitempty"`
+	WSLInterop       bool     `json:"wslInterop"`
+	SourceBinary     string   `json:"sourceBinary,omitempty"`
+	SourceFound      bool     `json:"sourceFound"`
+	TargetDirWSL     string   `json:"targetDirWsl,omitempty"`
+	TargetDirWin     string   `json:"targetDirWin,omitempty"`
+	InstalledBinary  string   `json:"installedBinary,omitempty"`
+	Installed        bool     `json:"installed"`
+	InstalledBytes   int64    `json:"installedBytes,omitempty"`
+	ConfigPath       string   `json:"configPath"`
+	ConfigError      string   `json:"configError,omitempty"`
+	MCPRegistered    bool     `json:"mcpRegistered"`
+	MCPEnabled       bool     `json:"mcpEnabled"`
+	MCPCommand       string   `json:"mcpCommand,omitempty"`
+	MCPArgs          []string `json:"mcpArgs,omitempty"`
+	DaemonStatus     string   `json:"daemonStatus,omitempty"`
+	DaemonToolsCount int      `json:"daemonToolsCount,omitempty"`
+	BuildHint        string   `json:"buildHint,omitempty"`
+}
+
+const winBridgeBuildInstructions = `vask-win-bridge.exe not found.
+Cross-compile on Linux/WSL2 using either:
+  rustup target add x86_64-pc-windows-gnu && sudo apt-get install -y mingw-w64 && make build-win-bridge
+or using cargo-xwin:
+  cargo install cargo-xwin && rustup target add x86_64-pc-windows-msvc && make build-win-bridge
+or build natively on Windows:
+  cargo build --release --manifest-path runner/Cargo.toml --bin vask-win-bridge`
+
+func runWinBridgeCmd(opts commonOpts, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: vask win-bridge <status|install> [flags]")
+		return 2
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("vask win-bridge "+sub, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	bindCommonFlags(fs, &opts)
+
+	source := fs.String("source", "", "Path to compiled vask-win-bridge.exe")
+	targetDir := fs.String("target-dir", "", "Override Windows target directory (default %LOCALAPPDATA%\\vask via /mnt/c/...)")
+	allowProcs := fs.String("allow-processes", "", "Comma-separated Windows process allowlist passed to vask-win-bridge.exe")
+	force := fs.Bool("force", false, "Allow staging even when WSL2 is not detected")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+
+	reordered, err := reorderFlagsBeforePositional(args[1:], map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
+		"source": true, "target-dir": true, "allow-processes": true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	cfgDir := opts.resolvedConfigDir()
+	switch sub {
+	case "status":
+		st := collectWinBridgeStatus(opts, cfgDir, *source, *targetDir)
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(st)
+			return 0
+		}
+		fmt.Printf("WSL2 detected:    %v", st.WSLDetected)
+		if st.WSLDistro != "" {
+			fmt.Printf(" (distro=%s, interop=%v)", st.WSLDistro, st.WSLInterop)
+		} else {
+			fmt.Printf(" (interop=%v)", st.WSLInterop)
+		}
+		fmt.Println()
+		if st.SourceFound {
+			fmt.Printf("Source binary:    %s\n", st.SourceBinary)
+		} else {
+			fmt.Println("Source binary:    not found")
+		}
+		if st.TargetDirWSL != "" {
+			fmt.Printf("Windows profile:  %s (%s)\n", st.TargetDirWin, st.TargetDirWSL)
+		}
+		if st.Installed {
+			fmt.Printf("Installed binary: %s (%d bytes)\n", st.InstalledBinary, st.InstalledBytes)
+		} else {
+			fmt.Println("Installed binary: not installed")
+		}
+		fmt.Printf("Config file:      %s\n", st.ConfigPath)
+		if st.ConfigError != "" {
+			fmt.Printf("Config error:     %s\n", st.ConfigError)
+		}
+		if st.MCPRegistered {
+			fmt.Printf("MCP win_bridge:   registered (enabled=%v command=%s args=%v)\n",
+				st.MCPEnabled, st.MCPCommand, st.MCPArgs)
+		} else {
+			fmt.Println("MCP win_bridge:   not registered")
+		}
+		if st.DaemonStatus != "" {
+			fmt.Printf("Daemon MCP state: %s (tools=%d)\n", st.DaemonStatus, st.DaemonToolsCount)
+		}
+		if !st.SourceFound && !st.Installed {
+			fmt.Fprintf(os.Stderr, "\n%s\n", winBridgeBuildInstructions)
+		}
+		return 0
+
+	case "install":
+		isWSL, _, _ := detectWSL2()
+		if !isWSL && !*force {
+			fmt.Fprintln(os.Stderr, "error: WSL2 environment not detected (/proc/sys/fs/binfmt_misc/WSLInterop or WSL_DISTRO_NAME missing); pass --force to stage anyway")
+			return 1
+		}
+
+		srcPath, ok := findWinBridgeSourceBinary(*source)
+		if !ok {
+			fmt.Fprintln(os.Stderr, winBridgeBuildInstructions)
+			return 1
+		}
+
+		wslDir, winDir, err := resolveWinBridgeTargetDir(*targetDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error resolving Windows %%LOCALAPPDATA%%\\vask directory: %v\n", err)
+			return 1
+		}
+		if err := os.MkdirAll(wslDir, 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "error creating target directory %s: %v\n", wslDir, err)
+			return 1
+		}
+
+		destPath := filepath.Join(wslDir, "vask-win-bridge.exe")
+		copiedBytes, err := copyExecutableFile(srcPath, destPath)
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.ETXTBSY) {
+				fmt.Fprintf(os.Stderr, "error installing %s -> %s: %v (if vaskd currently has vask-win-bridge.exe running, stop vaskd with `vask daemon stop` and retry)\n", srcPath, destPath, err)
+			} else {
+				fmt.Fprintf(os.Stderr, "error installing %s -> %s: %v\n", srcPath, destPath, err)
+			}
+			return 1
+		}
+
+		var mcpArgs []string
+		if strings.TrimSpace(*allowProcs) != "" {
+			mcpArgs = []string{"--allow-processes", strings.TrimSpace(*allowProcs)}
+		}
+		tomlPath, err := config.UpsertUserMCPServer(cfgDir, config.MCPServerConfig{
+			Name:      "win_bridge",
+			Transport: config.MCPTransportStdio,
+			Enabled:   true,
+			TimeoutMs: config.DefaultMCPTimeoutMs,
+			Command:   destPath,
+			Args:      mcpArgs,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error updating %s: %v\n", filepath.Join(cfgDir, "vask.toml"), err)
+			return 1
+		}
+
+		// Best-effort reload if vaskd is already running.
+		sock := opts.SocketPath
+		if sock == "" {
+			sock = client.DefaultSocketPath()
+		}
+		reloaded := false
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if c, derr := client.Dial(ctx, sock); derr == nil {
+			if _, ierr := c.Initialize(ctx, "vask-cli", appVersion); ierr == nil {
+				if ws, werr := os.Getwd(); werr == nil {
+					if _, rerr := c.MCPReload(ctx, ipc.MCPReloadParams{WorkspaceRoot: ws}); rerr == nil {
+						reloaded = true
+					}
+				}
+			}
+			_ = c.Close()
+		}
+		cancel()
+
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(map[string]any{
+				"installed":       true,
+				"sourceBinary":    srcPath,
+				"installedBinary": destPath,
+				"windowsPath":     strings.TrimRight(winDir, `\/`) + `\vask-win-bridge.exe`,
+				"bytes":           copiedBytes,
+				"configPath":      tomlPath,
+				"mcpServer":       "win_bridge",
+				"args":            mcpArgs,
+				"daemonReloaded":  reloaded,
+			})
+			return 0
+		}
+
+		fmt.Printf("Installed vask-win-bridge.exe (%d bytes):\n", copiedBytes)
+		fmt.Printf("  Source:  %s\n", srcPath)
+		fmt.Printf("  Target:  %s (%s\\vask-win-bridge.exe)\n", destPath, winDir)
+		fmt.Printf("  Config:  %s ([mcp.servers.win_bridge])\n", tomlPath)
+		if reloaded {
+			fmt.Println("  Daemon:  reloaded active vaskd MCP servers")
+		} else {
+			fmt.Println("  Daemon:  vaskd will connect automatically on next start or `vask mcp reload`")
+		}
+		return 0
+
+	default:
+		fmt.Fprintf(os.Stderr, "unknown win-bridge subcommand %q (expected status|install)\n", sub)
+		return 2
+	}
+}
+
+func collectWinBridgeStatus(opts commonOpts, cfgDir, explicitSource, explicitTargetDir string) winBridgeStatusInfo {
+	isWSL, distro, interop := detectWSL2()
+	src, srcFound := findWinBridgeSourceBinary(explicitSource)
+	wslDir, winDir, _ := resolveWinBridgeTargetDir(explicitTargetDir)
+
+	st := winBridgeStatusInfo{
+		WSLDetected:  isWSL,
+		WSLDistro:    distro,
+		WSLInterop:   interop,
+		SourceBinary: src,
+		SourceFound:  srcFound,
+		TargetDirWSL: wslDir,
+		TargetDirWin: winDir,
+		ConfigPath:   filepath.Join(cfgDir, "vask.toml"),
+	}
+	if !srcFound {
+		st.BuildHint = winBridgeBuildInstructions
+	}
+	if wslDir != "" {
+		cand := filepath.Join(wslDir, "vask-win-bridge.exe")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			st.Installed = true
+			st.InstalledBinary = cand
+			st.InstalledBytes = info.Size()
+		}
+	}
+	if cfg, err := config.Load(cfgDir, "", config.CLIOverrides{}); err == nil {
+		if srv, ok := cfg.MCPServers["win_bridge"]; ok {
+			st.MCPRegistered = true
+			st.MCPEnabled = srv.Enabled
+			st.MCPCommand = srv.Command
+			st.MCPArgs = srv.Args
+		}
+	} else {
+		st.ConfigError = err.Error()
+	}
+
+	sock := opts.SocketPath
+	if sock == "" {
+		sock = client.DefaultSocketPath()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if c, err := client.Dial(ctx, sock); err == nil {
+		defer c.Close()
+		if _, ierr := c.Initialize(ctx, "vask-cli", appVersion); ierr == nil {
+			if list, lerr := c.MCPList(ctx, ipc.MCPListParams{}); lerr == nil {
+				for _, s := range list.Servers {
+					if s.Name == "win_bridge" {
+						st.DaemonStatus = s.Status
+						st.DaemonToolsCount = len(s.Tools)
+						break
+					}
+				}
+			}
+		}
+	}
+	return st
+}
+
+func detectWSL2() (isWSL bool, distro string, interop bool) {
+	distro = strings.TrimSpace(os.Getenv("WSL_DISTRO_NAME"))
+	for _, p := range []string{
+		"/proc/sys/fs/binfmt_misc/WSLInterop",
+		"/proc/sys/fs/binfmt_misc/WSLInterop-late",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			interop = true
+			break
+		}
+	}
+	hasEnvInterop := strings.TrimSpace(os.Getenv("WSL_INTEROP")) != ""
+	if hasEnvInterop {
+		interop = true
+	}
+	isWSL = distro != "" || interop
+	return isWSL, distro, interop
+}
+
+func findWinBridgeSourceBinary(explicit string) (string, bool) {
+	if strings.TrimSpace(explicit) != "" {
+		abs, err := filepath.Abs(strings.TrimSpace(explicit))
+		if err != nil {
+			abs = strings.TrimSpace(explicit)
+		}
+		if info, err := os.Stat(abs); err == nil && !info.IsDir() {
+			return abs, true
+		}
+		return "", false
+	}
+
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "vask-win-bridge.exe"))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(cwd, "bin", "vask-win-bridge.exe"),
+			filepath.Join(cwd, "runner", "target", "x86_64-pc-windows-gnu", "release", "vask-win-bridge.exe"),
+			filepath.Join(cwd, "runner", "target", "x86_64-pc-windows-msvc", "release", "vask-win-bridge.exe"),
+			filepath.Join(cwd, "runner", "target", "x86_64-pc-windows-gnu", "debug", "vask-win-bridge.exe"),
+			filepath.Join(cwd, "runner", "target", "x86_64-pc-windows-msvc", "debug", "vask-win-bridge.exe"),
+			filepath.Join(cwd, "runner", "target", "debug", "vask-win-bridge.exe"),
+		)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "vask-win-bridge.exe"),
+			filepath.Join(home, ".local", "share", "vask", "vask-win-bridge.exe"),
+		)
+	}
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand, true
+		}
+	}
+	if p, err := exec.LookPath("vask-win-bridge.exe"); err == nil {
+		return p, true
+	}
+	return "", false
+}
+
+func resolveWinBridgeTargetDir(explicitTargetDir string) (wslDir, winDir string, err error) {
+	if strings.TrimSpace(explicitTargetDir) != "" {
+		abs, aerr := filepath.Abs(strings.TrimSpace(explicitTargetDir))
+		if aerr != nil {
+			abs = strings.TrimSpace(explicitTargetDir)
+		}
+		return abs, wslPathToWindows(abs), nil
+	}
+
+	// Prefer querying %LOCALAPPDATA% directly via Windows cmd.exe when WSL interop is active.
+	if _, _, interop := detectWSL2(); interop {
+		if _, lerr := exec.LookPath("cmd.exe"); lerr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			cmd := exec.CommandContext(ctx, "cmd.exe", "/C", "echo", "%LOCALAPPDATA%")
+			var stdout bytes.Buffer
+			cmd.Stdout = &stdout
+			runErr := cmd.Run()
+			cancel()
+			if runErr == nil {
+				raw := strings.TrimSpace(stdout.String())
+				if raw != "" && raw != "%LOCALAPPDATA%" {
+					winTarget := strings.TrimRight(raw, `\/`) + `\vask`
+					if wsl := winPathToWSL(winTarget); wsl != "" {
+						return wsl, winTarget, nil
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback: inspect /mnt/c/Users/<user>/AppData/Local.
+	const usersRoot = "/mnt/c/Users"
+	entries, rerr := os.ReadDir(usersRoot)
+	if rerr != nil {
+		return "", "", fmt.Errorf("cannot access %s and cmd.exe %%LOCALAPPDATA%% lookup unavailable: %w", usersRoot, rerr)
+	}
+	curUser := strings.TrimSpace(os.Getenv("USER"))
+	var candidates []string
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		switch strings.ToLower(name) {
+		case "public", "default", "default user", "all users":
+			continue
+		}
+		localApp := filepath.Join(usersRoot, name, "AppData", "Local")
+		if info, serr := os.Stat(localApp); serr == nil && info.IsDir() {
+			if curUser != "" && strings.EqualFold(name, curUser) {
+				return filepath.Join(localApp, "vask"), fmt.Sprintf(`C:\Users\%s\AppData\Local\vask`, name), nil
+			}
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 1 {
+		name := candidates[0]
+		return filepath.Join(usersRoot, name, "AppData", "Local", "vask"), fmt.Sprintf(`C:\Users\%s\AppData\Local\vask`, name), nil
+	}
+	return "", "", errors.New("unable to determine Windows user profile under /mnt/c/Users; pass --target-dir explicitly")
+}
+
+func winPathToWSL(winPath string) string {
+	trimmed := strings.TrimSpace(winPath)
+	if len(trimmed) < 3 || trimmed[1] != ':' || (trimmed[2] != '\\' && trimmed[2] != '/') {
+		return ""
+	}
+	drive := strings.ToLower(string(trimmed[0]))
+	if drive < "a" || drive > "z" {
+		return ""
+	}
+	rest := strings.ReplaceAll(trimmed[3:], `\`, "/")
+	rest = strings.TrimLeft(rest, "/")
+	return filepath.ToSlash(filepath.Join("/mnt", drive, rest))
+}
+
+func wslPathToWindows(wslPath string) string {
+	slash := strings.TrimRight(filepath.ToSlash(wslPath), "/")
+	if strings.HasPrefix(slash, "/mnt/") && len(slash) >= 6 {
+		drive := strings.ToUpper(string(slash[5]))
+		if drive >= "A" && drive <= "Z" {
+			if len(slash) == 6 {
+				return drive + `:\`
+			}
+			if slash[6] == '/' {
+				return drive + `:\` + strings.ReplaceAll(slash[7:], "/", `\`)
+			}
+		}
+	}
+	return wslPath
+}
+
+func copyExecutableFile(srcPath, destPath string) (int64, error) {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+
+	dir := filepath.Dir(destPath)
+	tmp, err := os.CreateTemp(dir, ".vask-win-bridge-*.tmp")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	n, err := io.Copy(tmp, in)
+	if err != nil {
+		_ = tmp.Close()
+		return 0, err
+	}
+	_ = tmp.Chmod(0o755)
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return 0, err
+	}
+	cleanup = false
+	return n, nil
 }

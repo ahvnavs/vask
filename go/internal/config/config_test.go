@@ -250,3 +250,169 @@ func TestGeminiDefaultsAndWebAddrWorkspaceSafety(t *testing.T) {
 		t.Fatalf("expected workspace local_only override rejection, got %v", err)
 	}
 }
+
+func TestUpsertUserMCPServerPreservesConfigAndUpdatesSections(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+
+	// 1. Create fresh vask.toml with win_bridge.
+	tomlPath, err := UpsertUserMCPServer(cfgDir, MCPServerConfig{
+		Name:      "win_bridge",
+		Transport: MCPTransportStdio,
+		Enabled:   true,
+		TimeoutMs: 30000,
+		Command:   "/mnt/c/Users/test/AppData/Local/vask/vask-win-bridge.exe",
+		Args:      []string{"--allow-processes", "notepad.exe,calc.exe"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertUserMCPServer create: %v", err)
+	}
+	cfg, err := Load(cfgDir, "", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load created config: %v", err)
+	}
+	srv, ok := cfg.MCPServers["win_bridge"]
+	if !ok || srv.Command != "/mnt/c/Users/test/AppData/Local/vask/vask-win-bridge.exe" || len(srv.Args) != 2 {
+		t.Fatalf("unexpected win_bridge config: %+v (ok=%v)", srv, ok)
+	}
+
+	// 2. Preserve surrounding user settings/comments and update existing [mcp.servers.win_bridge].
+	customTOML := `# User config comment
+provider = "fast"
+
+[mcp.servers.win_bridge]
+transport = "stdio"
+enabled = true
+command = "/old/path.exe"
+args = []
+timeout_ms = 10000
+
+[profiles.custom]
+provider = "openai_compat"
+model = "llama3.2"
+`
+	if err := os.WriteFile(tomlPath, []byte(customTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertUserMCPServer(cfgDir, MCPServerConfig{
+		Name:      "win_bridge",
+		Transport: MCPTransportStdio,
+		Enabled:   true,
+		TimeoutMs: 30000,
+		Command:   "/new/vask-win-bridge.exe",
+	}); err != nil {
+		t.Fatalf("UpsertUserMCPServer update: %v", err)
+	}
+	raw, _ := os.ReadFile(tomlPath)
+	if !strings.Contains(string(raw), "# User config comment") {
+		t.Fatalf("expected user comment preserved, got:\n%s", string(raw))
+	}
+	cfg2, err := Load(cfgDir, "", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load updated config: %v", err)
+	}
+	if cfg2.Provider != "fast" || cfg2.Profiles["custom"].Model != "llama3.2" {
+		t.Fatalf("expected surrounding config preserved: provider=%q profiles=%+v", cfg2.Provider, cfg2.Profiles)
+	}
+	if cfg2.MCPServers["win_bridge"].Command != "/new/vask-win-bridge.exe" {
+		t.Fatalf("expected updated command, got %+v", cfg2.MCPServers["win_bridge"])
+	}
+
+	// 3. Preserve custom fields (env, require_approval, tool_allowlist), handle inline comments
+	//    on headers, and ignore `[` inside multiline strings.
+	complexTOML := `provider = "fast"
+description = """
+[not.a.section]
+still inside multiline string
+"""
+
+[ mcp.servers.'win_bridge' ] # inline comment
+transport = "stdio"
+enabled = true
+command = "/old/path.exe"
+args = ["--allow-processes", "notepad.exe"]
+timeout_ms = 45000
+require_approval = "always"
+tool_allowlist = ["win_list_windows", "win_inspect_tree"]
+env = { VASK_BRIDGE_TAG = "dev" }
+
+[profiles.extra]
+provider = "openai_compat"
+model = "qwen2.5-coder:32b"
+`
+	if err := os.WriteFile(tomlPath, []byte(complexTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertUserMCPServer(cfgDir, MCPServerConfig{
+		Name:      "win_bridge",
+		Transport: MCPTransportStdio,
+		Enabled:   true,
+		Command:   "/upgraded/vask-win-bridge.exe",
+		Args:      []string{"--allow-processes", "calc.exe"},
+	}); err != nil {
+		t.Fatalf("UpsertUserMCPServer complex update: %v", err)
+	}
+	cfg3, err := Load(cfgDir, "", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load complex updated config: %v", err)
+	}
+	wb := cfg3.MCPServers["win_bridge"]
+	if wb.Command != "/upgraded/vask-win-bridge.exe" ||
+		wb.TimeoutMs != 45000 ||
+		wb.RequireApproval != "always" ||
+		len(wb.ToolAllowlist) != 2 ||
+		wb.Env["VASK_BRIDGE_TAG"] != "dev" {
+		t.Fatalf("expected preserved customizations on upsert, got %+v", wb)
+	}
+	if cfg3.Profiles["extra"].Model != "qwen2.5-coder:32b" {
+		t.Fatalf("expected trailing [profiles.extra] intact, got %+v", cfg3.Profiles["extra"])
+	}
+
+	// 4. Update [[mcp_servers]] array entry in place and refuse invalid approval_mode without clobbering.
+	arrayTOML := `approval_mode = "ask"
+
+[[mcp_servers]]
+name = "win_bridge"
+transport = "stdio"
+enabled = true
+command = "/arr/old.exe"
+args = []
+timeout_ms = 12000
+`
+	if err := os.WriteFile(tomlPath, []byte(arrayTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertUserMCPServer(cfgDir, MCPServerConfig{
+		Name:      "win_bridge",
+		Transport: MCPTransportStdio,
+		Enabled:   true,
+		Command:   "/arr/new.exe",
+	}); err != nil {
+		t.Fatalf("UpsertUserMCPServer array update: %v", err)
+	}
+	cfg4, err := Load(cfgDir, "", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load array updated config: %v", err)
+	}
+	if cfg4.MCPServers["win_bridge"].Command != "/arr/new.exe" || cfg4.MCPServers["win_bridge"].TimeoutMs != 12000 {
+		t.Fatalf("unexpected array-style updated config: %+v", cfg4.MCPServers["win_bridge"])
+	}
+
+	// Invalid existing config must fail before clobbering.
+	invalidTOML := `approval_mode = "bogus"`
+	if err := os.WriteFile(tomlPath, []byte(invalidTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpsertUserMCPServer(cfgDir, MCPServerConfig{
+		Name:      "win_bridge",
+		Transport: MCPTransportStdio,
+		Enabled:   true,
+		Command:   "/should/not/write.exe",
+	}); err == nil {
+		t.Fatal("expected UpsertUserMCPServer to reject invalid existing approval_mode")
+	}
+	afterErr, _ := os.ReadFile(tomlPath)
+	if string(afterErr) != invalidTOML {
+		t.Fatalf("expected existing file untouched on validation failure, got %q", string(afterErr))
+	}
+}

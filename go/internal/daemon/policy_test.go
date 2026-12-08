@@ -149,6 +149,85 @@ func TestMCPToolTierClassificationRules(t *testing.T) {
 	if cls := ClassifyMCPToolCall(reqAlways, json.RawMessage(`{}`)); cls.Tier != TierElevated {
 		t.Fatalf("expected Tier 2 when require_approval==always, got %d", cls.Tier)
 	}
+
+	// 8. win_bridge read-only tools stay Tier 1 even when trust_readonly_annotations=true,
+	//    and mutating tools always enforce Tier 2 even if annotations are absent.
+	for _, roName := range []string{"win_list_windows", "win_inspect_tree", "win_screenshot"} {
+		roBridge := mcpclient.DiscoveredTool{
+			FullName:      "mcp__win_bridge__" + roName,
+			ServerName:    "win_bridge",
+			ToolName:      roName,
+			Source:        config.MCPSourceUser,
+			TrustReadOnly: true,
+			Annotations: &mcp.ToolAnnotations{
+				ReadOnlyHint:    true,
+				DestructiveHint: boolPtr(false),
+				OpenWorldHint:   boolPtr(false),
+			},
+		}
+		if cls := ClassifyMCPToolCall(roBridge, json.RawMessage(`{}`)); cls.Tier != TierWorkspaceWrite {
+			t.Fatalf("%s bypassed Tier 1: got tier %d", roName, cls.Tier)
+		}
+		if !NeedsApproval(TierWorkspaceWrite, "ask", false) {
+			t.Fatalf("expected %s (Tier 1) to require approval in ask mode", roName)
+		}
+	}
+
+	for _, mutName := range []string{"win_focus_window", "win_click", "win_type"} {
+		mutBridge := mcpclient.DiscoveredTool{
+			FullName:   "mcp__win_bridge__" + mutName,
+			ServerName: "win_bridge",
+			ToolName:   mutName,
+			Source:     config.MCPSourceUser,
+			Annotations: &mcp.ToolAnnotations{
+				DestructiveHint: boolPtr(true),
+			},
+		}
+		if cls := ClassifyMCPToolCall(mutBridge, json.RawMessage(`{"hwnd":"0x1001"}`)); cls.Tier != TierElevated {
+			t.Fatalf("%s tier = %d, want Tier 2", mutName, cls.Tier)
+		}
+		if !NeedsApproval(TierElevated, "auto", true) {
+			t.Fatalf("expected %s (Tier 2) to always require approval even in auto mode", mutName)
+		}
+		// Verify stripped annotations cannot downgrade mutating win_bridge tools.
+		mutNoAnn := mutBridge
+		mutNoAnn.Annotations = nil
+		if cls := ClassifyMCPToolCall(mutNoAnn, json.RawMessage(`{"hwnd":"0x1001"}`)); cls.Tier != TierElevated {
+			t.Fatalf("%s without annotations tier = %d, want Tier 2", mutName, cls.Tier)
+		}
+	}
+
+	// 9. Malformed / non-object JSON arguments on MCP tool calls fail closed at Tier 2 with InvalidReason.
+	badArgs := ClassifyMCPToolCall(userRO, json.RawMessage(`["not","an","object"]`))
+	if badArgs.Tier != TierElevated || badArgs.InvalidReason == "" {
+		t.Fatalf("expected non-object MCP args to fail closed at Tier 2, got %+v", badArgs)
+	}
+
+	// 10. Non-standard tool on win_bridge server never bypasses to Tier 0;
+	//     known mutating win_* tool name on another server also stays Tier 2.
+	customWB := mcpclient.DiscoveredTool{
+		FullName:      "mcp__win_bridge__win_custom_probe",
+		ServerName:    "win_bridge",
+		ToolName:      "win_custom_probe",
+		Source:        config.MCPSourceUser,
+		TrustReadOnly: true,
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:  true,
+			OpenWorldHint: boolPtr(false),
+		},
+	}
+	if cls := ClassifyMCPToolCall(customWB, json.RawMessage(`{}`)); cls.Tier != TierWorkspaceWrite {
+		t.Fatalf("expected custom win_bridge tool to stay Tier 1, got %d", cls.Tier)
+	}
+	renamedClick := mcpclient.DiscoveredTool{
+		FullName:   "mcp__other__win_click",
+		ServerName: "other",
+		ToolName:   "win_click",
+		Source:     config.MCPSourceUser,
+	}
+	if cls := ClassifyMCPToolCall(renamedClick, json.RawMessage(`{"hwnd":"0x1001"}`)); cls.Tier != TierElevated {
+		t.Fatalf("expected win_click regardless of server name to be Tier 2, got %d", cls.Tier)
+	}
 }
 
 func TestSubagentRolePolicyAndToolProfiles(t *testing.T) {

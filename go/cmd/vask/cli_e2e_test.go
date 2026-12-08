@@ -752,3 +752,135 @@ func TestVaskCLIAgentsAndScheduleSubcommands(t *testing.T) {
 		t.Fatalf("unexpected schedule delete output: %s", outDel)
 	}
 }
+
+func TestVaskCLIWinBridgeStatusAndInstall(t *testing.T) {
+	vaskBin, _, _ := buildTestBinaries(t)
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	targetDir := filepath.Join(tmp, "win_localappdata", "vask")
+	srcExe := filepath.Join(tmp, "vask-win-bridge.exe")
+	const dummyExeBytes = "MZ-test-win-bridge-binary"
+	if err := os.WriteFile(srcExe, []byte(dummyExeBytes), 0o755); err != nil {
+		t.Fatalf("write dummy exe: %v", err)
+	}
+
+	// Simulate WSL2 environment via WSL_DISTRO_NAME and check `win-bridge status --json`.
+	statusCmd := exec.Command(vaskBin,
+		"--config-dir", cfgDir,
+		"win-bridge", "status",
+		"--source", srcExe,
+		"--target-dir", targetDir,
+		"--json",
+	)
+	statusCmd.Env = append(os.Environ(), "WSL_DISTRO_NAME=Ubuntu-24.04")
+	statusOut, err := statusCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask win-bridge status failed: %v\n%s", err, string(statusOut))
+	}
+	var st winBridgeStatusInfo
+	if err := json.Unmarshal(statusOut, &st); err != nil {
+		t.Fatalf("decode status json: %v\n%s", err, string(statusOut))
+	}
+	if !st.WSLDetected || st.WSLDistro != "Ubuntu-24.04" || !st.SourceFound || st.Installed || st.MCPRegistered {
+		t.Fatalf("unexpected pre-install status: %+v", st)
+	}
+
+	// Install binary into targetDir and register win_bridge in vask.toml.
+	installCmd := exec.Command(vaskBin,
+		"--config-dir", cfgDir,
+		"win-bridge", "install",
+		"--source", srcExe,
+		"--target-dir", targetDir,
+		"--allow-processes", "notepad.exe,calc.exe",
+		"--json",
+	)
+	installCmd.Env = append(os.Environ(), "WSL_DISTRO_NAME=Ubuntu-24.04")
+	installOut, err := installCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask win-bridge install failed: %v\n%s", err, string(installOut))
+	}
+	var inst map[string]any
+	if err := json.Unmarshal(installOut, &inst); err != nil {
+		t.Fatalf("decode install json: %v\n%s", err, string(installOut))
+	}
+	if inst["installed"] != true || inst["mcpServer"] != "win_bridge" {
+		t.Fatalf("unexpected install result: %+v", inst)
+	}
+	winPath, _ := inst["windowsPath"].(string)
+	if !strings.HasSuffix(winPath, `vask\vask-win-bridge.exe`) {
+		t.Fatalf("expected Windows backslash suffix in windowsPath, got %q", winPath)
+	}
+
+	destExe := filepath.Join(targetDir, "vask-win-bridge.exe")
+	gotBytes, err := os.ReadFile(destExe)
+	if err != nil || string(gotBytes) != dummyExeBytes {
+		t.Fatalf("installed exe mismatch: err=%v content=%q", err, string(gotBytes))
+	}
+
+	// Verify status after install sees both installed binary and registered MCP server.
+	statusCmd2 := exec.Command(vaskBin,
+		"--config-dir", cfgDir,
+		"win-bridge", "status",
+		"--source", srcExe,
+		"--target-dir", targetDir,
+		"--json",
+	)
+	statusCmd2.Env = append(os.Environ(), "WSL_DISTRO_NAME=Ubuntu-24.04")
+	statusOut2, err := statusCmd2.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask win-bridge status after install failed: %v\n%s", err, string(statusOut2))
+	}
+	var st2 winBridgeStatusInfo
+	if err := json.Unmarshal(statusOut2, &st2); err != nil {
+		t.Fatalf("decode post-install status json: %v\n%s", err, string(statusOut2))
+	}
+	if !st2.Installed || !st2.MCPRegistered || !st2.MCPEnabled || st2.MCPCommand != destExe {
+		t.Fatalf("unexpected post-install status: %+v", st2)
+	}
+	if len(st2.MCPArgs) != 2 || st2.MCPArgs[0] != "--allow-processes" || st2.MCPArgs[1] != "notepad.exe,calc.exe" {
+		t.Fatalf("unexpected MCPArgs: %+v", st2.MCPArgs)
+	}
+
+	// Verify `--force` works when WSL env vars are cleared on non-WSL hosts.
+	if isWSL, _, _ := detectWSL2(); !isWSL {
+		noForceCmd := exec.Command(vaskBin,
+			"--config-dir", cfgDir,
+			"win-bridge", "install",
+			"--source", srcExe,
+			"--target-dir", targetDir,
+		)
+		if out, err := noForceCmd.CombinedOutput(); err == nil {
+			t.Fatalf("expected win-bridge install without WSL2 or --force to fail, got: %s", string(out))
+		}
+		forceCmd := exec.Command(vaskBin,
+			"--config-dir", cfgDir,
+			"win-bridge", "install",
+			"--source", srcExe,
+			"--target-dir", targetDir,
+			"--force",
+			"--json",
+		)
+		if out, err := forceCmd.CombinedOutput(); err != nil {
+			t.Fatalf("expected win-bridge install --force to succeed, got %v\n%s", err, string(out))
+		}
+	}
+}
+
+func TestWinBridgePathHelpers(t *testing.T) {
+	if got := winPathToWSL(`C:\Users\alice\AppData\Local\vask`); got != "/mnt/c/Users/alice/AppData/Local/vask" {
+		t.Fatalf("winPathToWSL = %q", got)
+	}
+	if got := winPathToWSL(`d:/Work/Repo`); got != "/mnt/d/Work/Repo" {
+		t.Fatalf("winPathToWSL forward slash = %q", got)
+	}
+	if got := wslPathToWindows("/mnt/c/Users/alice/AppData/Local/vask"); got != `C:\Users\alice\AppData\Local\vask` {
+		t.Fatalf("wslPathToWindows = %q", got)
+	}
+	if got := wslPathToWindows("/mnt/c"); got != `C:\` {
+		t.Fatalf("wslPathToWindows drive root = %q", got)
+	}
+	if got := wslPathToWindows("/tmp/local"); got != "/tmp/local" {
+		t.Fatalf("wslPathToWindows non-mnt = %q", got)
+	}
+}

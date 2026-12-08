@@ -170,6 +170,8 @@ func runCLI(args []string) int {
 			return runAgentsCmd(opts, rest[1:])
 		case "schedule":
 			return runScheduleCmd(opts, rest[1:])
+		case "win-bridge":
+			return runWinBridgeCmd(opts, rest[1:])
 		case "help":
 			printRootUsage()
 			return 0
@@ -442,6 +444,7 @@ Usage:
   vask daemon <start|stop|status>      Manage the background vaskd daemon
   vask agents [--session <id>]         List durable background subagents
   vask schedule <add|list|enable|disable|delete|run>  Manage scheduled jobs
+  vask win-bridge <status|install>     Inspect or install WSL2 Windows GUI MCP bridge
   vask web [flags]                     Ensure Web UI is running and print login URL
   vask acp [flags]                     Run stdio Agent Client Protocol (ACP) bridge
   vask auth <set|status|lock|unlock>   Manage encrypted provider secrets

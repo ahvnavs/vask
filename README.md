@@ -3,8 +3,9 @@
 **vask** is a clean-room, local-first, sandboxed AI coding agent built with a two-binary **Go** control plane + TUI (`vaskd`, `vask`) and a **Rust** OS-isolated execution runner (`vask-runner`) communicating over versioned NDJSON JSON-RPC 2.0.
 
 - **`vaskd`** — Headless control-plane daemon owning session actors, SQLite WAL event persistence, keyring-free XChaCha20-Poly1305 encrypted secret vault, LLM provider routing (`openai_compat`, `gemini`), and tiered tool policy.
-- **`vask`** — Bubble Tea v2 interactive TUI, headless `-p` scripting CLI, stdio ACP bridge (`vask acp`), and daemon/vault/web management client.
+- **`vask`** — Bubble Tea v2 interactive TUI, headless `-p` scripting CLI, stdio ACP bridge (`vask acp`), WSL2 Windows bridge setup (`vask win-bridge`), and daemon/vault/web management client.
 - **`vask-runner`** — Long-lived per-workspace Rust worker for bounded `fs.list`, `fs.read`, `fs.search`, and atomic `fs.patch`, spawning a fresh Landlock + `seccomp-bpf` sandboxed child process for every `exec.run`.
+- **`vask-win-bridge`** — Pure-Rust Windows UI Automation & GDI stdio MCP server (`vask-win-bridge.exe`) launched across the WSL2 boundary with zero open Windows TCP ports and a hardcoded host-escape process blocklist.
 
 ---
 
@@ -24,6 +25,9 @@ make verify
 
 # Build stripped release binaries (bin/vask, bin/vaskd, runner/target/release/vask-runner)
 make build-release
+
+# Cross-compile vask-win-bridge.exe when x86_64-pc-windows-gnu or cargo-xwin is installed (skips otherwise)
+make build-win-bridge
 
 # Install into ${PREFIX:-$HOME/.local}/bin (ensure ~/.local/bin is in PATH)
 make install
@@ -159,6 +163,24 @@ headers = { Authorization = "vault:REMOTE_DOCS_TOKEN" }
 ```
 
 Discovered tools are exposed to the LLM as `mcp__<server>__<tool>` and default to **Tier 1** approval (or **Tier 2** when `DestructiveHint == true` or `require_approval = "always"`). Workspace `.vask.toml` MCP entries are **never** auto-executed and cannot resolve `vault:` secrets unless explicitly pinned via `vask mcp trust <server>`.
+
+### 6. WSL2-to-Windows Desktop GUI Bridge (`vask win-bridge`)
+
+On WSL2, `vaskd` remains inside Linux (preserving Landlock + `seccomp-bpf` isolation for `vask-runner`) and launches `vask-win-bridge.exe` over native WSL2 stdio pipes—requiring **zero open TCP ports** on Windows.
+
+```bash
+# Build vask-win-bridge.exe (cross-compiled from WSL2 or built natively on Windows)
+make build-win-bridge
+
+# Inspect WSL2 detection, Windows %LOCALAPPDATA% target path, and MCP registration
+vask win-bridge status
+
+# Stage vask-win-bridge.exe into %LOCALAPPDATA%\vask\ and register [mcp.servers.win_bridge] in ~/.config/vask/vask.toml
+vask win-bridge install --allow-processes notepad.exe,Code.exe
+```
+
+- **Exposed Tools**: `win_list_windows`, `win_inspect_tree`, `win_screenshot` (**Tier 1** — `ask` approval required by default, never auto-bypassed to Tier 0); `win_focus_window`, `win_click`, `win_type` (**Tier 2** — `allow_once` only, never `allow_session`).
+- **Hardcoded Host-Escape Blocklist**: `vask-win-bridge.exe` unconditionally blocks terminals, elevation prompts, admin tools, remote desktop, Explorer shell, and password managers (`WindowsTerminal.exe`, `wt.exe`, `OpenConsole.exe`, `cmd.exe`, `powershell.exe`, `pwsh.exe`, `wsl.exe`, `wslg.exe`, `bash.exe`, `conhost.exe`, `consent.exe`, `CredentialUIBroker.exe`, `runas.exe`, `Taskmgr.exe`, `regedit.exe`, `mmc.exe`, `explorer.exe`, `mstsc.exe`, `1Password.exe`, `Bitwarden.exe`, `KeePassXC.exe`, `KeePass.exe`), redacts `IsPassword` UI fields, prevents click-through/capture occlusion, and blocks shell-escape key chords (`Win+*`, `Ctrl+Shift+Esc`, `Ctrl+Esc`, `Alt+Esc`, `Alt+Tab`, `Alt+Space`, `Alt+F4`, `Shift+F10`, `Ctrl+Alt+Delete`).
 
 ---
 

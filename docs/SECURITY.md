@@ -99,3 +99,22 @@ Every tool proposal is mapped by `vaskd` to one of three deterministic tiers:
 2. **Memory Handling**: Vault secrets live only in `vaskd` memory while unlocked; `vask auth lock` or daemon shutdown zeroes cached key buffers.
 3. **Event & Output Redaction**: Before any `tool.output_delta`, `assistant.delta`, or error payload is written to SQLite or broadcast to clients, `vaskd` runs a deterministic redaction pass matching known vault secrets and common token prefixes.
 4. **Local Web UI Security (v0.5)**: Binds strictly to `127.0.0.1` with a per-launch random bearer token and Origin/CSRF validation; remote exposure requires SSH tunneling or explicit mTLS/reverse-proxy auth.
+
+---
+
+## 6. WSL2-to-Windows Desktop GUI Bridge (`vask-win-bridge`)
+
+When running inside WSL2, `vaskd` launches `vask-win-bridge.exe` natively across the WSL boundary via stdio pipes (`mcpclient` `CommandTransport`, MCP `2026-07-28`) with **zero open Windows TCP ports**.
+
+1. **Hardcoded Host-Escape Process Blocklist (Enforced Inside `vask-win-bridge.exe`)**:
+   - Unconditionally refuses window listing, UI Automation inspection, screenshots, focusing, clicking, and typing against Windows shell, elevation, system-admin, remote-desktop, and credential-manager processes (checked fail-closed before any allowlist):
+     `WindowsTerminal.exe`, `wt.exe`, `OpenConsole.exe`, `cmd.exe`, `powershell.exe`, `pwsh.exe`, `wsl.exe`, `wslg.exe`, `bash.exe`, `conhost.exe`, `consent.exe`, `CredentialUIBroker.exe`, `runas.exe`, `Taskmgr.exe`, `regedit.exe`, `mmc.exe`, `explorer.exe`, `mstsc.exe`, `1Password.exe`, `Bitwarden.exe`, `KeePassXC.exe`, `KeePass.exe`.
+   - Unknown or unqueryable target process identities (e.g., elevated UAC/SYSTEM processes where `OpenProcess` is denied) and cross-process embedded UI Automation child subtrees owned by restricted/unknown processes are also rejected fail-closed.
+   - Optional `--allow-processes <csv>` restricts access further to an explicit allowlist of non-blocklisted Windows executables.
+2. **UI Tree, Capture & Input Guards**:
+   - `win_inspect_tree` fails closed on `IsPassword` errors, never queries `ValuePattern` on password controls, and emits `"[REDACTED]"` instead of password values.
+   - `win_screenshot` captures exclusively via offscreen `PrintWindow` (never unisolated screen-surface `BitBlt`), enforces pre-allocation capture dimension/byte caps, and downscales PNG output (`<= 24 KiB` raw PNG) to stay well under the 64 KiB MCP output budget.
+   - `win_click` re-verifies live element PID/process match and bounding rect, and before any `SendInput` mouse click verifies `GetForegroundWindow() == hwnd` and `GetAncestor(WindowFromPoint(x, y), GA_ROOT) == hwnd` (anti-click-through occlusion guard); `win_type` re-verifies foreground ownership before text and before every key chord, releases modifiers on partial dispatch, and blocks shell-escape shortcuts (`Win+*`, `Ctrl+Shift+Esc`, `Ctrl+Esc`, `Alt+Esc`, `Alt+Tab`, `Alt+Space`, `Alt+F4`, `Shift+F10`, `Ctrl+Alt+Delete`).
+3. **Daemon Policy Gate (`vaskd`)**:
+   - **Tier 2 (`allow_once` only, never `allow_session`)**: `win_focus_window`, `win_click`, `win_type` (all carry `DestructiveHint: true` and are hardcoded Tier 2 in `vaskd` even if annotations are stripped).
+   - **Tier 1 (`ask` approval required by default)**: `win_list_windows`, `win_inspect_tree`, `win_screenshot` (`ReadOnlyHint: true`, `OpenWorldHint: false`) never auto-bypass to Tier 0, even if `trust_readonly_annotations = true` is set in `vask.toml`.

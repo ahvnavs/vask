@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/vask-sandbox",
     "crates/vask-runner",
+    "crates/vask-win-bridge",
 ]
 
 [workspace.package]
