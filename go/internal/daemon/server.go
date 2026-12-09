@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -102,6 +103,9 @@ type Daemon struct {
 
 	subagentWaitersMu sync.Mutex
 	subagentWaiters   map[string]chan subagentOutcome
+
+	ragMu    sync.Mutex
+	ragLocks map[string]*sync.Mutex
 }
 
 // New initializes all vaskd subsystems without yet binding the Unix socket.
@@ -875,6 +879,75 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			sendErr(ipc.CodeInternalError, "daemon shutting down")
 		}
 
+	case "mcp.call":
+		var params ipc.MCPCallParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if strings.TrimSpace(params.Server) == "" || strings.TrimSpace(params.Tool) == "" {
+			sendErr(ipc.CodeInvalidParams, "server and tool are required")
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.callMCP(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "workspace.index":
+		var params ipc.WorkspaceIndexParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if strings.TrimSpace(params.WorkspaceRoot) == "" {
+			sendErr(ipc.CodeInvalidParams, "workspaceRoot must not be empty")
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 120*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.indexWorkspaceRPC(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
+	case "workspace.rag_search":
+		var params ipc.WorkspaceRAGSearchParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if strings.TrimSpace(params.WorkspaceRoot) == "" || strings.TrimSpace(params.Query) == "" {
+			sendErr(ipc.CodeInvalidParams, "workspaceRoot and query are required")
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 60*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.searchWorkspaceRAGRPC(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
 	case "session.compact":
 		var params ipc.SessionCompactParams
 		if err := unmarshalParams(req.Params, &params); err != nil {
@@ -1005,6 +1078,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 				PendingApprovals: toPendingSummaries(pending),
 				ProviderProfile:  sess.ProviderProfile,
 				Model:            sess.Model,
+				Mode:             sess.Mode,
 				ApprovalPolicy:   sess.ApprovalPolicy,
 			})
 			return
@@ -1043,6 +1117,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			PendingApprovals: toPendingSummaries(sub.PendingApprovals),
 			ProviderProfile:  sub.Session.ProviderProfile,
 			Model:            sub.Session.Model,
+			Mode:             sub.Session.Mode,
 			ApprovalPolicy:   sub.Session.ApprovalPolicy,
 		})
 
@@ -1353,6 +1428,14 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 	if opID == "" {
 		opID = store.NewID("op")
 	}
+	var normMode string
+	if strings.TrimSpace(params.Mode) != "" {
+		var ok bool
+		normMode, ok = config.NormalizeMode(params.Mode)
+		if !ok {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("invalid mode %q (expected code, plan, architect, or ask)", params.Mode))
+		}
+	}
 	var normToolScope string
 	if strings.TrimSpace(params.ToolScope) != "" {
 		var ok bool
@@ -1393,6 +1476,7 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 			prompt:        params.Prompt,
 			attachments:   params.Attachments,
 			modelOverride: modelOverride,
+			mode:          normMode,
 			withMCP:       params.WithMCP,
 			toolScope:     normToolScope,
 		})
@@ -1600,6 +1684,14 @@ func (d *Daemon) createSession(ctx context.Context, params ipc.SessionCreatePara
 	}
 
 	profile, model := d.resolveSessionDefaults(ctx, cfg, params.ProviderProfile, params.Model)
+	modeArg := params.Mode
+	if strings.TrimSpace(modeArg) == "" {
+		modeArg = cfg.Mode
+	}
+	mode, ok := config.NormalizeMode(modeArg)
+	if !ok {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("invalid mode %q (expected code, plan, architect, or ask)", params.Mode))
+	}
 	approval := strings.ToLower(strings.TrimSpace(params.ApprovalPolicy))
 	switch approval {
 	case "":
@@ -1617,6 +1709,7 @@ func (d *Daemon) createSession(ctx context.Context, params ipc.SessionCreatePara
 		WorkspaceRoot:   params.WorkspaceRoot,
 		ProviderProfile: profile,
 		Model:           model,
+		Mode:            mode,
 		ApprovalPolicy:  approval,
 	})
 	if err != nil {
@@ -1628,6 +1721,7 @@ func (d *Daemon) createSession(ctx context.Context, params ipc.SessionCreatePara
 		LastSeq:         sess.LastSeq,
 		ProviderProfile: sess.ProviderProfile,
 		Model:           sess.Model,
+		Mode:            sess.Mode,
 		ApprovalPolicy:  sess.ApprovalPolicy,
 	}, nil
 }
@@ -1751,13 +1845,33 @@ func (d *Daemon) buildMCPList(workspaceRoot string, cfg config.Config) ([]ipc.MC
 		for _, st := range statuses {
 			tools := make([]ipc.MCPToolInfo, 0, len(st.Tools))
 			for _, t := range st.Tools {
+				var ann *ipc.MCPToolAnnotations
+				if t.Annotations != nil {
+					ann = &ipc.MCPToolAnnotations{
+						ReadOnlyHint:    t.Annotations.ReadOnlyHint,
+						DestructiveHint: t.Annotations.DestructiveHint,
+						IdempotentHint:  t.Annotations.IdempotentHint,
+						OpenWorldHint:   t.Annotations.OpenWorldHint,
+					}
+				}
 				tools = append(tools, ipc.MCPToolInfo{
 					Name:         t.FullName,
 					OriginalName: t.ToolName,
 					Title:        t.Title,
 					Description:  t.Description,
+					InputSchema:  t.InputSchema,
+					Annotations:  ann,
 					Tier:         ClassifyMCPToolTier(t),
 				})
+			}
+			var caps *ipc.MCPServerCapabilitiesInfo
+			if st.Capabilities != nil {
+				caps = &ipc.MCPServerCapabilitiesInfo{
+					Tools:     st.Capabilities.Tools,
+					Resources: st.Capabilities.Resources,
+					Prompts:   st.Capabilities.Prompts,
+					Logging:   st.Capabilities.Logging,
+				}
 			}
 			infos = append(infos, ipc.MCPServerInfo{
 				Name:            st.Name,
@@ -1767,6 +1881,9 @@ func (d *Daemon) buildMCPList(workspaceRoot string, cfg config.Config) ([]ipc.MC
 				Trusted:         st.Trusted,
 				Status:          st.Status,
 				ProtocolVersion: st.ProtocolVersion,
+				ServerTitle:     st.ServerTitle,
+				ServerVersion:   st.ServerVersion,
+				Capabilities:    caps,
 				LastError:       d.redactor.Redact(st.LastError),
 				UntrustedReason: st.UntrustedReason,
 				Tools:           tools,
@@ -1786,6 +1903,102 @@ func (d *Daemon) buildMCPList(workspaceRoot string, cfg config.Config) ([]ipc.MC
 		}
 	}
 	return infos, warnings
+}
+
+func (d *Daemon) acquireWorkspaceRAGLock(canonWS string) func() {
+	d.ragMu.Lock()
+	if d.ragLocks == nil {
+		d.ragLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := d.ragLocks[canonWS]
+	if !ok {
+		mu = &sync.Mutex{}
+		d.ragLocks[canonWS] = mu
+	}
+	d.ragMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (d *Daemon) callMCP(ctx context.Context, params ipc.MCPCallParams) (*ipc.MCPCallResult, *ipc.RPCError) {
+	const maxMCPCallArgsBytes = 256 * 1024
+	trimmedArgs := bytes.TrimSpace(params.Args)
+	if len(trimmedArgs) > maxMCPCallArgsBytes {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("args payload exceeds %d bytes", maxMCPCallArgsBytes))
+	}
+	if len(trimmedArgs) > 0 && !bytes.Equal(trimmedArgs, []byte("null")) {
+		var argsObj map[string]any
+		if err := json.Unmarshal(trimmedArgs, &argsObj); err != nil {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "args must be a JSON object: "+err.Error())
+		}
+	}
+
+	cfg, err := d.loadWorkspaceConfig(params.WorkspaceRoot)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+	}
+	if d.mcp == nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, "mcp manager is not initialized")
+	}
+	d.mcp.SyncConfig(ctx, params.WorkspaceRoot, cfg.MCPServers)
+
+	serverName := strings.TrimSpace(params.Server)
+	toolName := strings.TrimSpace(params.Tool)
+
+	var matchedSrv *mcpclient.ServerStatus
+	statuses := d.mcp.StatusList(params.WorkspaceRoot)
+	for i := range statuses {
+		if statuses[i].Name == serverName {
+			matchedSrv = &statuses[i]
+			break
+		}
+	}
+	if matchedSrv == nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("MCP server %q not found", serverName))
+	}
+	if !matchedSrv.Trusted {
+		reason := matchedSrv.UntrustedReason
+		if reason == "" {
+			reason = fmt.Sprintf("workspace MCP server %q is untrusted", serverName)
+		}
+		return nil, ipc.NewRPCError(ipc.CodePolicyDenied, reason)
+	}
+	if !matchedSrv.Enabled || matchedSrv.Status == mcpclient.StatusDisabled {
+		return nil, ipc.NewRPCError(ipc.CodePolicyDenied, fmt.Sprintf("MCP server %q is disabled", serverName))
+	}
+	if matchedSrv.Status != mcpclient.StatusConnected {
+		msg := fmt.Sprintf("MCP server %q is %s", serverName, matchedSrv.Status)
+		if matchedSrv.LastError != "" {
+			msg += ": " + d.redactor.Redact(matchedSrv.LastError)
+		}
+		return nil, ipc.NewRPCError(ipc.CodeProviderFailed, msg)
+	}
+
+	var matchedTool *mcpclient.DiscoveredTool
+	for i := range matchedSrv.Tools {
+		if matchedSrv.Tools[i].ToolName == toolName || matchedSrv.Tools[i].FullName == toolName {
+			matchedTool = &matchedSrv.Tools[i]
+			break
+		}
+	}
+	if matchedTool == nil {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, fmt.Sprintf("tool %q not found on MCP server %q", toolName, serverName))
+	}
+
+	normArgs := normalizeToolCallArgsWithSchema(params.Args, matchedTool.InputSchema)
+	res := d.mcp.CallTool(ctx, params.WorkspaceRoot, matchedTool.FullName, normArgs)
+	out := res.OutputJSON
+	if d.redactor != nil && len(out) > 0 {
+		out = d.redactor.RedactJSON(out)
+	}
+	return &ipc.MCPCallResult{
+		Server:  matchedSrv.Name,
+		Tool:    matchedTool.ToolName,
+		OK:      !res.IsError,
+		IsError: res.IsError,
+		Summary: d.redactor.Redact(res.Summary),
+		Output:  out,
+	}, nil
 }
 
 func (d *Daemon) runnerReady() bool {

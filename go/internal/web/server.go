@@ -1092,6 +1092,7 @@ func (s *Server) serveWebSocketSession(wc *wsConn, sub *store.Subscription) {
 			"workspaceRoot":   sub.Session.WorkspaceRoot,
 			"providerProfile": sub.Session.ProviderProfile,
 			"model":           sub.Session.Model,
+			"mode":            sub.Session.Mode,
 			"approvalPolicy":  sub.Session.ApprovalPolicy,
 			"status":          sub.Session.Status,
 			"lastSeq":         sub.Session.LastSeq,

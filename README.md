@@ -122,18 +122,39 @@ vask --provider gemini --model gemini-2.5-flash --approval ask
 
 **TUI Keybindings & Slash Commands:**
 - `Enter` — Submit prompt or slash command (`Shift+Enter` / `Ctrl+J` for newline)
-- `Esc` — Cancel active turn (`turn.cancel`)
+- `Tab` — Complete `@file` / `@dir/` workspace path mentions directly from the sandboxed workspace index
+- `Esc` — Cancel active turn (`turn.cancel`) or close overlay (`/help`)
 - `Ctrl+R` — Expand/collapse muted reasoning output
 - `Ctrl+D` — Detach cleanly (`session.detach`) without stopping an active daemon turn
 - Approval prompt: `a` (Allow once), `s` (Allow for session — disabled on Tier 2), `d` (Deny)
-- Slash commands: `/help`, `/sessions`, `/models`, `/mcp [reload|on|off]`, `/agents [list|all|cancel <id>]`, `/schedule [list|run|enable|disable|delete <id>]`, `/model <provider/model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+- Slash commands: `/help`, `/mode [code|plan|architect|ask]`, `/commands`, `/<custom_cmd> [args]`, `/sessions`, `/models`, `/mcp [reload|on|off]`, `/agents [list|all|cancel <id>]`, `/schedule [list|run|enable|disable|delete <id>]`, `/model <provider/model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
 
-### 4. Headless Mode, Sessions & Daemon Management
+### 4. Headless Mode, Unix Pipes, RAG Index, Custom Commands, Packs & Daemon
 
 ```bash
+# Composable Unix pipe mode (clean stdout-only with --output-format text)
+git diff | vask -p "Write a concise conventional commit message" --output-format text --quiet
+kubectl logs deploy/api | vask -p "Diagnose the root cause" --mode plan --output-format text
+
+# Inline @file and @dir/ mentions (resolved safely through vask-runner)
+vask -p "Review @go/internal/daemon/policy.go and summarize @go/internal/store/" --mode architect
+
 # Single-turn headless execution (text, json, or ndjson)
 vask -p "Summarize the repository layout" --output-format text
 vask -p "Run tests and fix failures" --approval auto --output-format ndjson
+
+# Local SQLite FTS5 workspace index (pure-Go, zero external vector DB)
+vask index [--force]
+vask index --search "Landlock seccomp"
+
+# Custom Fabric-style markdown patterns (~/.config/vask/commands/*.md or .vask/commands/*.md)
+vask run review "Focus on security invariants"
+vask run commit
+
+# Trusted user-level post_patch hooks (~/.config/vask/vask.toml; workspace .vask.toml hooks blocked)
+# [[hooks.post_patch]]
+# match = "*.go"
+# command = ["gofmt", "-w"]
 
 # Sessions, diffs, rewind, and lossless reattach
 vask sessions
@@ -149,11 +170,15 @@ vask acp                             # Stdio Agent Client Protocol bridge for ed
 vask auth lock --passphrase
 vask auth unlock
 
-# MCP servers, trust boundaries, subagents, and persistent schedules
+# Built-in MCP Inspector, Ecosystem Packs, Subagents, and Schedules
 vask mcp list
+vask mcp inspect chrome-devtools
+vask mcp inspect github --call get_issue --args '{"owner":"ahvnavs","repo":"vask","issue_number":1}'
 vask mcp test chrome-devtools
 vask mcp reload
 vask mcp trust <workspace-server>
+vask pack list                       # Curated packs: browser, k8s, mlops, rag, media, inference, git-dev
+vask pack install k8s
 vask agents [--session <id>]
 vask schedule add --name nightly-tests --cron "@daily" --workspace . --prompt "Run go test ./..." --approval ask
 vask schedule list

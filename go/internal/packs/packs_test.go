@@ -1,0 +1,100 @@
+package packs
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vask-ai/vask/internal/commands"
+	"github.com/vask-ai/vask/internal/config"
+)
+
+func TestCatalogAndInstallPacks(t *testing.T) {
+	catalog := Catalog()
+	wantPacks := []string{"browser", "git-dev", "inference", "k8s", "media", "mlops", "rag"}
+	if len(catalog) != len(wantPacks) {
+		t.Fatalf("expected %d packs, got %d", len(wantPacks), len(catalog))
+	}
+	for i, want := range wantPacks {
+		if catalog[i].Name != want {
+			t.Fatalf("catalog[%d] = %q, want %q", i, catalog[i].Name, want)
+		}
+		for _, c := range catalog[i].Commands {
+			if commands.IsBuiltinSlashCommand(c.Name) {
+				t.Fatalf("pack %q command %q shadows built-in slash command", catalog[i].Name, c.Name)
+			}
+		}
+	}
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "usercfg")
+
+	res, err := Install(cfgDir, "git-dev", InstallOptions{})
+	if err != nil {
+		t.Fatalf("Install(git-dev): %v", err)
+	}
+	if res.Pack != "git-dev" {
+		t.Fatalf("unexpected Pack: %q", res.Pack)
+	}
+
+	// Verify MCP server was written cleanly to user vask.toml (and github requires vault:GITHUB_TOKEN so disabled until set).
+	cfg, err := config.Load(cfgDir, "", config.CLIOverrides{})
+	if err != nil {
+		t.Fatalf("config.Load after pack install: %v", err)
+	}
+	ghSrv, ok := cfg.MCPServers["github"]
+	if !ok {
+		t.Fatalf("expected github MCP server in user vask.toml, got %+v", cfg.MCPServers)
+	}
+	if ghSrv.Source != config.MCPSourceUser || !ghSrv.Trusted {
+		t.Fatalf("expected user-trusted github server entry, got %+v", ghSrv)
+	}
+	if ghSrv.Enabled {
+		t.Fatalf("expected github MCP server disabled until GITHUB_TOKEN secret is set")
+	}
+
+	// Verify slash commands installed into <cfgDir>/commands/*.md and discoverable via commands.Discover.
+	reviewPath := filepath.Join(cfgDir, "commands", "review.md")
+	if _, err := os.Stat(reviewPath); err != nil {
+		t.Fatalf("expected %s to exist: %v", reviewPath, err)
+	}
+	discovered, warnings := commands.Discover(cfgDir, "")
+	if len(warnings) > 0 {
+		t.Fatalf("unexpected warnings discovering pack commands: %v", warnings)
+	}
+	if len(discovered) < 4 {
+		t.Fatalf("expected >=4 git-dev commands discovered, got %d", len(discovered))
+	}
+
+	// Installing again without --overwrite skips existing command files cleanly.
+	res2, err := Install(cfgDir, "git-dev", InstallOptions{})
+	if err != nil {
+		t.Fatalf("second Install(git-dev): %v", err)
+	}
+	for _, c := range res2.Commands {
+		if c.Status != "skipped_existing" {
+			t.Fatalf("expected skipped_existing on second install, got %+v", c)
+		}
+	}
+
+	// Verify rag pack installs templates cleanly.
+	if _, err := Install(cfgDir, "rag", InstallOptions{}); err != nil {
+		t.Fatalf("Install(rag): %v", err)
+	}
+	cfg2, err := config.Load(cfgDir, "", config.CLIOverrides{})
+	if err != nil {
+		t.Fatalf("config.Load after rag install: %v", err)
+	}
+	if _, ok := cfg2.MCPServers["qdrant"]; !ok {
+		t.Fatal("expected qdrant MCP server template installed")
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "commands", "rag-search.md")); err != nil {
+		t.Fatalf("expected rag-search.md installed: %v", err)
+	}
+
+	// Unknown pack returns clear error.
+	if _, err := Install(cfgDir, "nonexistent", InstallOptions{}); err == nil || !strings.Contains(err.Error(), "unknown pack") {
+		t.Fatalf("expected unknown pack error, got %v", err)
+	}
+}

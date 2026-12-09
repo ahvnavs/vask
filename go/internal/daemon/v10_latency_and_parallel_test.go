@@ -527,7 +527,7 @@ func TestPreviousTurnToolUsageAndGreetingCacheStability(t *testing.T) {
 		HasPriorHistory: true,
 		Prompt:          "thanks",
 	}, nil)
-	if len(sel.Tools) != 5 {
-		t.Fatalf("expected 5 core tools retained on mid-session greeting, got %d", len(sel.Tools))
+	if len(sel.Tools) != 6 {
+		t.Fatalf("expected 6 core tools retained on mid-session greeting, got %d", len(sel.Tools))
 	}
 }

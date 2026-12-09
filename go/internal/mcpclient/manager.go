@@ -60,6 +60,14 @@ type DiscoveredTool struct {
 	Source          string
 }
 
+// ServerCapabilitiesSnapshot summarizes negotiated MCP server capabilities.
+type ServerCapabilitiesSnapshot struct {
+	Tools     bool `json:"tools,omitempty"`
+	Resources bool `json:"resources,omitempty"`
+	Prompts   bool `json:"prompts,omitempty"`
+	Logging   bool `json:"logging,omitempty"`
+}
+
 // ServerStatus is a point-in-time snapshot of a configured MCP server.
 type ServerStatus struct {
 	Name            string
@@ -70,6 +78,9 @@ type ServerStatus struct {
 	Trusted         bool
 	Status          string
 	ProtocolVersion string
+	ServerTitle     string
+	ServerVersion   string
+	Capabilities    *ServerCapabilitiesSnapshot
 	LastError       string
 	UntrustedReason string
 	Tools           []DiscoveredTool
@@ -88,6 +99,9 @@ type managedServer struct {
 	cfg             config.MCPServerConfig
 	status          string
 	protocolVersion string
+	serverTitle     string
+	serverVersion   string
+	capabilities    *ServerCapabilitiesSnapshot
 	lastError       string
 	session         *mcp.ClientSession
 	pgid            int
@@ -409,6 +423,21 @@ func (m *Manager) connectOne(parentCtx context.Context, srv config.MCPServerConf
 
 	if initRes := session.InitializeResult(); initRes != nil {
 		ms.protocolVersion = initRes.ProtocolVersion
+		if initRes.ServerInfo != nil {
+			ms.serverTitle = m.redact(initRes.ServerInfo.Title)
+			if ms.serverTitle == "" {
+				ms.serverTitle = m.redact(initRes.ServerInfo.Name)
+			}
+			ms.serverVersion = m.redact(initRes.ServerInfo.Version)
+		}
+		if initRes.Capabilities != nil {
+			ms.capabilities = &ServerCapabilitiesSnapshot{
+				Tools:     initRes.Capabilities.Tools != nil,
+				Resources: initRes.Capabilities.Resources != nil,
+				Prompts:   initRes.Capabilities.Prompts != nil,
+				Logging:   initRes.Capabilities.Logging != nil,
+			}
+		}
 	}
 
 	var discovered []DiscoveredTool
@@ -858,6 +887,11 @@ func (m *Manager) StatusList(workspaceRoot string) []ServerStatus {
 		}
 		toolsCopy := make([]DiscoveredTool, len(ms.tools))
 		copy(toolsCopy, ms.tools)
+		var capsCopy *ServerCapabilitiesSnapshot
+		if ms.capabilities != nil {
+			cp := *ms.capabilities
+			capsCopy = &cp
+		}
 		out = append(out, ServerStatus{
 			Name:            ms.cfg.Name,
 			Transport:       ms.cfg.Transport,
@@ -867,6 +901,9 @@ func (m *Manager) StatusList(workspaceRoot string) []ServerStatus {
 			Trusted:         ms.cfg.Trusted,
 			Status:          ms.status,
 			ProtocolVersion: ms.protocolVersion,
+			ServerTitle:     ms.serverTitle,
+			ServerVersion:   ms.serverVersion,
+			Capabilities:    capsCopy,
 			LastError:       ms.lastError,
 			UntrustedReason: ms.cfg.UntrustedReason,
 			Tools:           toolsCopy,

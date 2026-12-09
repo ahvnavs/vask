@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -19,20 +21,27 @@ import (
 	"github.com/vask-ai/vask/internal/ipc"
 )
 
+const maxHeadlessStdinBytes = 256 * 1024
+
 type headlessConfig struct {
 	Prompt       string
+	StdinData    string
+	StdinLoaded  bool
 	OutputFormat string
 	SessionID    string
 	Provider     string
 	HasProvider  bool
 	Model        string
 	HasModel     bool
+	Mode         string
+	HasMode      bool
 	Approval     string
 	HasApproval  bool
 	WithMCP      bool
 	ToolScope    string
 	HasToolScope bool
 	Title        string
+	Quiet        bool
 }
 
 type headlessJSONSummary struct {
@@ -48,6 +57,48 @@ type headlessJSONSummary struct {
 type headlessJSONError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+func readBoundedStdinUTF8(r io.Reader, maxBytes int) (text string, truncated bool, err error) {
+	if r == nil || maxBytes <= 0 {
+		return "", false, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, int64(maxBytes)+1))
+	if err != nil {
+		return "", false, err
+	}
+	if len(raw) > maxBytes {
+		truncated = true
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(raw[cut]) {
+			cut--
+		}
+		raw = raw[:cut]
+	}
+	valid := strings.ToValidUTF8(string(raw), "\uFFFD")
+	return valid, truncated, nil
+}
+
+func combinePromptWithStdin(prompt, stdinText string, truncated bool) string {
+	trimmedPrompt := strings.TrimSpace(prompt)
+	trimmedStdin := strings.TrimRight(stdinText, "\r\n")
+	if trimmedPrompt == "-" {
+		trimmedPrompt = ""
+	}
+	if trimmedStdin == "" {
+		return trimmedPrompt
+	}
+	if trimmedPrompt == "" {
+		if truncated {
+			return trimmedStdin + "\n\n[stdin truncated at 256 KiB]"
+		}
+		return trimmedStdin
+	}
+	header := "<stdin>"
+	if truncated {
+		header = "<stdin truncated=\"true\">"
+	}
+	return trimmedPrompt + "\n\n" + header + "\n" + trimmedStdin + "\n</stdin>"
 }
 
 func runHeadless(opts commonOpts, cfg headlessConfig) int {
@@ -73,6 +124,31 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		return 2
+	}
+	if cfg.HasMode {
+		wsCfg.Mode = cfg.Mode
+	}
+	mode, ok := config.NormalizeMode(wsCfg.Mode)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "invalid --mode %q (expected code, plan, architect, or ask)\n", wsCfg.Mode)
+		return 2
+	}
+
+	isTTY := term.IsTerminal(int(os.Stdin.Fd()))
+	effectivePrompt := cfg.Prompt
+	if cfg.StdinLoaded {
+		effectivePrompt = combinePromptWithStdin(effectivePrompt, cfg.StdinData, false)
+	} else if !isTTY {
+		stdinText, truncated, serr := readBoundedStdinUTF8(os.Stdin, maxHeadlessStdinBytes)
+		if serr != nil {
+			fmt.Fprintf(os.Stderr, "failed to read stdin: %v\n", serr)
+			return 1
+		}
+		effectivePrompt = combinePromptWithStdin(effectivePrompt, stdinText, truncated)
+	}
+	if strings.TrimSpace(effectivePrompt) == "" {
+		fmt.Fprintln(os.Stderr, "error: prompt must not be empty")
 		return 2
 	}
 
@@ -121,6 +197,7 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 			WorkspaceRoot:   wsRoot,
 			ProviderProfile: profile,
 			Model:           modelName,
+			Mode:            mode,
 			ApprovalPolicy:  approvalPolicy,
 			Title:           cfg.Title,
 		})
@@ -180,8 +257,9 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	sctx, scancel := context.WithTimeout(ctx, 10*time.Second)
 	turnRes, err := c.TurnSubmit(sctx, ipc.TurnSubmitParams{
 		SessionID:     sessID,
-		Prompt:        cfg.Prompt,
+		Prompt:        effectivePrompt,
 		ModelOverride: modelOverride,
+		Mode:          mode,
 		WithMCP:       cfg.WithMCP,
 		ToolScope:     toolScopeOverride,
 	})
@@ -197,7 +275,6 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		dcancel()
 	}()
 
-	isTTY := term.IsTerminal(int(os.Stdin.Fd()))
 	var stdinReader *bufio.Reader
 	if isTTY {
 		stdinReader = bufio.NewReader(os.Stdin)
@@ -265,7 +342,7 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 
 			switch ev.Type {
 			case "step.started":
-				if format == "text" {
+				if format == "text" && !cfg.Quiet {
 					var p struct {
 						Step   int    `json:"step"`
 						Model  string `json:"model"`

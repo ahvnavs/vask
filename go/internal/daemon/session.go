@@ -41,6 +41,7 @@ type queuedOp struct {
 	prompt        string
 	attachments   []ipc.TurnAttachment
 	modelOverride string
+	mode          string
 	withMCP       bool
 	toolScope     string
 }
@@ -481,6 +482,19 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			},
 		})
 	}
+	for _, hw := range wsCfg.HookWarnings {
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "security.warning",
+			Payload: map[string]any{
+				"code":                 "HOOK_UNTRUSTED_BLOCKED",
+				"message":              hw,
+				"degradedCapabilities": []string{"hooks"},
+			},
+		})
+	}
 
 	// Auto-compact older completed turns if session context crosses configured threshold.
 	if wsCfg.AutoCompactTokens > 0 {
@@ -508,7 +522,33 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		return
 	}
 
-	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events, subagentSystemPrompt(subagentRole))
+	effectiveMode := sess.Mode
+	if strings.TrimSpace(op.mode) != "" {
+		effectiveMode = op.mode
+	}
+	if normMode, ok := config.NormalizeMode(effectiveMode); ok {
+		effectiveMode = normMode
+	} else {
+		effectiveMode = config.ModeCode
+	}
+
+	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events, subagentSystemPrompt(subagentRole), modeSystemPrompt(effectiveMode))
+	hasPriorHistory := len(messages) > 2
+
+	// Resolve inline @file / @dir/ mentions and explicit attachments via vask-runner,
+	// plus a compact repo map on the initial non-greeting turn.
+	var turnContextParts []string
+	if mentionsCtx := ResolveTurnContextMentions(turnCtx, runner, a.daemon.redactor, op.prompt, op.attachments); mentionsCtx != "" {
+		turnContextParts = append(turnContextParts, mentionsCtx)
+	}
+	if !hasPriorHistory && subagentRole == "" && !IsConversationalGreeting(op.prompt) {
+		if repoMap := BuildRepoMap(turnCtx, runner); repoMap != "" {
+			turnContextParts = append(turnContextParts, repoMap)
+		}
+	}
+	if len(turnContextParts) > 0 {
+		messages = appendTurnContextToLastUserMessage(messages, strings.Join(turnContextParts, "\n\n"))
+	}
 	var mcpTools []mcpclient.DiscoveredTool
 	if a.daemon.mcp != nil && subagentRole == "" {
 		mcpWS := sess.WorkspaceRoot
@@ -553,7 +593,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	prevTurnMCP, prevTurnSubagent := previousTurnToolUsage(events, op.turnID)
 	stepUsedMCP := false
 	stepUsedSubagent := false
-	hasPriorHistory := len(messages) > 2
 	isLocalProvider := providerName == string(llm.ProviderOpenAICompat) && isLocalOpenAICompatProfile(wsCfg, sess.ProviderProfile)
 
 	var finalText string
@@ -564,6 +603,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 
 		toolSel := SelectToolsForTurn(ToolSelectionOptions{
+			Mode:            effectiveMode,
 			Role:            subagentRole,
 			ToolScope:       effectiveToolScope,
 			ExposeMCPTools:  wsCfg.ExposeMCPTools,
@@ -984,11 +1024,11 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 
 		classified := make([]classifiedToolCall, len(toolCalls))
 		for i, tc := range toolCalls {
-			classified[i] = a.classifyToolCall(sess, tc, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
+			classified[i] = a.classifyToolCall(sess, tc, effectiveMode, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
 		}
 
 		if canParallelizeReadOnlyBatch(classified, sess.ApprovalPolicy) {
-			resMsgs, cancelled := a.executeParallelReadOnlyBatch(turnCtx, sess, op, &runner, classified, subagentRole)
+			resMsgs, cancelled := a.executeParallelReadOnlyBatch(turnCtx, sess, op, &runner, classified, subagentRole, wsCfg.Hooks.PostPatch)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
@@ -1002,7 +1042,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
-			resMsg, cancelled := a.handleClassifiedToolCall(turnCtx, sess, op, &runner, c, subagentRole)
+			resMsg, cancelled := a.handleClassifiedToolCall(turnCtx, sess, op, &runner, c, subagentRole, wsCfg.Hooks.PostPatch)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
@@ -1056,6 +1096,7 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 	runnerPtr **ipc.RunnerClient,
 	calls []classifiedToolCall,
 	subagentRole string,
+	postPatchHooks []config.PostPatchHook,
 ) ([]llm.Message, bool) {
 	if turnCtx.Err() != nil {
 		return nil, true
@@ -1143,7 +1184,7 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 				return
 			}
 			out, exitCode, ok, summary, durMs, cancelled := a.executeToolCallAction(
-				turnCtx, sess, op, getRunner, restartRunner, c, subagentRole,
+				turnCtx, sess, op, getRunner, restartRunner, c, subagentRole, postPatchHooks,
 			)
 			outcomes[i] = parallelToolOutcome{
 				outputJSON: out,
@@ -1199,6 +1240,7 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 func (a *sessionActor) classifyToolCall(
 	sess *store.Session,
 	tc llm.ToolCall,
+	mode string,
 	subagentRole string,
 	activeMCPTools []mcpclient.DiscoveredTool,
 	ambiguousErr string,
@@ -1235,13 +1277,17 @@ func (a *sessionActor) classifyToolCall(
 					isMCPTool = true
 				} else {
 					tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
-					cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+					cls = ClassifyToolCallForMode(mode, subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 				}
 			} else {
 				tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
-				cls = ClassifyToolCallForRole(subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
+				cls = ClassifyToolCallForMode(mode, subagentRole, tc.Name, tc.Arguments, a.daemon.allowDegradedSandbox)
 			}
 		}
+	}
+	if cls.InvalidReason == "" && config.IsReadOnlyMode(mode) && !isReadOnlyModeTool(tc.Name) {
+		cls.Tier = TierElevated
+		cls.InvalidReason = fmt.Sprintf("mode %q is strictly read-only and cannot invoke %s", mode, tc.Name)
 	}
 
 	safeArgs := tc.Arguments
@@ -1266,6 +1312,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 	runnerPtr **ipc.RunnerClient,
 	c classifiedToolCall,
 	subagentRole string,
+	postPatchHooks []config.PostPatchHook,
 ) (llm.Message, bool) {
 	tc := c.tc
 	cls := c.cls
@@ -1476,7 +1523,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 	}
 
 	outputJSON, exitCode, ok, summary, durMs, cancelled := a.executeToolCallAction(
-		turnCtx, sess, op, getRunner, restartRunner, c, subagentRole,
+		turnCtx, sess, op, getRunner, restartRunner, c, subagentRole, postPatchHooks,
 	)
 	if cancelled {
 		return llm.Message{}, true
@@ -1515,6 +1562,7 @@ func (a *sessionActor) executeToolCallAction(
 	restartRunner func(failed *ipc.RunnerClient) (*ipc.RunnerClient, bool),
 	c classifiedToolCall,
 	subagentRole string,
+	postPatchHooks []config.PostPatchHook,
 ) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, durationMs int64, cancelled bool) {
 	tc := c.tc
 	start := time.Now()
@@ -1525,6 +1573,32 @@ func (a *sessionActor) executeToolCallAction(
 		}
 		mcpRes := a.daemon.mcp.CallTool(turnCtx, mcpWS, tc.Name, tc.Arguments)
 		return mcpRes.OutputJSON, nil, !mcpRes.IsError, mcpRes.Summary, time.Since(start).Milliseconds(), mcpRes.Cancelled
+	}
+	if tc.Name == "fs_rag_search" {
+		var p struct {
+			Query      string `json:"query"`
+			PathPrefix string `json:"pathPrefix"`
+			Limit      int    `json:"limit"`
+		}
+		if err := json.Unmarshal(tc.Arguments, &p); err != nil {
+			b, _ := json.Marshal(map[string]any{"error": err.Error()})
+			return b, nil, false, "invalid fs_rag_search args", time.Since(start).Milliseconds(), false
+		}
+		res, rpcErr := a.daemon.searchWorkspaceRAGWithRunner(turnCtx, getRunner(), ipc.WorkspaceRAGSearchParams{
+			WorkspaceRoot: sess.WorkspaceRoot,
+			Query:         p.Query,
+			PathPrefix:    p.PathPrefix,
+			Limit:         p.Limit,
+		})
+		if turnCtx.Err() != nil {
+			return nil, nil, false, "cancelled", time.Since(start).Milliseconds(), true
+		}
+		if rpcErr != nil {
+			b, _ := json.Marshal(map[string]any{"error": rpcErr.Message})
+			return b, nil, false, rpcErr.Message, time.Since(start).Milliseconds(), false
+		}
+		b, _ := json.Marshal(res)
+		return b, nil, true, fmt.Sprintf("rag found %d hit(s)", len(res.Hits)), time.Since(start).Milliseconds(), false
 	}
 	if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
 		switch tc.Name {
@@ -1540,10 +1614,10 @@ func (a *sessionActor) executeToolCallAction(
 
 	curRunner := getRunner()
 	var transportErr bool
-	outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, curRunner, tc, subagentRole)
+	outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, sess, op, curRunner, tc, subagentRole, postPatchHooks)
 	if transportErr && !cancelled && turnCtx.Err() == nil {
 		if newRunner, restarted := restartRunner(curRunner); restarted {
-			outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, newRunner, tc, subagentRole)
+			outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, sess, op, newRunner, tc, subagentRole, postPatchHooks)
 		}
 	}
 	return outputJSON, exitCode, ok, summary, time.Since(start).Milliseconds(), cancelled
@@ -1565,10 +1639,12 @@ func isRunnerTransportErr(err error) bool {
 
 func (a *sessionActor) executeRunnerTool(
 	turnCtx context.Context,
+	sess *store.Session,
 	op queuedOp,
 	runner *ipc.RunnerClient,
 	tc llm.ToolCall,
 	subagentRole string,
+	postPatchHooks []config.PostPatchHook,
 ) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, cancelled bool, transportErr bool) {
 	tc.Arguments = normalizeToolCallArgsForTool(tc.Name, tc.Arguments)
 	switch tc.Name {
@@ -1755,7 +1831,29 @@ func (a *sessionActor) executeRunnerTool(
 			}
 		}
 
-		b, _ := json.Marshal(res)
+		var hookResults []postPatchHookResult
+		if !args.DryRun && res != nil && res.Applied && !sess.UserConfigOnly && len(postPatchHooks) > 0 {
+			hookResults = a.runPostPatchHooks(turnCtx, op, runner, tc.ID, postPatchHooks, res.Files)
+		}
+
+		var b []byte
+		if len(hookResults) > 0 {
+			files := res.Files
+			if files == nil {
+				files = []ipc.FSPatchFileResult{}
+			}
+			b, _ = json.Marshal(struct {
+				Applied bool                    `json:"applied"`
+				Files   []ipc.FSPatchFileResult `json:"files"`
+				Hooks   []postPatchHookResult   `json:"hooks"`
+			}{
+				Applied: res.Applied,
+				Files:   files,
+				Hooks:   hookResults,
+			})
+		} else {
+			b, _ = json.Marshal(res)
+		}
 		return b, nil, true, fmt.Sprintf("patched %d file(s)", len(res.Files)), false, false
 
 	case "exec_run":

@@ -695,10 +695,13 @@ func resolveWorkspaceFlag(workspace string) string {
 
 func runMCPCmd(opts commonOpts, args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: vask mcp <list|reload|test|trust|untrust> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: vask mcp <list|reload|test|inspect|trust|untrust> [flags]")
 		return 2
 	}
 	sub := args[0]
+	if sub == "inspect" {
+		return runMCPInspectCmd(opts, args[1:])
+	}
 	fs := flag.NewFlagSet("vask mcp "+sub, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bindCommonFlags(fs, &opts)
@@ -914,7 +917,7 @@ func runMCPCmd(opts commonOpts, args []string) int {
 		return 0
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown mcp subcommand %q (expected list|reload|test|trust|untrust)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown mcp subcommand %q (expected list|reload|test|inspect|trust|untrust)\n", sub)
 		return 2
 	}
 }

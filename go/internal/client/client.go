@@ -412,6 +412,33 @@ func (c *Client) MCPReload(ctx context.Context, params ipc.MCPReloadParams) (*ip
 	return &res, nil
 }
 
+// MCPCall invokes a single MCP tool on a trusted connected server (used by `vask mcp inspect --call`).
+func (c *Client) MCPCall(ctx context.Context, params ipc.MCPCallParams) (*ipc.MCPCallResult, error) {
+	var res ipc.MCPCallResult
+	if err := c.Call(ctx, "mcp.call", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// WorkspaceIndex builds or refreshes the per-workspace SQLite FTS5 RAG index via vask-runner.
+func (c *Client) WorkspaceIndex(ctx context.Context, params ipc.WorkspaceIndexParams) (*ipc.WorkspaceIndexResult, error) {
+	var res ipc.WorkspaceIndexResult
+	if err := c.Call(ctx, "workspace.index", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// WorkspaceRAGSearch queries the per-workspace SQLite FTS5 RAG index.
+func (c *Client) WorkspaceRAGSearch(ctx context.Context, params ipc.WorkspaceRAGSearchParams) (*ipc.WorkspaceRAGSearchResult, error) {
+	var res ipc.WorkspaceRAGSearchResult
+	if err := c.Call(ctx, "workspace.rag_search", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // SessionCompact summarizes older turns of a session into a durable compaction event.
 func (c *Client) SessionCompact(ctx context.Context, params ipc.SessionCompactParams) (*ipc.SessionCompactResult, error) {
 	var res ipc.SessionCompactResult

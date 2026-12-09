@@ -56,6 +56,7 @@
     tier2Note: document.getElementById("tier2-note"),
     composerForm: document.getElementById("composer-form"),
     promptInput: document.getElementById("prompt-input"),
+    modeSelect: document.getElementById("mode-select"),
     cancelTurnBtn: document.getElementById("cancel-turn-btn"),
     sendTurnBtn: document.getElementById("send-turn-btn"),
     sideDrawer: document.getElementById("side-drawer"),
@@ -286,6 +287,9 @@
       if (frame.type === "session.snapshot" && frame.session) {
         state.activeSession = frame.session;
         state.pendingApprovals = Array.isArray(frame.pendingApprovals) ? frame.pendingApprovals : [];
+        if (el.modeSelect && frame.session.mode) {
+          el.modeSelect.value = frame.session.mode;
+        }
         updateTopbarSessionMeta();
         renderApprovalBanner();
       } else if (frame.type === "event.emitted" && frame.event) {
@@ -1089,9 +1093,10 @@
     if (!prompt || !state.activeSessionId) return;
     el.promptInput.value = "";
     try {
+      const mode = el.modeSelect ? el.modeSelect.value : "code";
       await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/turns`, {
         method: "POST",
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, mode }),
       });
     } catch (err) {
       el.promptInput.value = prompt;

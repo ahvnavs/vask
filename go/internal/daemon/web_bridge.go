@@ -78,6 +78,7 @@ func (d *Daemon) AttachSessionSnapshot(ctx context.Context, sessionID string, af
 		PendingApprovals: toPendingSummaries(pending),
 		ProviderProfile:  sess.ProviderProfile,
 		Model:            sess.Model,
+		Mode:             sess.Mode,
 		ApprovalPolicy:   sess.ApprovalPolicy,
 	}, nil
 }

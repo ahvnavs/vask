@@ -15,6 +15,8 @@ type Theme struct {
 	BadgeWarn       lipgloss.Style
 	BadgeDanger     lipgloss.Style
 	BadgeNeutral    lipgloss.Style
+	ModeCode        lipgloss.Style
+	ModeReadOnly    lipgloss.Style
 	UserLabel       lipgloss.Style
 	UserText        lipgloss.Style
 	AssistantLabel  lipgloss.Style
@@ -39,6 +41,14 @@ type Theme struct {
 	ComposerBox     lipgloss.Style
 	StatusBar       lipgloss.Style
 	FooterHint      lipgloss.Style
+	DiffHeader      lipgloss.Style
+	DiffHunk        lipgloss.Style
+	DiffAdd         lipgloss.Style
+	DiffDel         lipgloss.Style
+	DiffContext     lipgloss.Style
+	HelpModal       lipgloss.Style
+	CompletionBar   lipgloss.Style
+	CompletionMatch lipgloss.Style
 }
 
 func newTheme(isDark bool) Theme {
@@ -55,6 +65,9 @@ func newTheme(isDark bool) Theme {
 	amber := ld(lipgloss.Color("#9A6700"), lipgloss.Color("#D29922"))
 	red := ld(lipgloss.Color("#CF222E"), lipgloss.Color("#F85149"))
 	purple := ld(lipgloss.Color("#8250DF"), lipgloss.Color("#BC8CFF"))
+	cyan := ld(lipgloss.Color("#0550AE"), lipgloss.Color("#39C5CF"))
+	diffAddBg := ld(lipgloss.Color("#DAFBE1"), lipgloss.Color("#12261E"))
+	diffDelBg := ld(lipgloss.Color("#FFEBE9"), lipgloss.Color("#2A1519"))
 	badgeFg := ld(lipgloss.Color("#FFFFFF"), lipgloss.Color("#0D1117"))
 
 	return Theme{
@@ -86,6 +99,16 @@ func newTheme(isDark bool) Theme {
 		BadgeNeutral: lipgloss.NewStyle().
 			Foreground(fg).
 			Background(surface).
+			Padding(0, 1),
+		ModeCode: lipgloss.NewStyle().
+			Foreground(badgeFg).
+			Background(cyan).
+			Bold(true).
+			Padding(0, 1),
+		ModeReadOnly: lipgloss.NewStyle().
+			Foreground(badgeFg).
+			Background(purple).
+			Bold(true).
 			Padding(0, 1),
 		UserLabel: lipgloss.NewStyle().
 			Foreground(accent).
@@ -164,5 +187,32 @@ func newTheme(isDark bool) Theme {
 		FooterHint: lipgloss.NewStyle().
 			Foreground(muted).
 			Padding(0, 1),
+		DiffHeader: lipgloss.NewStyle().
+			Foreground(accent).
+			Bold(true),
+		DiffHunk: lipgloss.NewStyle().
+			Foreground(purple).
+			Bold(true),
+		DiffAdd: lipgloss.NewStyle().
+			Foreground(green).
+			Background(diffAddBg),
+		DiffDel: lipgloss.NewStyle().
+			Foreground(red).
+			Background(diffDelBg),
+		DiffContext: lipgloss.NewStyle().
+			Foreground(muted),
+		HelpModal: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(cyan).
+			Background(surface).
+			Foreground(fg).
+			Padding(1, 2),
+		CompletionBar: lipgloss.NewStyle().
+			Foreground(muted).
+			Background(surface).
+			Padding(0, 1),
+		CompletionMatch: lipgloss.NewStyle().
+			Foreground(cyan).
+			Bold(true),
 	}
 }

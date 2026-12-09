@@ -341,16 +341,16 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		return m
 	}
 
-	// 1. Default core_tools_first on plain coding prompt: ONLY 5 core workspace tools!
+	// 1. Default core_tools_first on plain coding prompt: ONLY 6 core workspace tools!
 	plain := SelectToolsForTurn(ToolSelectionOptions{
 		ToolScope: config.ToolScopeCoreToolsFirst,
 		Prompt:    "Read go/internal/config/config.go, build it, and fix any type error",
 	}, mcpTools)
-	if plain.IncludedMCP || plain.IncludedSubagents || len(plain.Tools) != 5 {
-		t.Fatalf("expected 5 core tools only on plain coding prompt, got len=%d mcp=%v sub=%v", len(plain.Tools), plain.IncludedMCP, plain.IncludedSubagents)
+	if plain.IncludedMCP || plain.IncludedSubagents || len(plain.Tools) != 6 {
+		t.Fatalf("expected 6 core tools only on plain coding prompt, got len=%d mcp=%v sub=%v", len(plain.Tools), plain.IncludedMCP, plain.IncludedSubagents)
 	}
 	names := toolNames(plain.Tools)
-	for _, core := range []string{"fs_list", "fs_read", "fs_search", "fs_patch", "exec_run"} {
+	for _, core := range []string{"fs_list", "fs_read", "fs_search", "fs_rag_search", "fs_patch", "exec_run"} {
 		if !names[core] {
 			t.Fatalf("missing core tool %s", core)
 		}
@@ -364,8 +364,8 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		ToolScope: config.ToolScopeCoreToolsFirst,
 		Prompt:    "Take a screenshot of the Notepad window",
 	}, mcpTools)
-	if !desk.IncludedMCP || desk.IncludedSubagents || len(desk.Tools) != 7 {
-		t.Fatalf("expected 5 core + 2 MCP tools on desktop prompt, got len=%d mcp=%v sub=%v", len(desk.Tools), desk.IncludedMCP, desk.IncludedSubagents)
+	if !desk.IncludedMCP || desk.IncludedSubagents || len(desk.Tools) != 8 {
+		t.Fatalf("expected 6 core + 2 MCP tools on desktop prompt, got len=%d mcp=%v sub=%v", len(desk.Tools), desk.IncludedMCP, desk.IncludedSubagents)
 	}
 
 	// 3. Explicit --with-mcp attaches MCP tools even on plain prompt.
@@ -374,7 +374,7 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		Prompt:    "Check status",
 		WithMCP:   true,
 	}, mcpTools)
-	if !withMCP.IncludedMCP || withMCP.IncludedSubagents || len(withMCP.Tools) != 7 {
+	if !withMCP.IncludedMCP || withMCP.IncludedSubagents || len(withMCP.Tools) != 8 {
 		t.Fatalf("expected WithMCP=true to attach MCP tools, got len=%d mcp=%v sub=%v", len(withMCP.Tools), withMCP.IncludedMCP, withMCP.IncludedSubagents)
 	}
 
@@ -383,8 +383,8 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		ToolScope: config.ToolScopeCoreToolsFirst,
 		Prompt:    "Spawn an explorer subagent to inspect the repo",
 	}, mcpTools)
-	if sub.IncludedMCP || !sub.IncludedSubagents || len(sub.Tools) != 8 {
-		t.Fatalf("expected 5 core + 3 subagent tools, got len=%d mcp=%v sub=%v", len(sub.Tools), sub.IncludedMCP, sub.IncludedSubagents)
+	if sub.IncludedMCP || !sub.IncludedSubagents || len(sub.Tools) != 9 {
+		t.Fatalf("expected 6 core + 3 subagent tools, got len=%d mcp=%v sub=%v", len(sub.Tools), sub.IncludedMCP, sub.IncludedSubagents)
 	}
 
 	// 5. MCPUsed=true (follow-up step/turn) preserves MCP schemas on generic follow-up prompt.
@@ -402,25 +402,25 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		ToolScope: config.ToolScopeCore,
 		Prompt:    "Inspect window and spawn a subagent",
 	}, mcpTools)
-	if coreOnly.IncludedMCP || coreOnly.IncludedSubagents || len(coreOnly.Tools) != 5 {
-		t.Fatalf("expected strict core scope to expose 5 core tools only, got len=%d", len(coreOnly.Tools))
+	if coreOnly.IncludedMCP || coreOnly.IncludedSubagents || len(coreOnly.Tools) != 6 {
+		t.Fatalf("expected strict core scope to expose 6 core tools only, got len=%d", len(coreOnly.Tools))
 	}
 	coreWithMCP := SelectToolsForTurn(ToolSelectionOptions{
 		ToolScope: config.ToolScopeCore,
 		Prompt:    "Inspect window",
 		WithMCP:   true,
 	}, mcpTools)
-	if !coreWithMCP.IncludedMCP || coreWithMCP.IncludedSubagents || len(coreWithMCP.Tools) != 7 {
+	if !coreWithMCP.IncludedMCP || coreWithMCP.IncludedSubagents || len(coreWithMCP.Tools) != 8 {
 		t.Fatalf("expected core + WithMCP=true to attach MCP tools only, got len=%d", len(coreWithMCP.Tools))
 	}
 
-	// 7. tool_scope="all" attaches all 5 + 3 + 2 = 10 tools unconditionally.
+	// 7. tool_scope="all" attaches all 6 + 3 + 2 = 11 tools unconditionally.
 	allTools := SelectToolsForTurn(ToolSelectionOptions{
 		ToolScope: config.ToolScopeAll,
 		Prompt:    "hello",
 	}, mcpTools)
-	if !allTools.IncludedMCP || !allTools.IncludedSubagents || len(allTools.Tools) != 10 {
-		t.Fatalf("expected all scope to attach all 10 tools, got len=%d mcp=%v sub=%v", len(allTools.Tools), allTools.IncludedMCP, allTools.IncludedSubagents)
+	if !allTools.IncludedMCP || !allTools.IncludedSubagents || len(allTools.Tools) != 11 {
+		t.Fatalf("expected all scope to attach all 11 tools, got len=%d mcp=%v sub=%v", len(allTools.Tools), allTools.IncludedMCP, allTools.IncludedSubagents)
 	}
 
 	// 8. Child subagent role still strips fs_patch (for explorer/verifier), subagents, and MCP even in "all".
@@ -430,8 +430,8 @@ func TestToolScopeLazyExposure(t *testing.T) {
 		Prompt:    "Inspect window and mcp",
 		WithMCP:   true,
 	}, mcpTools)
-	if exp.IncludedMCP || exp.IncludedSubagents || len(exp.Tools) != 4 {
-		t.Fatalf("expected explorer role to remain restricted to 4 read-only core tools, got len=%d", len(exp.Tools))
+	if exp.IncludedMCP || exp.IncludedSubagents || len(exp.Tools) != 5 {
+		t.Fatalf("expected explorer role to remain restricted to 5 read-only core tools, got len=%d", len(exp.Tools))
 	}
 
 	// 9. expose_mcp_tools = "never" suppresses MCP unless WithMCP=true; "always" includes MCP.

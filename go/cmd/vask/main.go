@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/term"
 
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
@@ -121,10 +122,12 @@ func runCLI(args []string) int {
 	afterSeq := rootFS.Int64("after-seq", 0, "Replay events after sequence number when attaching")
 	provider := rootFS.String("provider", "", "Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only|openai_compat)")
 	model := rootFS.String("model", "", "Model name override")
+	mode := rootFS.String("mode", "", "Execution mode: code|plan|architect|ask")
 	approval := rootFS.String("approval", "ask", "Approval mode: ask|auto")
 	withMCP := rootFS.Bool("with-mcp", false, "Attach configured MCP tool schemas on every turn (bypass lazy core_tools_first scoping)")
 	toolScope := rootFS.String("tool-scope", "", "Tool schema exposure scope: core_tools_first|core|all")
 	title := rootFS.String("title", "", "Optional title when creating a new session")
+	quiet := rootFS.Bool("quiet", false, "Suppress headless progress messages on stderr")
 
 	rootFS.Usage = printRootUsage
 
@@ -166,6 +169,12 @@ func runCLI(args []string) int {
 			return runModelsCmd(opts, rest[1:])
 		case "mcp":
 			return runMCPCmd(opts, rest[1:])
+		case "pack":
+			return runPackCmd(opts, rest[1:])
+		case "run":
+			return runRunCmd(opts, rest[1:])
+		case "index":
+			return runIndexCmd(opts, rest[1:])
 		case "diff":
 			return runDiffCmd(opts, rest[1:])
 		case "rewind":
@@ -206,13 +215,44 @@ func runCLI(args []string) int {
 			HasProvider:  opts.setFlags["provider"],
 			Model:        *model,
 			HasModel:     opts.setFlags["model"],
+			Mode:         *mode,
+			HasMode:      opts.setFlags["mode"],
 			Approval:     *approval,
 			HasApproval:  opts.setFlags["approval"],
 			WithMCP:      *withMCP,
 			ToolScope:    *toolScope,
 			HasToolScope: opts.setFlags["tool-scope"],
 			Title:        *title,
+			Quiet:        *quiet,
 		})
+	}
+
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		stdinText, truncated, serr := readBoundedStdinUTF8(os.Stdin, maxHeadlessStdinBytes)
+		if serr == nil && strings.TrimSpace(stdinText) != "" {
+			if truncated {
+				stdinText += "\n\n[stdin truncated at 256 KiB]"
+			}
+			return runHeadless(opts, headlessConfig{
+				Prompt:       stdinText,
+				StdinLoaded:  true,
+				OutputFormat: *outputFormat,
+				SessionID:    *sessionID,
+				Provider:     *provider,
+				HasProvider:  opts.setFlags["provider"],
+				Model:        *model,
+				HasModel:     opts.setFlags["model"],
+				Mode:         *mode,
+				HasMode:      opts.setFlags["mode"],
+				Approval:     *approval,
+				HasApproval:  opts.setFlags["approval"],
+				WithMCP:      *withMCP,
+				ToolScope:    *toolScope,
+				HasToolScope: opts.setFlags["tool-scope"],
+				Title:        *title,
+				Quiet:        *quiet,
+			})
+		}
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
@@ -222,6 +262,8 @@ func runCLI(args []string) int {
 		HasProvider:  opts.setFlags["provider"],
 		Model:        *model,
 		HasModel:     opts.setFlags["model"],
+		Mode:         *mode,
+		HasMode:      opts.setFlags["mode"],
 		Approval:     *approval,
 		HasApproval:  opts.setFlags["approval"],
 		WithMCP:      *withMCP,
@@ -238,6 +280,8 @@ type interactiveConfig struct {
 	HasProvider  bool
 	Model        string
 	HasModel     bool
+	Mode         string
+	HasMode      bool
 	Approval     string
 	HasApproval  bool
 	WithMCP      bool
@@ -258,6 +302,15 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		return 2
+	}
+
+	if cfg.HasMode {
+		wsCfg.Mode = cfg.Mode
+	}
+	effMode, ok := config.NormalizeMode(wsCfg.Mode)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "invalid --mode %q (expected code, plan, architect, or ask)\n", wsCfg.Mode)
 		return 2
 	}
 
@@ -303,6 +356,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 			WorkspaceRoot:   wsRoot,
 			ProviderProfile: profile,
 			Model:           modelName,
+			Mode:            effMode,
 			ApprovalPolicy:  approvalPolicy,
 			Title:           cfg.Title,
 		})
@@ -357,6 +411,9 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		if !cfg.HasProvider {
 			displayProfile = attachRes.ProviderProfile
 		}
+		if !cfg.HasMode && attachRes.Mode != "" {
+			effMode = attachRes.Mode
+		}
 		if !cfg.HasApproval && attachRes.ApprovalPolicy != "" {
 			approvalPolicy = attachRes.ApprovalPolicy
 		}
@@ -369,8 +426,10 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		Backend:         tui.NewClientBackend(c),
 		SessionID:       sessID,
 		WorkspaceRoot:   wsRoot,
+		ConfigDir:       opts.resolvedConfigDir(),
 		ProviderProfile: displayProfile,
 		Model:           displayModel,
+		Mode:            effMode,
 		ApprovalMode:    approvalPolicy,
 		WithMCP:         cfg.WithMCP,
 		ToolScope:       toolScopeOverride,
@@ -461,13 +520,16 @@ func printRootUsage() {
 
 Usage:
   vask [flags]                         Launch interactive Bubble Tea v2 TUI
-  vask -p "<prompt>" [flags]           Run a single headless turn and exit
+  vask -p "<prompt>" [flags]           Run a single headless turn (reads piped stdin automatically)
+  vask run <command> [args...]         Run a custom markdown prompt from ~/.config/vask/commands/
+  vask index [flags]                   Build or query the local SQLite FTS5 workspace index
   vask init [flags]                    Interactive setup wizard for cloud/local providers
   vask bench [flags]                   Benchmark TTFT, tool round-trip latency, and tok/s
   vask sessions [flags]                List persisted sessions
   vask attach <session-id> [flags]     Attach TUI to an existing session
   vask models [flags]                  List configured profiles and discovered local engines
-  vask mcp <list|reload|test|trust>    Manage MCP servers and workspace trust
+  vask mcp <list|reload|test|inspect|trust>  Manage, inspect, and trust MCP servers
+  vask pack <list|info|install>        Browse and install curated MCP + command packs
   vask diff <session-id> [flags]       Show unified diff of session workspace edits
   vask rewind <session-id> [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
@@ -486,12 +548,14 @@ Common Flags:
   --gemini-base-url <url>     Base URL for native Gemini provider
   --provider <name>           Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only)
   --model <name>              Model name override
+  --mode <mode>               Agent mode: code|plan|architect|ask (default: code)
   --approval <ask|auto>       Approval policy (default: ask)
   --with-mcp                  Attach configured MCP tool schemas on every turn
   --tool-scope <mode>         Tool schema scope: core_tools_first|core|all
   --session <id>              Attach to an existing session ID
   --after-seq <N>             Replay events after sequence number N
   --output-format <fmt>       Headless output format: text|json|ndjson
+  --quiet                     Suppress progress messages on stderr in text mode
   --no-autostart              Fail if vaskd is not already running
   --allow-degraded-sandbox    Allow degraded sandbox when Landlock/seccomp is absent
   --version                   Print version and exit

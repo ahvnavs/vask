@@ -68,6 +68,7 @@ type SessionCreateParams struct {
 	WorkspaceRoot   string `json:"workspaceRoot"`
 	ProviderProfile string `json:"providerProfile,omitempty"`
 	Model           string `json:"model,omitempty"`
+	Mode            string `json:"mode,omitempty"`
 	ApprovalPolicy  string `json:"approvalPolicy,omitempty"`
 	Title           string `json:"title,omitempty"`
 }
@@ -79,6 +80,7 @@ type SessionCreateResult struct {
 	LastSeq         int64  `json:"lastSeq"`
 	ProviderProfile string `json:"providerProfile,omitempty"`
 	Model           string `json:"model,omitempty"`
+	Mode            string `json:"mode,omitempty"`
 	ApprovalPolicy  string `json:"approvalPolicy,omitempty"`
 }
 
@@ -143,6 +145,7 @@ type SessionAttachResult struct {
 	PendingApprovals []PendingApprovalSummary `json:"pendingApprovals"`
 	ProviderProfile  string                   `json:"providerProfile,omitempty"`
 	Model            string                   `json:"model,omitempty"`
+	Mode             string                   `json:"mode,omitempty"`
 	ApprovalPolicy   string                   `json:"approvalPolicy,omitempty"`
 }
 
@@ -180,6 +183,7 @@ type TurnSubmitParams struct {
 	Prompt        string           `json:"prompt"`
 	Attachments   []TurnAttachment `json:"attachments,omitempty"`
 	ModelOverride *string          `json:"modelOverride,omitempty"`
+	Mode          string           `json:"mode,omitempty"`
 	WithMCP       bool             `json:"withMcp,omitempty"`
 	ToolScope     string           `json:"toolScope,omitempty"`
 }
@@ -388,27 +392,66 @@ type MCPReloadParams struct {
 	WorkspaceRoot string `json:"workspaceRoot,omitempty"`
 }
 
+// MCPToolAnnotations describes optional MCP tool behavioral hints.
+type MCPToolAnnotations struct {
+	ReadOnlyHint    bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
 // MCPToolInfo describes a discovered MCP tool returned by `mcp.list` and `mcp.reload`.
 type MCPToolInfo struct {
-	Name         string `json:"name"`
-	OriginalName string `json:"originalName"`
-	Title        string `json:"title,omitempty"`
-	Description  string `json:"description,omitempty"`
-	Tier         int    `json:"tier"`
+	Name         string              `json:"name"`
+	OriginalName string              `json:"originalName"`
+	Title        string              `json:"title,omitempty"`
+	Description  string              `json:"description,omitempty"`
+	InputSchema  json.RawMessage     `json:"inputSchema,omitempty"`
+	Annotations  *MCPToolAnnotations `json:"annotations,omitempty"`
+	Tier         int                 `json:"tier"`
+}
+
+// MCPServerCapabilitiesInfo summarizes negotiated MCP server capabilities.
+type MCPServerCapabilitiesInfo struct {
+	Tools     bool `json:"tools,omitempty"`
+	Resources bool `json:"resources,omitempty"`
+	Prompts   bool `json:"prompts,omitempty"`
+	Logging   bool `json:"logging,omitempty"`
 }
 
 // MCPServerInfo describes a configured MCP server returned by `mcp.list` and `mcp.reload`.
 type MCPServerInfo struct {
-	Name            string        `json:"name"`
-	Transport       string        `json:"transport"`
-	Source          string        `json:"source"`
-	Enabled         bool          `json:"enabled"`
-	Trusted         bool          `json:"trusted"`
-	Status          string        `json:"status"`
-	ProtocolVersion string        `json:"protocolVersion,omitempty"`
-	LastError       string        `json:"lastError,omitempty"`
-	UntrustedReason string        `json:"untrustedReason,omitempty"`
-	Tools           []MCPToolInfo `json:"tools"`
+	Name            string                     `json:"name"`
+	Transport       string                     `json:"transport"`
+	Source          string                     `json:"source"`
+	Enabled         bool                       `json:"enabled"`
+	Trusted         bool                       `json:"trusted"`
+	Status          string                     `json:"status"`
+	ProtocolVersion string                     `json:"protocolVersion,omitempty"`
+	ServerTitle     string                     `json:"serverTitle,omitempty"`
+	ServerVersion   string                     `json:"serverVersion,omitempty"`
+	Capabilities    *MCPServerCapabilitiesInfo `json:"capabilities,omitempty"`
+	LastError       string                     `json:"lastError,omitempty"`
+	UntrustedReason string                     `json:"untrustedReason,omitempty"`
+	Tools           []MCPToolInfo              `json:"tools"`
+}
+
+// MCPCallParams is the params payload for `mcp.call` (inspector invocation).
+type MCPCallParams struct {
+	Server        string          `json:"server"`
+	Tool          string          `json:"tool"`
+	Args          json.RawMessage `json:"args,omitempty"`
+	WorkspaceRoot string          `json:"workspaceRoot,omitempty"`
+}
+
+// MCPCallResult is the result payload for `mcp.call`.
+type MCPCallResult struct {
+	Server  string          `json:"server"`
+	Tool    string          `json:"tool"`
+	OK      bool            `json:"ok"`
+	IsError bool            `json:"isError"`
+	Summary string          `json:"summary"`
+	Output  json.RawMessage `json:"output"`
 }
 
 // MarshalJSON ensures nil Tools serializes as `[]`.
@@ -615,4 +658,59 @@ type ScheduleRunNowResult struct {
 	ScheduleID string `json:"scheduleId"`
 	SessionID  string `json:"sessionId"`
 	TurnID     string `json:"turnId"`
+}
+
+// WorkspaceIndexParams is the params payload for `workspace.index`.
+type WorkspaceIndexParams struct {
+	WorkspaceRoot string `json:"workspaceRoot"`
+	Force         bool   `json:"force,omitempty"`
+}
+
+// WorkspaceIndexResult is the result payload for `workspace.index`.
+type WorkspaceIndexResult struct {
+	WorkspaceRoot   string `json:"workspaceRoot"`
+	FilesIndexed    int    `json:"filesIndexed"`
+	FilesUnchanged  int    `json:"filesUnchanged"`
+	FilesRemoved    int    `json:"filesRemoved"`
+	ChunksIndexed   int    `json:"chunksIndexed"`
+	SkippedFiles    int    `json:"skippedFiles"`
+	DurationMs      int64  `json:"durationMs"`
+	IndexedAtUnixMs int64  `json:"indexedAtUnixMs"`
+}
+
+// WorkspaceRAGSearchParams is the params payload for `workspace.rag_search`.
+type WorkspaceRAGSearchParams struct {
+	WorkspaceRoot string `json:"workspaceRoot"`
+	Query         string `json:"query"`
+	PathPrefix    string `json:"pathPrefix,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+}
+
+// WorkspaceRAGHit describes a single FTS5 snippet match from the workspace index.
+type WorkspaceRAGHit struct {
+	Path      string  `json:"path"`
+	StartLine int     `json:"startLine"`
+	EndLine   int     `json:"endLine"`
+	Language  string  `json:"language"`
+	Score     float64 `json:"score"`
+	Snippet   string  `json:"snippet"`
+	Content   string  `json:"content"`
+}
+
+// WorkspaceRAGSearchResult is the result payload for `workspace.rag_search`.
+type WorkspaceRAGSearchResult struct {
+	WorkspaceRoot string            `json:"workspaceRoot"`
+	Query         string            `json:"query"`
+	AutoIndexed   bool              `json:"autoIndexed,omitempty"`
+	Hits          []WorkspaceRAGHit `json:"hits"`
+}
+
+// MarshalJSON ensures nil Hits serializes as `[]`.
+func (r WorkspaceRAGSearchResult) MarshalJSON() ([]byte, error) {
+	type alias WorkspaceRAGSearchResult
+	out := alias(r)
+	if out.Hits == nil {
+		out.Hits = []WorkspaceRAGHit{}
+	}
+	return json.Marshal(out)
 }

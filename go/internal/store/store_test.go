@@ -33,8 +33,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(versions) != 3 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 {
-		t.Fatalf("applied migrations = %v, want [1 2 3]", versions)
+	if len(versions) != 4 || versions[0] != 1 || versions[1] != 2 || versions[2] != 3 || versions[3] != 4 {
+		t.Fatalf("applied migrations = %v, want [1 2 3 4]", versions)
 	}
 
 	sess, err := s.CreateSession(ctx, CreateSessionParams{
@@ -79,8 +79,8 @@ func TestStoreMigrationsWALAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations after reopen: %v", err)
 	}
-	if len(versions2) != 3 || versions2[0] != 1 || versions2[1] != 2 || versions2[2] != 3 {
-		t.Fatalf("applied migrations after reopen = %v, want [1 2 3]", versions2)
+	if len(versions2) != 4 || versions2[0] != 1 || versions2[1] != 2 || versions2[2] != 3 || versions2[3] != 4 {
+		t.Fatalf("applied migrations after reopen = %v, want [1 2 3 4]", versions2)
 	}
 }
 

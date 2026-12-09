@@ -43,6 +43,11 @@ func BuiltinTools() []llm.ToolDefinition {
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"mode":{"type":"string","enum":["regex","literal"]},"glob":{"type":"string"},"caseSensitive":{"type":"boolean"},"maxResults":{"type":"integer"},"includeHidden":{"type":"boolean"}},"required":["query"]}`),
 		},
 		{
+			Name:        "fs_rag_search",
+			Description: "Search indexed workspace code and docs using SQLite FTS5 BM25 ranking.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"pathPrefix":{"type":"string","description":"Optional relative directory/file prefix"},"limit":{"type":"integer","description":"Max snippets (default 8, max 20)"}},"required":["query"]}`),
+		},
+		{
 			Name:        "fs_patch",
 			Description: "Create, replace hunks in, rename, or delete workspace files atomically.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"dryRun":{"type":"boolean"},"operations":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["create","replace","delete","rename"]},"path":{"type":"string"},"newPath":{"type":"string"},"expectedSha256":{"type":"string"},"content":{"type":"string"},"hunks":{"type":"array","items":{"type":"object","properties":{"oldStart":{"type":"integer"},"oldLines":{"type":"integer"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldStart","oldLines","oldText","newText"]}}},"required":["op","path"]}}},"required":["operations"]}`),
@@ -79,6 +84,7 @@ func SubagentTools() []llm.ToolDefinition {
 // ToolSelectionOptions controls which optional tool groups (subagents, MCP servers)
 // are attached to an LLM request alongside the 5 core workspace tools.
 type ToolSelectionOptions struct {
+	Mode            string // "code" (default), "plan", "architect", or "ask"
 	Role            string
 	ToolScope       string // "core_tools_first" (default), "core", or "all"
 	ExposeMCPTools  string // "auto" (default), "always", or "never"
@@ -121,6 +127,18 @@ func MergeToolsForRole(role string, mcpTools []mcpclient.DiscoveredTool) []llm.T
 // "core_tools_first" (or omitted when tool_scope is "core") unless explicitly requested or used.
 func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.DiscoveredTool) ToolSelectionResult {
 	builtins := BuiltinTools()
+	if config.IsReadOnlyMode(opts.Mode) {
+		filtered := make([]llm.ToolDefinition, 0, 4)
+		for _, t := range builtins {
+			if isReadOnlyModeTool(t.Name) {
+				filtered = append(filtered, t)
+			}
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			return filtered[i].Name < filtered[j].Name
+		})
+		return ToolSelectionResult{Tools: filtered}
+	}
 	if opts.Role != "" {
 		var filtered []llm.ToolDefinition
 		for _, t := range builtins {
@@ -718,6 +736,31 @@ func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSan
 			SandboxProfile: "read_only",
 			Summary:        "Search workspace for " + p.Query,
 		}
+	case "fs_rag_search":
+		var p struct {
+			Query      string `json:"query"`
+			PathPrefix string `json:"pathPrefix"`
+			Limit      int    `json:"limit"`
+		}
+		if err := json.Unmarshal(rawArgs, &p); err != nil {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Search workspace RAG index (invalid arguments)",
+				InvalidReason: err.Error(),
+			}
+		}
+		if strings.TrimSpace(p.Query) == "" {
+			return ToolClassification{
+				Tier:          TierReadOnly,
+				Summary:       "Search workspace RAG index (missing query)",
+				InvalidReason: "fs_rag_search requires non-empty query",
+			}
+		}
+		return ToolClassification{
+			Tier:           TierReadOnly,
+			SandboxProfile: "read_only",
+			Summary:        "RAG search for " + p.Query,
+		}
 	case "fs_patch":
 		var p fsPatchArgs
 		if err := json.Unmarshal(rawArgs, &p); err != nil {
@@ -871,6 +914,29 @@ func ClassifyToolCall(toolName string, rawArgs json.RawMessage, allowDegradedSan
 			InvalidReason: "unknown tool " + toolName,
 		}
 	}
+}
+
+// isReadOnlyModeTool reports whether toolName is permitted in strictly read-only agent modes
+// (plan, architect, ask).
+func isReadOnlyModeTool(toolName string) bool {
+	switch toolName {
+	case "fs_list", "fs_read", "fs_search", "fs_rag_search":
+		return true
+	default:
+		return false
+	}
+}
+
+// ClassifyToolCallForMode enforces both subagent role boundaries and session mode restrictions.
+// In read-only modes (plan, architect, ask), only fs_list, fs_read, fs_search, and fs_rag_search
+// are allowed; any write, exec, subagent, or external MCP tool is deterministically rejected.
+func ClassifyToolCallForMode(mode, role, toolName string, rawArgs json.RawMessage, allowDegradedSandbox bool) ToolClassification {
+	cls := ClassifyToolCallForRole(role, toolName, rawArgs, allowDegradedSandbox)
+	if config.IsReadOnlyMode(mode) && !isReadOnlyModeTool(toolName) {
+		cls.Tier = TierElevated
+		cls.InvalidReason = fmt.Sprintf("mode %q is strictly read-only and cannot invoke %s", mode, toolName)
+	}
+	return cls
 }
 
 // ClassifyToolCallForRole applies role-specific restrictions on top of ClassifyToolCall
@@ -1080,6 +1146,7 @@ var preservedStringArgFields = map[string]bool{
 	"newtext":        true,
 	"op":             true,
 	"query":          true,
+	"pathprefix":     true,
 	"pattern":        true,
 	"mode":           true,
 	"glob":           true,

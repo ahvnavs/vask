@@ -27,6 +27,7 @@ const (
 	entryError
 	entryUsage
 	entryNotice
+	entryDiff
 )
 
 type toolCardState struct {
@@ -55,6 +56,9 @@ type transcriptEntry struct {
 	Streamed   bool // tracks whether assistant entry received streaming deltas
 	Completed  bool
 	DurationMs int64
+	DiffSource string
+	DiffFiles  int
+	Truncated  bool
 }
 
 type usageInfo struct {
@@ -84,6 +88,16 @@ func (t *transcript) appendNotice(text string) {
 	t.entries = append(t.entries, &transcriptEntry{
 		Kind: entryNotice,
 		Text: text,
+	})
+}
+
+func (t *transcript) appendDiff(source string, files int, diffText string, truncated bool) {
+	t.entries = append(t.entries, &transcriptEntry{
+		Kind:       entryDiff,
+		Text:       diffText,
+		DiffSource: source,
+		DiffFiles:  files,
+		Truncated:  truncated,
 	})
 }
 
@@ -692,10 +706,45 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 
 		case entryNotice:
 			blocks = append(blocks, theme.SystemNotice.Width(width).Render("• "+e.Text))
+
+		case entryDiff:
+			blocks = append(blocks, renderUnifiedDiffCard(theme, e, cardWidth))
 		}
 	}
 
 	return strings.Join(blocks, "\n\n")
+}
+
+func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
+	header := theme.DiffHeader.Render(fmt.Sprintf("Workspace diff (%s, %d file(s))", e.DiffSource, e.DiffFiles))
+	rawLines := strings.Split(strings.TrimRight(e.Text, "\n"), "\n")
+	rendered := make([]string, 0, len(rawLines)+2)
+	rendered = append(rendered, header)
+	innerW := width - 4
+	if innerW < 16 {
+		innerW = 16
+	}
+	for _, line := range rawLines {
+		switch {
+		case strings.HasPrefix(line, "diff --git "),
+			strings.HasPrefix(line, "index "),
+			strings.HasPrefix(line, "--- "),
+			strings.HasPrefix(line, "+++ "):
+			rendered = append(rendered, theme.DiffHeader.Render(line))
+		case strings.HasPrefix(line, "@@"):
+			rendered = append(rendered, theme.DiffHunk.Render(line))
+		case strings.HasPrefix(line, "+"):
+			rendered = append(rendered, theme.DiffAdd.Width(innerW).Render(line))
+		case strings.HasPrefix(line, "-"):
+			rendered = append(rendered, theme.DiffDel.Width(innerW).Render(line))
+		default:
+			rendered = append(rendered, theme.DiffContext.Render(line))
+		}
+	}
+	if e.Truncated {
+		rendered = append(rendered, theme.SystemNotice.Render("... (diff truncated)"))
+	}
+	return theme.ToolCard.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rendered...))
 }
 
 func renderToolCard(theme Theme, tc *toolCardState, width int) string {

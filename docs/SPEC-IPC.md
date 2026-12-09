@@ -80,13 +80,24 @@ Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) pl
 - Params: `{ "workspaceRoot"?: string }`
 - Result: `{ "defaultProfile": string, "defaultModel": string, "ollamaBaseUrl": string, "ollamaReachable": boolean, "ollamaError"?: string, "profiles": [{ "name", "provider", "model", "baseUrl"?, "localOnly"?, "default"? }], "ollamaModels": [{ "name", "size"?, "modifiedAt"? }], "localEngines"?: [{ "name", "displayName", "baseUrl", "reachable", "models"?: string[], "error"?: string }] }`
 
-#### `mcp.list` / `mcp.reload` (Requests: Client -> Daemon)
-- `mcp.list`: Returns configured MCP servers, transport, trust state, connection status (`"connected" | "disconnected" | "error" | "untrusted" | "disabled"`), last error, and discovered tools (namespaced as `mcp__<server>__<tool>` with description and approval tier).
+#### `mcp.list` / `mcp.reload` / `mcp.call` (Requests: Client -> Daemon)
+- `mcp.list`: Returns configured MCP servers, transport, trust state, connection status (`"connected" | "disconnected" | "error" | "untrusted" | "disabled"`), negotiated capabilities, last error, and discovered tools (namespaced as `mcp__<server>__<tool>` with description, `inputSchema`, `annotations`, and approval tier).
   - Params: `{ "workspaceRoot"?: string }`
-  - Result: `{ "servers": [{ "name", "transport", "source": "user" | "workspace", "enabled": boolean, "trusted": boolean, "status", "protocolVersion"?, "lastError"?, "untrustedReason"?, "tools": [{ "name", "originalName", "title"?, "description"?, "tier": 0 | 1 | 2 }] }], "warnings"?: string[] }`
+  - Result: `{ "servers": [{ "name", "transport", "source": "user" | "workspace", "enabled": boolean, "trusted": boolean, "status", "protocolVersion"?, "serverTitle"?, "serverVersion"?, "capabilities"?: { "tools"?, "resources"?, "prompts"?, "logging"? }, "lastError"?, "untrustedReason"?, "tools": [{ "name", "originalName", "title"?, "description"?, "inputSchema"?, "annotations"?: { "readOnlyHint"?, "destructiveHint"?, "idempotentHint"?, "openWorldHint"? }, "tier": 0 | 1 | 2 }] }], "warnings"?: string[] }`
 - `mcp.reload`: Reloads MCP server configuration (`~/.config/vask/vask.toml`, workspace `.vask.toml`, and `trusted_mcp.json`) and reconnects cleanly without restarting `vaskd`.
   - Params: `{ "workspaceRoot"?: string }`
   - Result: `{ "reloaded": true, "servers": [...], "warnings"?: string[] }`
+- `mcp.call`: Executes a single tool directly on a connected, enabled, and trusted MCP server for inspector testing (`vask mcp inspect --call`).
+  - Params: `{ "server": string, "tool": string, "args"?: object, "workspaceRoot"?: string }`
+  - Result: `{ "server": string, "tool": string, "ok": boolean, "isError": boolean, "summary": string, "output": any }`
+
+#### `workspace.index` / `workspace.rag_search` (Requests: Client -> Daemon)
+- `workspace.index`: Scans workspace files safely through `vask-runner` (`fs.list` / `fs.read`, obeying path/symlink containment) and incrementally indexes chunks into the per-workspace SQLite FTS5 index.
+  - Params: `{ "workspaceRoot": string, "force"?: boolean }`
+  - Result: `{ "workspaceRoot": string, "filesIndexed": number, "filesUnchanged": number, "filesRemoved": number, "chunksIndexed": number, "skippedFiles": number, "durationMs": number, "indexedAtUnixMs": number }`
+- `workspace.rag_search`: Queries the local SQLite FTS5 workspace index (auto-indexing incrementally if empty) and returns ranked file snippets.
+  - Params: `{ "workspaceRoot": string, "query": string, "pathPrefix"?: string, "limit"?: number }`
+  - Result: `{ "workspaceRoot": string, "query": string, "autoIndexed"?: boolean, "hits": [{ "path": string, "startLine": number, "endLine": number, "language": string, "score": number, "snippet": string, "content": string }] }`
 
 #### `web.status` / `web.ensure` (Requests: Client -> Daemon)
 - `web.status`: Reports whether the embedded local Web UI HTTP/WebSocket gateway is active.
@@ -135,12 +146,13 @@ Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) pl
     "workspaceRoot": "/home/user/repo",
     "providerProfile": "coding",
     "model": "qwen2.5-coder:32b",
+    "mode": "code",
     "approvalPolicy": "tiered-default",
     "title": "Implement IPC tests"
   }
 }
 ```
-**Result:** `{ "sessionId": "ses_01J...", "status": "idle", "lastSeq": 1, "providerProfile"?: "coding", "model"?: "qwen2.5-coder:32b", "approvalPolicy"?: "ask" }`
+**Result:** `{ "sessionId": "ses_01J...", "status": "idle", "lastSeq": 1, "providerProfile"?: "coding", "model"?: "qwen2.5-coder:32b", "mode"?: "code", "approvalPolicy"?: "ask" }`
 
 #### `session.attach` (Request: Client -> Daemon)
 Attaches the client to a session for replay + live streaming.
@@ -193,12 +205,13 @@ Enqueues a user `Op` onto the session's actor queue.
       { "type": "file_ref", "path": "go/internal/config/parser.go" }
     ],
     "modelOverride": null,
+    "mode": "code",
     "withMcp": false,
     "toolScope": "core_tools_first"
   }
 }
 ```
-Optional fields: `"withMcp"` (force-attach configured MCP tool schemas for this turn) and `"toolScope"` (`"core_tools_first" | "core" | "all"`).
+Optional fields: `"mode"` (`"code" | "plan" | "architect" | "ask"`; read-only modes strictly restrict tools to `fs_list`, `fs_read`, `fs_search`, and `fs_rag_search`), `"withMcp"` (force-attach configured MCP tool schemas for this turn), and `"toolScope"` (`"core_tools_first" | "core" | "all"`).
 **Result:** `{ "accepted": true, "opId": "op_01J...", "turnId": "trn_01J...", "queuedDepth": 1 }`
 
 #### `turn.cancel` (`turn.interrupt`) (Request: Client -> Daemon)

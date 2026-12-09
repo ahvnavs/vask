@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"image/color"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -820,5 +822,125 @@ func TestModelStepStartedSpinnerAndMCPToggle(t *testing.T) {
 	defer fb.mu.Unlock()
 	if len(fb.submitted) != 2 || !fb.submitted[0].WithMCP || fb.submitted[1].WithMCP {
 		t.Fatalf("unexpected TurnSubmit WithMCP sequence: %+v", fb.submitted)
+	}
+}
+
+func TestModelV07ModesHelpOverlayAtCompletionAndCustomCommands(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	wsDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "src", "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, ".vask", "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "commands", "explain.md"), []byte("---\ndescription: Explain code\nmode: ask\n---\nExplain cleanly:\n{{input}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".vask", "commands", "ws-edit.md"), []byte("---\ndescription: Try code mode\nmode: code\n---\nEdit:\n{{input}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := newFakeBackend()
+	m := NewModel(Options{
+		Backend:         fb,
+		SessionID:       "ses_01V07TEST",
+		WorkspaceRoot:   wsDir,
+		ConfigDir:       cfgDir,
+		ProviderProfile: "coding",
+		Model:           "qwen2.5-coder:32b",
+		Mode:            "code",
+		ApprovalMode:    "ask",
+		RunnerReady:     true,
+		LandlockABI:     5,
+	})
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 38})
+
+	// Simulate async init completions (MCP count + workspace files + custom commands).
+	m = updateModel(t, m, MCPCountLoadedMsg{Count: 1})
+	m = updateModel(t, m, WorkspaceFilesLoadedMsg{Files: []string{"src/", "src/main.go"}})
+	m = updateModel(t, m, loadCustomCommandsCmd(cfgDir, wsDir)())
+	// Refresh header pills: mcp:1 and mode:code must appear.
+	hdrView := stripANSI(m.View().Content)
+	if !strings.Contains(hdrView, "mode:code") || !strings.Contains(hdrView, "mcp:1") {
+		t.Fatalf("expected mode:code and mcp:1 in status header, got:\n%s", hdrView)
+	}
+
+	// /mode plan switches mode pill to mode:plan (ro).
+	m.ta.SetValue("/mode plan")
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.mode != "plan" {
+		t.Fatalf("expected mode=plan, got %q", m.mode)
+	}
+	if !strings.Contains(stripANSI(m.View().Content), "mode:plan (ro)") {
+		t.Fatalf("expected mode:plan (ro) pill in header")
+	}
+
+	// /help opens interactive overlay and Esc closes it.
+	m.ta.SetValue("/help")
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.showHelpOverlay {
+		t.Fatal("expected /help to open interactive help overlay")
+	}
+	helpView := stripANSI(m.View().Content)
+	if !strings.Contains(helpView, "vask Interactive Reference") || !strings.Contains(helpView, "/explain") {
+		t.Fatalf("expected interactive help overlay with /explain custom command, got:\n%s", helpView)
+	}
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.showHelpOverlay {
+		t.Fatal("expected Esc to close help overlay")
+	}
+
+	// @file Tab completion in composer completes @src/m -> @src/main.go.
+	m.ta.SetValue("Check @src/m")
+	m.ta.MoveToEnd()
+	m.refreshAtSuggestions()
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if !strings.Contains(m.ta.Value(), "@src/main.go") {
+		t.Fatalf("expected Tab to complete @src/main.go, got %q", m.ta.Value())
+	}
+
+	// Custom slash command /explain expands {{input}} and propagates frontmatter mode="ask".
+	m.ta.SetValue("/explain @src/main.go")
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected submitTurnCmd from /explain")
+	}
+	m = updateModel(t, m, cmd())
+
+	fb.mu.Lock()
+	submitted := append([]ipc.TurnSubmitParams(nil), fb.submitted...)
+	fb.mu.Unlock()
+	if len(submitted) != 1 || submitted[0].Mode != "ask" || !strings.Contains(submitted[0].Prompt, "Explain cleanly:\n@src/main.go") {
+		t.Fatalf("unexpected custom command submission: %+v", submitted)
+	}
+
+	// Workspace custom command requesting mode=code must NOT escalate out of read-only /mode plan.
+	m.ta.SetValue("/ws-edit test")
+	updatedEsc, escCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updatedEsc.(Model)
+	if escCmd == nil {
+		t.Fatal("expected submitTurnCmd from /ws-edit")
+	}
+	m = updateModel(t, m, escCmd())
+	fb.mu.Lock()
+	lastEsc := fb.submitted[len(fb.submitted)-1]
+	fb.mu.Unlock()
+	if lastEsc.Mode != "plan" {
+		t.Fatalf("SECURITY VIOLATION: workspace custom command escalated mode from plan to %q", lastEsc.Mode)
+	}
+
+	// turn.completed updates latency ms pill in header.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_1", "turn.completed", map[string]any{"durationMs": 321, "finalText": "done"})})
+	if !strings.Contains(stripANSI(m.View().Content), "321ms") {
+		t.Fatalf("expected 321ms latency in header after turn.completed")
 	}
 }

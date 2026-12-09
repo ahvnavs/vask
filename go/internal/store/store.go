@@ -49,6 +49,7 @@ type Session struct {
 	WorkspaceRoot   string  `json:"workspaceRoot"`
 	ProviderProfile string  `json:"providerProfile"`
 	Model           string  `json:"model"`
+	Mode            string  `json:"mode"`
 	ApprovalPolicy  string  `json:"approvalPolicy"`
 	UserConfigOnly  bool    `json:"userConfigOnly,omitempty"`
 	Status          string  `json:"status"`
@@ -111,6 +112,7 @@ type CreateSessionParams struct {
 	WorkspaceRoot   string
 	ProviderProfile string
 	Model           string
+	Mode            string
 	ApprovalPolicy  string
 	UserConfigOnly  bool
 }
@@ -459,6 +461,9 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 	if params.ProviderProfile == "" {
 		params.ProviderProfile = "coding"
 	}
+	if params.Mode == "" {
+		params.Mode = "code"
+	}
 	if params.ApprovalPolicy == "" {
 		params.ApprovalPolicy = "tiered-default"
 	}
@@ -481,14 +486,15 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO sessions (
-			session_id, title, workspace_root, provider_profile, model,
+			session_id, title, workspace_root, provider_profile, model, mode,
 			approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', NULL, 1, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', NULL, 1, ?, ?)`,
 		params.SessionID,
 		params.Title,
 		params.WorkspaceRoot,
 		params.ProviderProfile,
 		params.Model,
+		params.Mode,
 		params.ApprovalPolicy,
 		boolToInt(params.UserConfigOnly),
 		now,
@@ -517,6 +523,7 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 		WorkspaceRoot:   params.WorkspaceRoot,
 		ProviderProfile: params.ProviderProfile,
 		Model:           params.Model,
+		Mode:            params.Mode,
 		ApprovalPolicy:  params.ApprovalPolicy,
 		UserConfigOnly:  params.UserConfigOnly,
 		Status:          "idle",
@@ -529,7 +536,7 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 // GetSession returns metadata for a single session.
 func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, error) {
 	row := s.readerDB.QueryRowContext(ctx, `
-		SELECT session_id, title, workspace_root, provider_profile, model,
+		SELECT session_id, title, workspace_root, provider_profile, model, mode,
 		       approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
 		FROM sessions WHERE session_id = ?`, sessionID)
 
@@ -542,6 +549,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (*Session, err
 		&sess.WorkspaceRoot,
 		&sess.ProviderProfile,
 		&sess.Model,
+		&sess.Mode,
 		&sess.ApprovalPolicy,
 		&userCfgOnly,
 		&sess.Status,
@@ -570,7 +578,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 		limit = 50
 	}
 	query := `
-		SELECT session_id, title, workspace_root, provider_profile, model,
+		SELECT session_id, title, workspace_root, provider_profile, model, mode,
 		       approval_policy, user_config_only, status, active_turn_id, last_seq, created_at_unix_ms, updated_at_unix_ms
 		FROM sessions`
 	var args []any
@@ -598,6 +606,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, statusFilter string
 			&sess.WorkspaceRoot,
 			&sess.ProviderProfile,
 			&sess.Model,
+			&sess.Mode,
 			&sess.ApprovalPolicy,
 			&userCfgOnly,
 			&sess.Status,

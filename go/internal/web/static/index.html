@@ -98,8 +98,14 @@
       </section>
 
       <form id="composer-form" class="composer">
-        <textarea id="prompt-input" rows="3" placeholder="Ask vask... (Enter to send, Shift+Enter for newline)"></textarea>
+        <textarea id="prompt-input" rows="3" placeholder="Ask vask... Use @file or @dir/ for context (Enter to send, Shift+Enter for newline)"></textarea>
         <div class="composer-actions">
+          <select id="mode-select" title="Agent mode">
+            <option value="code">mode: code</option>
+            <option value="plan">mode: plan (ro)</option>
+            <option value="architect">mode: architect (ro)</option>
+            <option value="ask">mode: ask (ro)</option>
+          </select>
           <button id="cancel-turn-btn" type="button" class="btn btn-danger btn-sm" disabled>Cancel</button>
           <button id="send-turn-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
         </div>

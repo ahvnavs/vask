@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/store"
@@ -108,6 +109,44 @@ func extractTurnsFromTimeline(timeline []store.Event) []turnSpan {
 		turns = append(turns, *cur)
 	}
 	return turns
+}
+
+func modeSystemPrompt(mode string) string {
+	norm, ok := config.NormalizeMode(mode)
+	if !ok {
+		return ""
+	}
+	switch norm {
+	case config.ModePlan:
+		return "ACTIVE MODE: PLAN (READ-ONLY). Only read-only workspace tools (fs_list, fs_read, fs_search, fs_rag_search) are permitted. Analyze the codebase and produce a clear, step-by-step plan without modifying files or running commands."
+	case config.ModeArchitect:
+		return "ACTIVE MODE: ARCHITECT (READ-ONLY). Only read-only workspace tools (fs_list, fs_read, fs_search, fs_rag_search) are permitted. Focus on system architecture, module boundaries, trade-offs, and design review without modifying files or running commands."
+	case config.ModeAsk:
+		return "ACTIVE MODE: ASK (READ-ONLY). Only read-only workspace tools (fs_list, fs_read, fs_search, fs_rag_search) are permitted. Answer questions concisely with exact file references without modifying files."
+	default:
+		return ""
+	}
+}
+
+func appendTurnContextToLastUserMessage(messages []llm.Message, extraContext string) []llm.Message {
+	trimmed := strings.TrimSpace(extraContext)
+	if trimmed == "" {
+		return messages
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == llm.RoleUser {
+			cloned := append([]llm.Message(nil), messages...)
+			parts := append([]llm.Part(nil), cloned[i].Parts...)
+			if len(parts) > 0 && parts[len(parts)-1].Kind == llm.PartText {
+				parts[len(parts)-1].Text += "\n\n" + trimmed
+			} else {
+				parts = append(parts, llm.Part{Kind: llm.PartText, Text: trimmed})
+			}
+			cloned[i].Parts = parts
+			return cloned
+		}
+	}
+	return messages
 }
 
 func buildConversationHistory(workspaceRoot, agentsInstructions string, events []store.Event, extraSystem ...string) []llm.Message {

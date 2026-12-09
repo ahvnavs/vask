@@ -50,6 +50,7 @@ type ProfileConfig struct {
 type Config struct {
 	Provider          string
 	Model             string
+	Mode              string
 	ApprovalMode      string
 	ToolScope         string
 	ExposeMCPTools    string
@@ -63,9 +64,12 @@ type Config struct {
 	Profiles          map[string]ProfileConfig
 	MCPServers        map[string]MCPServerConfig
 	MCPWarnings       []string
+	Hooks             HooksConfig
+	HookWarnings      []string
 
 	ExplicitProvider bool
 	ExplicitModel    bool
+	ExplicitMode     bool
 	ExplicitApproval bool
 }
 
@@ -76,6 +80,9 @@ type CLIOverrides struct {
 
 	Model    string
 	HasModel bool
+
+	Mode    string
+	HasMode bool
 
 	ApprovalMode    string
 	HasApprovalMode bool
@@ -149,6 +156,7 @@ func DefaultConfig() Config {
 	}
 	return Config{
 		Provider:          DefaultProvider,
+		Mode:              ModeCode,
 		ApprovalMode:      DefaultApprovalMode,
 		ToolScope:         DefaultToolScope,
 		ExposeMCPTools:    DefaultExposeMCPTools,
@@ -166,6 +174,7 @@ type rawTOMLConfig struct {
 	DefaultProvider            string                   `toml:"default_provider"`
 	Model                      string                   `toml:"model"`
 	DefaultModel               string                   `toml:"default_model"`
+	Mode                       string                   `toml:"mode"`
 	ApprovalMode               string                   `toml:"approval_mode"`
 	Approval                   string                   `toml:"approval"`
 	ToolScope                  string                   `toml:"tool_scope"`
@@ -182,6 +191,8 @@ type rawTOMLConfig struct {
 	Profiles                   map[string]ProfileConfig `toml:"profiles"`
 	MCPServers                 []rawMCPServerConfig     `toml:"mcp_servers"`
 	MCP                        rawMCPBlock              `toml:"mcp"`
+	Hooks                      rawHooksBlock            `toml:"hooks"`
+	PostPatch                  []rawPostPatchHook       `toml:"post_patch"`
 }
 
 // Load resolves configuration with precedence:
@@ -235,6 +246,10 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		cfg.Model = strings.TrimSpace(cli.Model)
 		cfg.ExplicitModel = true
 	}
+	if cli.HasMode && strings.TrimSpace(cli.Mode) != "" {
+		cfg.Mode = strings.TrimSpace(cli.Mode)
+		cfg.ExplicitMode = true
+	}
 	if cli.HasApprovalMode && strings.TrimSpace(cli.ApprovalMode) != "" {
 		cfg.ApprovalMode = strings.TrimSpace(cli.ApprovalMode)
 		cfg.ExplicitApproval = true
@@ -258,6 +273,11 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 		cfg.WebAllowRemote = cli.WebAllowRemote
 	}
 
+	if normMode, ok := NormalizeMode(cfg.Mode); !ok {
+		return Config{}, fmt.Errorf("invalid mode %q (expected code, plan, architect, or ask)", cfg.Mode)
+	} else {
+		cfg.Mode = normMode
+	}
 	if normApproval, ok := normalizeApproval(cfg.ApprovalMode); !ok {
 		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
 	} else {
@@ -329,6 +349,11 @@ func validateUserTOMLBytes(rawBytes []byte) (Config, error) {
 	if err := mergeTOMLBytes(&cfg, rawBytes, "", false); err != nil {
 		return Config{}, err
 	}
+	if normMode, ok := NormalizeMode(cfg.Mode); !ok {
+		return Config{}, fmt.Errorf("invalid mode %q (expected code, plan, architect, or ask)", cfg.Mode)
+	} else {
+		cfg.Mode = normMode
+	}
 	normApproval, ok := normalizeApproval(cfg.ApprovalMode)
 	if !ok {
 		return Config{}, fmt.Errorf("invalid approval_mode %q (expected ask or auto)", cfg.ApprovalMode)
@@ -370,6 +395,10 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 	if meta.IsDefined("model") {
 		cfg.Model = strings.TrimSpace(raw.Model)
 		cfg.ExplicitModel = true
+	}
+	if meta.IsDefined("mode") {
+		cfg.Mode = strings.TrimSpace(raw.Mode)
+		cfg.ExplicitMode = true
 	}
 
 	if meta.IsDefined("approval") {
@@ -522,6 +551,23 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 	for _, k := range mcpNames {
 		if err := addMCP(k, raw.MCP.Servers[k]); err != nil {
 			return err
+		}
+	}
+
+	rawHooks := make([]rawPostPatchHook, 0, len(raw.Hooks.PostPatch)+len(raw.PostPatch))
+	rawHooks = append(rawHooks, raw.Hooks.PostPatch...)
+	rawHooks = append(rawHooks, raw.PostPatch...)
+	if len(rawHooks) > 0 || meta.IsDefined("hooks") || meta.IsDefined("post_patch") {
+		if isWorkspace {
+			cfg.HookWarnings = append(cfg.HookWarnings, "workspace .vask.toml attempted to register lifecycle hooks; ignored (hooks are allowed only in user ~/.config/vask/vask.toml)")
+		} else {
+			for i, rh := range rawHooks {
+				h, err := normalizePostPatchHook(rh, i)
+				if err != nil {
+					return err
+				}
+				cfg.Hooks.PostPatch = append(cfg.Hooks.PostPatch, h)
+			}
 		}
 	}
 

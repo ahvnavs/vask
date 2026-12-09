@@ -578,7 +578,7 @@ timeout_ms = 10000
 	if err := json.Unmarshal(stepEv1.Payload, &sp1); err != nil {
 		t.Fatalf("unmarshal step.started: %v", err)
 	}
-	if sp1.Step != 1 || sp1.Model != "llama3.2:latest" || sp1.ToolCount != 5 || sp1.WithMCP || sp1.WithSubagents {
+	if sp1.Step != 1 || sp1.Model != "llama3.2:latest" || sp1.ToolCount != 6 || sp1.WithMCP || sp1.WithSubagents {
 		t.Fatalf("unexpected step.started payload for plain coding prompt: %+v", sp1)
 	}
 
@@ -602,8 +602,8 @@ timeout_ms = 10000
 		WithMCP   bool `json:"withMcp"`
 	}
 	_ = json.Unmarshal(stepEv2.Payload, &sp2)
-	if sp2.ToolCount != 11 || !sp2.WithMCP {
-		t.Fatalf("expected 11 tools with WithMCP=true, got %+v", sp2)
+	if sp2.ToolCount != 12 || !sp2.WithMCP {
+		t.Fatalf("expected 12 tools with WithMCP=true, got %+v", sp2)
 	}
 	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
 		return e.TurnID == t2.TurnID && e.Type == "turn.completed"
@@ -625,8 +625,8 @@ timeout_ms = 10000
 		WithSubagents bool `json:"withSubagents"`
 	}
 	_ = json.Unmarshal(stepEv3.Payload, &sp3)
-	if sp3.ToolCount != 14 || !sp3.WithMCP || !sp3.WithSubagents {
-		t.Fatalf("expected 14 tools with ToolScope=all, got %+v", sp3)
+	if sp3.ToolCount != 15 || !sp3.WithMCP || !sp3.WithSubagents {
+		t.Fatalf("expected 15 tools with ToolScope=all, got %+v", sp3)
 	}
 	c.waitEvent(t, 5*time.Second, func(e ipc.EventEmittedParams) bool {
 		return e.TurnID == t3.TurnID && e.Type == "turn.completed"

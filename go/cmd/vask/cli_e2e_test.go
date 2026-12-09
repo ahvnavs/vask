@@ -1291,3 +1291,194 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS + Landlock/seccomp E2E test requires Linux")
+	}
+
+	vaskBin, vaskdBin, runnerBin := buildTestBinaries(t)
+
+	var (
+		mu             sync.Mutex
+		capturedBodies []string
+	)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		capturedBodies = append(capturedBodies, string(raw))
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"feat(cli): pipe and rag support\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer mockLLM.Close()
+
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-inspector", Version: "0.7.0"}, nil)
+	mcp.AddTool(mcpSrv, &mcp.Tool{
+		Name:        "sum_pair",
+		Description: "Add two numbers",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
+		A int `json:"a"`
+		B int `json:"b"`
+	}) (*mcp.CallToolResult, map[string]any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("%d", in.A+in.B)}},
+		}, map[string]any{"sum": in.A + in.B}, nil
+	})
+	mcpHTTP := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server { return mcpSrv }, nil))
+	defer mcpHTTP.Close()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	cfgDir := filepath.Join(tmp, "cfg")
+	dataDir := filepath.Join(tmp, "data")
+	stateDir := filepath.Join(tmp, "state")
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+
+	for _, d := range []string{wsDir, cfgDir, dataDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "router.go"), []byte("package main\n// HandleUnixPipe ingests bounded UTF-8 stdin.\nfunc HandleUnixPipe() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.UpsertUserMCPServer(cfgDir, config.MCPServerConfig{
+		Name:      "calc",
+		Transport: config.MCPTransportStreamableHTTP,
+		Enabled:   true,
+		URL:       mcpHTTP.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	baseEnv := append(os.Environ(),
+		"XDG_STATE_HOME="+stateDir,
+		"VASKD_BIN="+vaskdBin,
+		"VASK_RUNNER_BIN="+runnerBin,
+		"VASK_OPENAI_BASE_URL="+mockLLM.URL,
+	)
+	runVask := func(stdinData string, args ...string) (string, string, error) {
+		cmd := exec.Command(vaskBin, args...)
+		cmd.Dir = wsDir
+		cmd.Env = baseEnv
+		if stdinData != "" {
+			cmd.Stdin = strings.NewReader(stdinData)
+		}
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err := cmd.Run()
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	defer func() {
+		_, _, _ = runVask("", "daemon", "stop", "--socket", sockPath)
+	}()
+
+	// 1. Start daemon and test `vask pack list` + `vask pack install git-dev`.
+	if out, errOut, err := runVask("", "daemon", "start",
+		"--socket", sockPath,
+		"--data-dir", dataDir,
+		"--config-dir", cfgDir,
+		"--runner-bin", runnerBin,
+	); err != nil {
+		t.Fatalf("daemon start failed: %v\nout=%s\nerr=%s", err, out, errOut)
+	}
+
+	packListOut, packListErr, err := runVask("", "pack", "list")
+	if err != nil {
+		t.Fatalf("vask pack list failed: %v\nout=%s\nerr=%s", err, packListOut, packListErr)
+	}
+	for _, want := range []string{"browser", "k8s", "mlops", "rag", "media", "inference", "git-dev"} {
+		if !strings.Contains(packListOut, want) {
+			t.Fatalf("expected pack %q in vask pack list output:\n%s", want, packListOut)
+		}
+	}
+
+	packInstOut, packInstErr, err := runVask("", "pack", "install", "git-dev", "--config-dir", cfgDir, "--socket", sockPath)
+	if err != nil {
+		t.Fatalf("vask pack install git-dev failed: %v\nout=%s\nerr=%s", err, packInstOut, packInstErr)
+	}
+	if !strings.Contains(packInstOut, "/commit") || !strings.Contains(packInstOut, "github") {
+		t.Fatalf("expected /commit and github server in pack install output:\n%s", packInstOut)
+	}
+
+	// 2. Unix pipe mode: `git diff | vask -p "write a commit message" --quiet --output-format text`.
+	pipeOut, pipeErr, err := runVask("diff --git a/main.go b/main.go\n+func hello() {}\n",
+		"--socket", sockPath,
+		"--config-dir", cfgDir,
+		"--no-autostart",
+		"--provider", "coding",
+		"--model", "mock-model",
+		"--quiet",
+		"--output-format", "text",
+		"-p", "write a commit message",
+	)
+	if err != nil {
+		t.Fatalf("piped vask -p failed: %v\nstdout=%s\nstderr=%s", err, pipeOut, pipeErr)
+	}
+	if strings.TrimSpace(pipeOut) != "feat(cli): pipe and rag support" {
+		t.Fatalf("expected clean stdout-only output, got %q", pipeOut)
+	}
+	if strings.TrimSpace(pipeErr) != "" {
+		t.Fatalf("expected empty stderr with --quiet, got %q", pipeErr)
+	}
+
+	// 3. `vask run commit` expands ~/.config/vask/commands/commit.md with piped stdin -> {{input}}.
+	runOut, runErr, err := runVask("+func pipeTest() {}\n",
+		"run", "commit",
+		"--socket", sockPath,
+		"--config-dir", cfgDir,
+		"--no-autostart",
+		"--provider", "coding",
+		"--model", "mock-model",
+		"--output-format", "text",
+	)
+	if err != nil {
+		t.Fatalf("vask run commit failed: %v\nstdout=%s\nstderr=%s", err, runOut, runErr)
+	}
+	mu.Lock()
+	if len(capturedBodies) < 2 || !strings.Contains(capturedBodies[0], "diff --git a/main.go") || !strings.Contains(capturedBodies[1], "+func pipeTest() {}") {
+		mu.Unlock()
+		t.Fatalf("expected piped stdin and expanded commit template in LLM requests, got %+v", capturedBodies)
+	}
+	mu.Unlock()
+
+	// 4. `vask index` and `vask index --search`.
+	idxOut, idxErr, err := runVask("", "index", "--socket", sockPath, "--no-autostart", "--workspace", wsDir, "--json")
+	if err != nil {
+		t.Fatalf("vask index failed: %v\nout=%s\nerr=%s", err, idxOut, idxErr)
+	}
+	var idxRes ipc.WorkspaceIndexResult
+	if err := json.Unmarshal([]byte(idxOut), &idxRes); err != nil || idxRes.FilesIndexed < 1 {
+		t.Fatalf("unexpected vask index json: err=%v out=%s", err, idxOut)
+	}
+
+	searchOut, searchErr, err := runVask("", "index", "--search", "HandleUnixPipe", "--socket", sockPath, "--no-autostart", "--workspace", wsDir)
+	if err != nil {
+		t.Fatalf("vask index --search failed: %v\nout=%s\nerr=%s", err, searchOut, searchErr)
+	}
+	if !strings.Contains(searchOut, "router.go") {
+		t.Fatalf("expected router.go in vask index --search output:\n%s", searchOut)
+	}
+
+	// 5. `vask mcp inspect calc` and `--call sum_pair --args '{"a":19,"b":23}'`.
+	inspOut, inspErr, err := runVask("", "mcp", "inspect", "calc", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", wsDir)
+	if err != nil {
+		t.Fatalf("vask mcp inspect failed: %v\nout=%s\nerr=%s", err, inspOut, inspErr)
+	}
+	if !strings.Contains(inspOut, "sum_pair") || !strings.Contains(inspOut, `"a"`) {
+		t.Fatalf("expected tool schema in vask mcp inspect output:\n%s", inspOut)
+	}
+
+	callOut, callErr, err := runVask("", "mcp", "inspect", "calc", "--call", "sum_pair", "--args", `{"a":19,"b":23}`, "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", wsDir, "--json")
+	if err != nil {
+		t.Fatalf("vask mcp inspect --call failed: %v\nout=%s\nerr=%s", err, callOut, callErr)
+	}
+	if !strings.Contains(callOut, `"42"`) && !strings.Contains(callOut, `42`) {
+		t.Fatalf("expected 42 in mcp inspect --call output:\n%s", callOut)
+	}
+}
