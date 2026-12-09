@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — vask</title>
+  <meta name="description" content="Complete reference for vask: installation, fast LLM routing, CLI/TUI commands, vask.toml configuration, kernel sandbox security, MCP tools, and governance.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site-nav">
+    <div class="nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">&gt;_</span>
+        <span>vask</span>
+        <span class="version-pill">v0.6.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Home</a>
+        <a href="docs.html" class="active">Documentation</a>
+        <a href="index.html#config-generator">Config Generator</a>
+        <a href="https://github.com/ahvnavs/vask" class="nav-cta" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="docs-sidebar" aria-label="Documentation sections">
+      <div class="search-wrap">
+        <input id="docs-search" class="search-input" type="search" placeholder="Filter docs..." aria-label="Filter documentation">
+        <span class="search-kbd">/</span>
+      </div>
+      <ul class="docs-nav">
+        <li><a href="#quickstart" class="active">1. Quickstart &amp; Install</a></li>
+        <li><a href="#providers">2. Providers &amp; Latency</a></li>
+        <li><a href="#cli-tui">3. CLI, TUI &amp; Slash Cmds</a></li>
+        <li><a href="#configuration">4. Configuration &amp; AGENTS.md</a></li>
+        <li><a href="#security">5. Security &amp; Sandbox</a></li>
+        <li><a href="#mcp">6. MCP Ecosystem</a></li>
+        <li><a href="#governance">7. Contributing &amp; Governance</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <div class="eyebrow"><span class="eyebrow-dot"></span>vask v0.6.0 Documentation</div>
+      <h1 style="font-size: clamp(1.9rem, 3.2vw, 2.7rem); margin-bottom: 0.75rem;">Complete Reference</h1>
+      <p class="lead" style="margin-top:0;margin-bottom:2.25rem;">
+        Accurate operational reference derived directly from the <code>vask</code> Go control plane and Rust sandbox implementation.
+      </p>
+
+      <div id="docs-empty-search" class="empty-search">
+        No documentation sections matched your filter. Clear the search box to show all 7 sections.
+      </div>
+
+      <!-- 1. Quickstart -->
+      <section id="quickstart" class="doc-section">
+        <h2>1. Quickstart &amp; Installation</h2>
+        <p>
+          <strong>vask</strong> targets Linux and WSL2 hosts with kernel Landlock + <code>seccomp-bpf</code> support
+          (pass <code>--allow-degraded-sandbox</code> explicitly if running in minimal containers lacking Landlock).
+        </p>
+
+        <h3>Option A: One-Line Public Installer (SHA-256 Verified)</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Install vask, vaskd, and vask-runner into ~/.local/bin</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-cmd-install">Copy</button>
+          </div>
+          <pre><code id="doc-cmd-install">curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh</code></pre>
+        </div>
+        <p>
+          Supported overrides: <code>VASK_VERSION=v0.6.0</code>, <code>VASK_INSTALL_DIR=/custom/bin</code>, and
+          <code>VASK_REPO=owner/repo</code>. The installer downloads the matching <code>linux/amd64</code> or
+          <code>linux/arm64</code> release tarball and validates it against <code>SHA256SUMS.txt</code> before unpacking.
+        </p>
+
+        <h3>Option B: Build from Source</h3>
+        <p>Requires <strong>Go 1.25+</strong> (<code>CGO_ENABLED=0</code>) and <strong>Rust 1.85+</strong> (2024 edition).</p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Verify, build release binaries, and install</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-cmd-build">Copy</button>
+          </div>
+          <pre><code id="doc-cmd-build">git clone https://github.com/ahvnavs/vask.git
+cd vask
+make verify
+make install
+vask --version</code></pre>
+        </div>
+
+        <h3>Option C: WSL2 + Windows UI Automation Bridge</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Cross-compile and register vask-win-bridge.exe</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-cmd-wsl">Copy</button>
+          </div>
+          <pre><code id="doc-cmd-wsl">make build-win-bridge
+vask win-bridge status
+vask win-bridge install --allow-processes notepad.exe,Code.exe</code></pre>
+        </div>
+
+        <h3>Interactive Setup &amp; Health Check</h3>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Configure provider + encrypted vault + sandbox health</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-cmd-init">Copy</button>
+          </div>
+          <pre><code id="doc-cmd-init"># Interactive wizard
+vask init
+
+# Non-interactive CI / script onboarding
+vask init --provider groq --model llama-3.3-70b-versatile --approval ask
+
+# Verify versions, Landlock ABI, seccomp-bpf, and discovered engines
+vask doctor</code></pre>
+        </div>
+      </section>
+
+      <!-- 2. Providers & Latency -->
+      <section id="providers" class="doc-section">
+        <h2>2. Providers &amp; 1–3s Latency Tuning</h2>
+        <p>
+          <code>vaskd</code> includes built-in presets for low-latency cloud APIs and local OpenAI-compatible inference engines,
+          discovered automatically by <code>vask models</code> and <code>vask doctor</code>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Preset</th>
+                <th>Default Endpoint</th>
+                <th>Default Model</th>
+                <th>Vault Key / Mode</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>groq</code></td><td><code>https://api.groq.com/openai/v1</code></td><td><code>llama-3.3-70b-versatile</code></td><td><code>GROQ_API_KEY</code></td></tr>
+              <tr><td><code>gemini</code></td><td><code>https://generativelanguage.googleapis.com</code></td><td><code>gemini-2.5-flash</code></td><td><code>GEMINI_API_KEY</code> (Native API)</td></tr>
+              <tr><td><code>openrouter</code></td><td><code>https://openrouter.ai/api/v1</code></td><td><code>google/gemini-2.5-flash</code></td><td><code>OPENROUTER_API_KEY</code></td></tr>
+              <tr><td><code>openai</code></td><td><code>https://api.openai.com/v1</code></td><td><code>gpt-4.1-mini</code></td><td><code>OPENAI_API_KEY</code></td></tr>
+              <tr><td><code>deepseek</code></td><td><code>https://api.deepseek.com/v1</code></td><td><code>deepseek-chat</code></td><td><code>DEEPSEEK_API_KEY</code></td></tr>
+              <tr><td><code>ollama</code></td><td><code>http://127.0.0.1:11434</code></td><td><code>qwen2.5-coder:32b</code></td><td>Local (no API key)</td></tr>
+              <tr><td><code>lmstudio</code></td><td><code>http://127.0.0.1:1234/v1</code></td><td><code>default</code></td><td>Local (127.0.0.1:1234)</td></tr>
+              <tr><td><code>vllm</code></td><td><code>http://127.0.0.1:8000/v1</code></td><td><code>default</code></td><td>Local (127.0.0.1:8000)</td></tr>
+              <tr><td><code>llamacpp</code></td><td><code>http://127.0.0.1:8080/v1</code></td><td><code>default</code></td><td>Local (127.0.0.1:8080)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>How 1–3s Multi-Tool Latency Works</h3>
+        <ul>
+          <li><strong>HTTP/2 Connection Reuse</strong>: Shared tuned <code>*http.Transport</code> instances preserve idle TLS + TCP connections across tool-call turns.</li>
+          <li><strong>KV-Cache Prefix Stability</strong>: Static system prompt + deterministically sorted tool schemas remain byte-identical across turns; dynamic timestamps and runtime state stay in user/tool messages.</li>
+          <li><strong>Parallel Tier 0 Execution</strong>: Multiple Tier 0 read-only calls (<code>fs.read</code>, <code>fs.list</code>, <code>fs.search</code>) in a single assistant step execute concurrently (max 4 workers) while committing results to SQLite and the follow-up message in exact deterministic order. Mutating Tier 1/Tier 2 calls stay strictly sequential.</li>
+          <li><strong>Compact Schema Scoping</strong>: Set <code>tool_scope = "core_tools_first"</code> and <code>expose_mcp_tools = "auto"</code> to keep initial prompt size tight.</li>
+        </ul>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>Vault auth &amp; round-trip latency benchmarking</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-cmd-bench">Copy</button>
+          </div>
+          <pre><code id="doc-cmd-bench">vask auth set groq                    # Hidden TTY prompt or piped stdin
+vask auth status                      # Check vault lock status &amp; stored keys
+vask auth lock --passphrase           # Enable Argon2id passphrase lock
+vask bench --provider groq            # Measures TTFT, 1-tool round-trip &amp; tok/s</code></pre>
+        </div>
+      </section>
+
+      <!-- 3. CLI, TUI & Slash Commands -->
+      <section id="cli-tui" class="doc-section">
+        <h2>3. CLI, TUI &amp; Slash Commands Reference</h2>
+
+        <h3>CLI Subcommands</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Command</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>vask</code></td><td>Start or attach to an interactive Bubble Tea v2 session (auto-starts <code>vaskd</code> unless <code>--no-autostart</code>)</td></tr>
+              <tr><td><code>vask -p "..." --output-format text|json|ndjson</code></td><td>Single-turn headless scripted execution</td></tr>
+              <tr><td><code>vask init [--provider ...] [--model ...] [--base-url ...]</code></td><td>Interactive or non-interactive setup wizard + vault write + live health check</td></tr>
+              <tr><td><code>vask bench [--provider ...] [--model ...] [--runs N]</code></td><td>Measure TTFT, total latency, and tokens/sec across reply + <code>fs.list</code> round-trip</td></tr>
+              <tr><td><code>vask sessions</code> / <code>vask attach &lt;id&gt; --after-seq N</code></td><td>List persisted sessions and reattach losslessly to running/historical streams</td></tr>
+              <tr><td><code>vask diff &lt;id&gt;</code> / <code>vask rewind &lt;id&gt; --turns N</code></td><td>Inspect turn-by-turn workspace diffs or rewind workspace + conversation state</td></tr>
+              <tr><td><code>vask daemon start|stop|status</code></td><td>Control the background <code>vaskd</code> control-plane daemon</td></tr>
+              <tr><td><code>vask web</code></td><td>Bind local Web UI (<code>127.0.0.1</code>) and print one-time bearer login link</td></tr>
+              <tr><td><code>vask acp</code></td><td>Run stdio Agent Client Protocol bridge for editors</td></tr>
+              <tr><td><code>vask models</code> / <code>vask doctor</code></td><td>Discover presets/local inference servers and inspect sandbox + binary health</td></tr>
+              <tr><td><code>vask mcp list|reload|test|trust|untrust</code></td><td>Manage MCP servers and trust workspace <code>.vask.toml</code> MCP definitions</td></tr>
+              <tr><td><code>vask agents [--session &lt;id&gt;]</code></td><td>Inspect durable coordinator/worker subagent trees</td></tr>
+              <tr><td><code>vask schedule add|list|enable|disable|delete|run</code></td><td>Manage persistent SQLite cron and one-shot background jobs</td></tr>
+              <tr><td><code>vask win-bridge status|install</code></td><td>Inspect and stage WSL2-to-Windows UI Automation bridge</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Key Global &amp; Session Flags</h3>
+        <p>
+          <code>--provider</code>, <code>--model</code>, <code>--approval ask|auto</code>, <code>--tool-scope core_tools_first|core|all</code>,
+          <code>--with-mcp</code>, <code>--allow-degraded-sandbox</code>, <code>--allow-env-fallback</code>, <code>--socket</code>,
+          <code>--data-dir</code>, <code>--config-dir</code>, <code>--runner-bin</code>, <code>--ollama-base-url</code>,
+          <code>--openai-base-url</code>, <code>--gemini-base-url</code>, <code>--no-autostart</code>, <code>--version</code>.
+        </p>
+
+        <h3>Interactive TUI Keybindings &amp; Slash Commands</h3>
+        <ul>
+          <li><code>Enter</code> submit · <code>Shift+Enter</code> / <code>Ctrl+J</code> newline · <code>Esc</code> cancel active turn · <code>Ctrl+R</code> toggle reasoning · <code>Ctrl+D</code> detach without stopping <code>vaskd</code></li>
+          <li>Approval prompt: <code>a</code> Allow once · <code>s</code> Allow for session (disabled on Tier 2) · <code>d</code> Deny</li>
+          <li>Slash commands: <code>/help</code>, <code>/sessions</code>, <code>/models</code>, <code>/mcp [reload|on|off]</code>, <code>/agents [list|all|cancel &lt;id&gt;]</code>, <code>/schedule [list|run|enable|disable|delete &lt;id&gt;]</code>, <code>/compact [focus]</code>, <code>/diff</code>, <code>/rewind [turns] [--force]</code>, <code>/model &lt;provider/model&gt;</code>, <code>/approval &lt;ask|auto&gt;</code>, <code>/reasoning</code>, <code>/cancel</code>, <code>/detach</code>, <code>/quit</code>.</li>
+        </ul>
+      </section>
+
+      <!-- 4. Configuration Reference -->
+      <section id="configuration" class="doc-section">
+        <h2>4. Configuration Reference (<code>vask.toml</code>, <code>.vask.toml</code> &amp; <code>AGENTS.md</code>)</h2>
+        <p>
+          Precedence order: <strong>CLI flags &gt; environment overrides &gt; workspace <code>.vask.toml</code> &gt; <code>~/.config/vask/vask.toml</code> &gt; built-in defaults</strong>.
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span>Annotated ~/.config/vask/vask.toml</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-toml-full">Copy</button>
+          </div>
+          <pre><code id="doc-toml-full">provider = "groq"                    # preset name or [profiles.&lt;name&gt;]
+model = "llama-3.3-70b-versatile"
+approval_mode = "ask"                # "ask" | "auto" (Tier 2 always asks)
+tool_scope = "core_tools_first"      # "core_tools_first" | "core" | "all"
+expose_mcp_tools = "auto"            # "auto" | "always" | "never"
+ollama_base_url = "http://127.0.0.1:11434"
+auto_compact_tokens = 24000          # 0 disables automatic compaction
+agents_md_max_bytes = 32768          # cap across user + workspace AGENTS.md
+web_addr = "127.0.0.1:8420"          # optional default local Web UI bind
+web_allow_remote = false
+
+[profiles.local-fast]
+provider = "openai_compat"
+model = "qwen2.5-coder:32b"
+base_url = "http://127.0.0.1:11434"
+local_only = true
+
+[[mcp_servers]]
+name = "chrome-devtools"
+transport = "stdio"
+command = "npx"
+args = ["-y", "chrome-devtools-mcp@latest"]
+timeout_ms = 30000</code></pre>
+        </div>
+
+        <div class="callout">
+          <strong>Workspace <code>.vask.toml</code> Trust Restrictions:</strong>
+          Repository-local <code>.vask.toml</code> files are treated as untrusted input. They <strong>cannot</strong> set non-loopback
+          provider URLs, set <code>web_addr</code>, disable <code>local_only</code>, resolve <code>vault:</code> secrets,
+          or auto-execute MCP servers without explicit <code>vask mcp trust &lt;server&gt;</code> approval.
+          Workspace <code>AGENTS.md</code> files are strictly read via <code>vask-runner</code> <code>fs.read</code> to prevent symlink escape.
+        </div>
+      </section>
+
+      <!-- 5. Security & Sandbox -->
+      <section id="security" class="doc-section">
+        <h2>5. Security Model &amp; Sandbox Architecture</h2>
+        <p>
+          <strong>vask</strong> assumes repository contents, scripts, build hooks, and external MCP responses can be adversarial.
+        </p>
+
+        <h3>Defense-in-Depth Mechanics</h3>
+        <ul>
+          <li><strong>Fail-Closed Landlock Probe</strong>: <code>vask-runner</code> probes kernel support via <code>landlock_create_ruleset</code> directly on <code>initialize</code> (reliable in WSL2 &amp; containers even without mounted <code>securityfs</code>) and refuses execution with <code>-32020</code> unless <code>--allow-degraded-sandbox</code> is explicitly passed.</li>
+          <li><strong>Per-Exec Process Isolation</strong>: Every <code>exec.run</code> forks a fresh child calling <code>env_clear()</code>, mounting <code>.git/</code> read-only (unless Tier 2 explicit grant), restricting workspace writes, and blocking TCP/UDP/ICMP sockets via <code>seccomp-bpf</code> when <code>networkMode = "deny"</code>.</li>
+          <li><strong>Symlink &amp; Path Containment</strong>: All workspace filesystem tools resolve canonical paths with <code>O_NOFOLLOW</code> / <code>openat2(RESOLVE_BENEATH)</code> before reading or atomic patching.</li>
+          <li><strong>Keyring-Free Vault &amp; Redaction</strong>: API keys live in <code>secrets.vault</code> (<code>0600</code>, XChaCha20-Poly1305 encrypted with 256-bit keyfile or Argon2id passphrase) strictly inside <code>vaskd</code>. Every stored event and streamed delta undergoes deterministic secret redaction.</li>
+        </ul>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Tier</th><th>Covered Operations</th><th>Policy</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Tier 0</strong></td><td><code>fs.list</code>, <code>fs.read</code>, <code>fs.search</code>, read-only inspection commands</td><td>Auto-allow inside workspace (concurrent up to 4)</td></tr>
+              <tr><td><strong>Tier 1</strong></td><td><code>fs.patch</code> (excluding <code>.git</code>), workspace-write builds/tests with network denied, read-only Windows UI inspection</td><td>Prompt once / session grant (or auto if <code>approval_mode = "auto"</code>, except Win Bridge read)</td></tr>
+              <tr><td><strong>Tier 2</strong></td><td>Network egress, <code>.git</code> writes (<code>git commit</code>/<code>push</code>), host paths, destructive commands, <code>win_click</code>/<code>win_type</code></td><td>Always require explicit human <code>allow_once</code>; detached schedules pause cleanly</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 6. MCP Ecosystem -->
+      <section id="mcp" class="doc-section">
+        <h2>6. MCP Ecosystem &amp; External Tools</h2>
+        <p>
+          Configure third-party tools in <code>~/.config/vask/vask.toml</code> under <code>[[mcp_servers]]</code> or <code>[mcp.servers.&lt;name&gt;]</code>.
+          Tools register as <code>mcp__&lt;server&gt;__&lt;tool&gt;</code>, with outputs wrapped in untrusted-data boundaries.
+        </p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Examples: Browser, GitHub, Postgres &amp; Remote HTTP MCP</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-mcp-examples">Copy</button>
+          </div>
+          <pre><code id="doc-mcp-examples">[mcp.servers.github]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "vault:GITHUB_TOKEN" }
+
+[mcp.servers.postgres_ro]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-postgres", "postgresql://127.0.0.1:5432/app"]
+tool_allowlist = ["query"]
+
+[mcp.servers.remote_rag]
+transport = "streamable_http"
+url = "https://mcp.internal.example/mcp"
+headers = { Authorization = "vault:RAG_MCP_TOKEN" }
+require_approval = "always"</code></pre>
+        </div>
+      </section>
+
+      <!-- 7. Governance -->
+      <section id="governance" class="doc-section" style="border-bottom:none;margin-bottom:0;">
+        <h2>7. Contributing &amp; Open-Source Governance</h2>
+        <p>
+          Every pull request must preserve <code>CGO_ENABLED=0</code>, the zero-TUI dependency firewall on <code>vaskd</code>,
+          cross-boundary golden fixture validation in <code>testdata/ipc/</code>, and clean Linux + Windows <code>clippy</code> checks.
+        </p>
+        <div class="code-block">
+          <div class="code-header">
+            <span>Mandatory Contributor Verification Gate</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-verify-cmd">Copy</button>
+          </div>
+          <pre><code id="doc-verify-cmd">make verify &amp;&amp; make build-win-bridge</code></pre>
+        </div>
+        <ul>
+          <li><a href="https://github.com/ahvnavs/vask/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a> — MIT License</li>
+          <li><a href="https://github.com/ahvnavs/vask/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">CONTRIBUTING.md</a> — Architecture rules &amp; PR checklist</li>
+          <li><a href="https://github.com/ahvnavs/vask/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a> — Coordinated vulnerability disclosure policy</li>
+          <li><a href="https://github.com/ahvnavs/vask/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noopener">CODE_OF_CONDUCT.md</a> — Contributor Covenant</li>
+          <li><a href="https://github.com/ahvnavs/vask/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a> — Release history from v0.1.0 through v0.6.0</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>vask · Documentation Hub · v0.6.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="install.sh">install.sh</a>
+        <a href="https://github.com/ahvnavs/vask" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CGO_ENABLED: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go/go.sum
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runner
+          prefix-key: release-${{ matrix.arch }}
+
+      - name: Build release binaries
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          make build-release VERSION="$VERSION"
+          ./bin/vask --version
+          ./bin/vaskd --version
+          ./runner/target/release/vask-runner --health
+
+      - name: Package release archive
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist pkg
+          install -m 0755 bin/vask pkg/vask
+          install -m 0755 bin/vaskd pkg/vaskd
+          install -m 0755 runner/target/release/vask-runner pkg/vask-runner
+          tar -C pkg -czf "dist/vask_${VERSION}_linux_${{ matrix.arch }}.tar.gz" vask vaskd vask-runner
+          ls -lh dist/
+
+      - name: Upload Linux archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+
+  build-win-bridge:
+    name: Build Windows UI Bridge (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runner
+          prefix-key: release-win
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build vask-win-bridge.exe
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          make build-win-bridge VERSION="$VERSION"
+          mkdir -p dist
+          cp bin/vask-win-bridge.exe "dist/vask-win-bridge_${VERSION}_windows_amd64.exe"
+          ls -lh dist/
+
+      - name: Upload Windows bridge binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win-bridge
+          path: dist/*.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-win-bridge]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum vask_* vask-win-bridge_* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/vask_*_linux_amd64.tar.gz
+            dist/vask_*_linux_arm64.tar.gz
+            dist/vask-win-bridge_*_windows_amd64.exe
+            dist/SHA256SUMS.txt

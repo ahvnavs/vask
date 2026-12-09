@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a defect, crash, sandbox mismatch, or regression in vask, vaskd, or vask-runner
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue. For security vulnerabilities, please follow `SECURITY.md` instead of opening a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Exact CLI/TUI commands, minimal `vask.toml` (redact private URLs if needed), or test case.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`vask doctor` & Environment"
+      description: Output of `vask --version`, `vask doctor`, `uname -a`, and Go/Rust versions if built from source.
+      render: shell
+    validations:
+      required: false

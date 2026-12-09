@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-linux:
+    name: Verify Linux + Windows Bridge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go/go.sum
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runner
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Run full verification suite (lint, tests, builds)
+        run: make verify
+
+      - name: Build Windows UI Automation bridge
+        run: make build-win-bridge
+
+      - name: Smoke-check built binaries
+        run: |
+          ./bin/vask --version
+          ./bin/vaskd --version
+          ./runner/target/debug/vask-runner --health
+          test -s ./bin/vask-win-bridge.exe
+
+  security:
+    name: Security & Static Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go/go.sum
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" -C go ./...
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: runner
+
+      - name: Run cargo audit (advisory)
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit --file runner/Cargo.lock
+
+      - name: Initialize CodeQL (Go)
+        uses: github/codeql-action/init@v3
+        with:
+          languages: go
+
+      - name: Build Go binaries for CodeQL
+        run: CGO_ENABLED=0 go -C go build ./...
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:go"

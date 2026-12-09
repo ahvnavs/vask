@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/ahvnavs/vask/security/advisories
+    about: Report sandbox escapes, vault leaks, or approval bypasses privately.
+  - name: Documentation Hub
+    url: https://ahvnavs.github.io/vask/docs.html
+    about: Check CLI flags, configuration keys, and troubleshooting before filing.

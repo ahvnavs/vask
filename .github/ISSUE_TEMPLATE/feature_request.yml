@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a capability, provider improvement, MCP enhancement, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What workflow or limitation does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Expected CLI/TUI UX, config keys, or IPC/sandbox implications (keeping `CGO_ENABLED=0` and Tier 0/1/2 invariants).
+    validations:
+      required: true

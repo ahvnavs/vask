@@ -62,7 +62,7 @@ lint:
 
 test:
 	VASK_GIT_COMMIT="$(GIT_DESCRIBE)" cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
-	VASK_RUNNER_BIN="$(RUNNER_BIN)" CGO_ENABLED=0 go -C go test -ldflags="$(VERSION_LDFLAGS)" -v ./...
+	VASK_RUNNER_BIN="$(RUNNER_BIN)" CGO_ENABLED=0 go -C go test -count=1 -ldflags="$(VERSION_LDFLAGS)" -v ./...
 	cargo test --manifest-path "$(CARGO_MANIFEST)"
 
 verify: lint test build
