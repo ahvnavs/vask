@@ -24,11 +24,16 @@ import (
 	"github.com/vask-ai/vask/internal/mcpclient"
 	"github.com/vask-ai/vask/internal/store"
 	"github.com/vask-ai/vask/internal/vault"
+	"github.com/vask-ai/vask/internal/version"
 	"github.com/vask-ai/vask/internal/web"
 )
 
+var (
+	DaemonVersion = version.Version
+	DaemonCommit  = version.Commit
+)
+
 const (
-	DaemonVersion            = "0.1.0"
 	clientOutboundBufferSize = 256
 	heartbeatInterval        = 15 * time.Second
 )
@@ -705,6 +710,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 		sendOK(ipc.InitializeClientResult{
 			ProtocolVersion: ipc.ProtocolVersion,
 			DaemonVersion:   DaemonVersion,
+			DaemonCommit:    DaemonCommit,
 			VaultUnlocked:   !st.Locked,
 			VaultMode:       st.Mode,
 			RunnerReady:     cc.daemon.runnerReady(),
@@ -1521,9 +1527,29 @@ func (d *Daemon) loadWorkspaceConfig(workspaceRoot string) (config.Config, error
 
 func isLocalOpenAICompatProfile(cfg config.Config, profile string) bool {
 	if p, ok := cfg.Profiles[profile]; ok {
+		if p.RequireAPIKey || llm.IsCloudBaseURL(p.BaseURL) {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(profile)) {
+		case "lmstudio", "llamacpp", "vllm":
+			return false
+		}
+		if strings.TrimSpace(p.BaseURL) != "" && !llm.IsLoopbackBaseURL(p.BaseURL) {
+			return false
+		}
 		return p.Provider == "" || p.Provider == string(llm.ProviderOpenAICompat)
 	}
-	return profile == "" || profile == "coding" || profile == "local-only"
+	return profile == "" || profile == "coding" || profile == "local-only" || profile == "ollama"
+}
+
+func effectiveOllamaProbeURL(cfg config.Config) string {
+	raw := strings.TrimSpace(cfg.OllamaBaseURL)
+	if (raw == "" || raw == config.DefaultOllamaBaseURL) && cfg.Profiles != nil {
+		if p, ok := cfg.Profiles["ollama"]; ok && strings.TrimSpace(p.BaseURL) != "" {
+			raw = strings.TrimSpace(p.BaseURL)
+		}
+	}
+	return llm.NormalizeOllamaBaseURL(raw)
 }
 
 func (d *Daemon) resolveSessionDefaults(ctx context.Context, cfg config.Config, reqProfile, reqModel string) (profile, model string) {
@@ -1612,8 +1638,30 @@ func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*
 		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
 	}
 
-	ollamaURL := llm.NormalizeOllamaBaseURL(cfg.OllamaBaseURL)
-	models, reachable, probeErr := llm.DiscoverOllamaModels(ctx, ollamaURL, d.cfg.HTTPClient)
+	ollamaURL := effectiveOllamaProbeURL(cfg)
+	engines := llm.DiscoverLocalEngines(ctx, ollamaURL, d.cfg.HTTPClient)
+
+	var models []llm.OllamaModel
+	var reachable bool
+	var errMsg string
+	localEngines := make([]ipc.LocalEngineInfo, 0, len(engines))
+	for _, eng := range engines {
+		localEngines = append(localEngines, ipc.LocalEngineInfo{
+			Name:        eng.Name,
+			DisplayName: eng.DisplayName,
+			BaseURL:     eng.BaseURL,
+			Reachable:   eng.Reachable,
+			Models:      eng.Models,
+			Error:       eng.Error,
+		})
+		if eng.Name == "ollama" {
+			reachable = eng.Reachable
+			models = eng.OllamaModels
+			if !reachable {
+				errMsg = eng.Error
+			}
+		}
+	}
 
 	defaultProfile, defaultModel := d.resolveSessionDefaults(ctx, cfg, "", "")
 	if defaultModel == "" {
@@ -1652,11 +1700,6 @@ func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*
 		})
 	}
 
-	errMsg := ""
-	if probeErr != nil && !reachable {
-		errMsg = probeErr.Error()
-	}
-
 	return &ipc.ModelsListResult{
 		DefaultProfile:  defaultProfile,
 		DefaultModel:    defaultModel,
@@ -1665,6 +1708,7 @@ func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*
 		OllamaError:     errMsg,
 		Profiles:        profiles,
 		OllamaModels:    ollamaInfos,
+		LocalEngines:    localEngines,
 	}, nil
 }
 

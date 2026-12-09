@@ -11,6 +11,7 @@ import (
 
 	"github.com/vask-ai/vask/internal/daemon"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/version"
 )
 
 func main() {
@@ -35,11 +36,11 @@ func main() {
 	})
 
 	if *showVersion {
-		fmt.Printf("vaskd %s (ipc %s)\n", daemon.DaemonVersion, ipc.ProtocolVersion)
+		fmt.Println(version.FormatBinary("vaskd", ipc.ProtocolVersion))
 		return
 	}
 	if *showHealth {
-		fmt.Printf("ok vaskd=%s ipc=%s\n", daemon.DaemonVersion, ipc.ProtocolVersion)
+		fmt.Printf("ok vaskd=%s commit=%s ipc=%s\n", daemon.DaemonVersion, daemon.DaemonCommit, ipc.ProtocolVersion)
 		return
 	}
 

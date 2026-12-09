@@ -59,7 +59,7 @@ func DiscoverOllamaModels(ctx context.Context, baseURL string, client *http.Clie
 	defer cancel()
 
 	if client == nil {
-		client = &http.Client{Timeout: DefaultOllamaDiscoveryTimeout}
+		client = NewLocalProbeHTTPClient(DefaultOllamaDiscoveryTimeout)
 	}
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
@@ -108,7 +108,7 @@ func DiscoverOllamaRunning(ctx context.Context, baseURL string, client *http.Cli
 	defer cancel()
 
 	if client == nil {
-		client = &http.Client{Timeout: DefaultOllamaDiscoveryTimeout}
+		client = NewLocalProbeHTTPClient(DefaultOllamaDiscoveryTimeout)
 	}
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)

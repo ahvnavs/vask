@@ -15,10 +15,12 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/tui"
+	"github.com/vask-ai/vask/internal/version"
 )
 
-const appVersion = "0.1.0"
+var appVersion = version.Version
 
 type commonOpts struct {
 	SocketPath           string
@@ -117,7 +119,7 @@ func runCLI(args []string) int {
 	outputFormat := rootFS.String("output-format", "text", "Headless output format: text|json|ndjson")
 	sessionID := rootFS.String("session", "", "Attach to an existing session ID")
 	afterSeq := rootFS.Int64("after-seq", 0, "Replay events after sequence number when attaching")
-	provider := rootFS.String("provider", "", "Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)")
+	provider := rootFS.String("provider", "", "Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only|openai_compat)")
 	model := rootFS.String("model", "", "Model name override")
 	approval := rootFS.String("approval", "ask", "Approval mode: ask|auto")
 	withMCP := rootFS.Bool("with-mcp", false, "Attach configured MCP tool schemas on every turn (bypass lazy core_tools_first scoping)")
@@ -137,17 +139,21 @@ func runCLI(args []string) int {
 	})
 
 	if *showVersion {
-		fmt.Printf("vask %s (ipc %s)\n", appVersion, ipc.ProtocolVersion)
+		fmt.Println(version.FormatBinary("vask", ipc.ProtocolVersion))
 		return 0
 	}
 	if *showHealth {
-		fmt.Printf("ok vask=%s ipc=%s\n", appVersion, ipc.ProtocolVersion)
+		fmt.Printf("ok vask=%s commit=%s ipc=%s\n", version.Version, version.Commit, ipc.ProtocolVersion)
 		return 0
 	}
 
 	rest := rootFS.Args()
 	if len(rest) > 0 {
 		switch rest[0] {
+		case "init":
+			return runInitCmd(opts, rest[1:])
+		case "bench":
+			return runBenchCmd(opts, rest[1:])
 		case "sessions":
 			return runSessionsCmd(opts, rest[1:])
 		case "attach":
@@ -416,18 +422,12 @@ func resolveProviderAndModel(provider, model string) (profile, resolvedModel str
 		profile = "coding"
 	case "fast", "reasoning", "local-only":
 		profile = p
-	case "gemini", "google":
-		profile = "fast"
-		if m != "" && !strings.Contains(m, ":") && !strings.HasPrefix(strings.ToLower(m), "gemini-") {
-			m = "gemini:" + m
-		}
-	case "openai", "openai_compat":
-		profile = "coding"
-		if m != "" && !strings.Contains(m, ":") {
-			m = "openai_compat:" + m
-		}
 	default:
-		profile = provider
+		if preset, ok := llm.LookupPreset(p); ok {
+			profile = preset.Name
+		} else {
+			profile = strings.TrimSpace(provider)
+		}
 	}
 
 	for _, prefix := range []string{"gemini/", "openai/", "openai_compat/"} {
@@ -449,6 +449,9 @@ func profileDefaultModel(profile string) string {
 	case "reasoning":
 		return "gemini-3.8-pro"
 	default:
+		if preset, ok := llm.LookupPreset(profile); ok && preset.DefaultModel != "" {
+			return preset.DefaultModel
+		}
 		return "qwen2.5-coder:32b"
 	}
 }
@@ -459,9 +462,11 @@ func printRootUsage() {
 Usage:
   vask [flags]                         Launch interactive Bubble Tea v2 TUI
   vask -p "<prompt>" [flags]           Run a single headless turn and exit
+  vask init [flags]                    Interactive setup wizard for cloud/local providers
+  vask bench [flags]                   Benchmark TTFT, tool round-trip latency, and tok/s
   vask sessions [flags]                List persisted sessions
   vask attach <session-id> [flags]     Attach TUI to an existing session
-  vask models [flags]                  List configured profiles and local Ollama models
+  vask models [flags]                  List configured profiles and discovered local engines
   vask mcp <list|reload|test|trust>    Manage MCP servers and workspace trust
   vask diff <session-id> [flags]       Show unified diff of session workspace edits
   vask rewind <session-id> [flags]     Revert session workspace edits back N turns
@@ -479,7 +484,7 @@ Common Flags:
   --ollama-base-url <url>     Base URL for local Ollama model discovery/API
   --openai-base-url <url>     Base URL for OpenAI-compatible provider
   --gemini-base-url <url>     Base URL for native Gemini provider
-  --provider <name>           Provider or profile (coding|fast|reasoning|local-only|openai_compat|gemini)
+  --provider <name>           Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only)
   --model <name>              Model name override
   --approval <ask|auto>       Approval policy (default: ask)
   --with-mcp                  Attach configured MCP tool schemas on every turn

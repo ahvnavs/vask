@@ -17,14 +17,22 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/version"
 )
 
 type doctorReport struct {
-	Daemon    doctorDaemonInfo    `json:"daemon"`
-	Runner    doctorRunnerInfo    `json:"runner"`
-	Provider  doctorProviderInfo  `json:"provider"`
-	MCP       doctorMCPInfo       `json:"mcp"`
-	Hints     []string            `json:"hints,omitempty"`
+	Client   doctorClientInfo   `json:"client"`
+	Daemon   doctorDaemonInfo   `json:"daemon"`
+	Runner   doctorRunnerInfo   `json:"runner"`
+	Provider doctorProviderInfo `json:"provider"`
+	MCP      doctorMCPInfo      `json:"mcp"`
+	Hints    []string           `json:"hints,omitempty"`
+}
+
+type doctorClientInfo struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit,omitempty"`
+	BuildDate string `json:"buildDate,omitempty"`
 }
 
 type doctorDaemonInfo struct {
@@ -32,6 +40,7 @@ type doctorDaemonInfo struct {
 	PID           int    `json:"pid,omitempty"`
 	SocketPath    string `json:"socketPath"`
 	Version       string `json:"version,omitempty"`
+	Commit        string `json:"commit,omitempty"`
 	VaultMode     string `json:"vaultMode,omitempty"`
 	VaultUnlocked bool   `json:"vaultUnlocked,omitempty"`
 	RunnerReady   bool   `json:"runnerReady,omitempty"`
@@ -43,6 +52,7 @@ type doctorRunnerInfo struct {
 	Binary               string `json:"binary"`
 	OK                   bool   `json:"ok"`
 	Version              string `json:"version,omitempty"`
+	Commit               string `json:"commit,omitempty"`
 	IPCVersion           string `json:"ipcVersion,omitempty"`
 	LandlockABI          int    `json:"landlockAbi"`
 	Seccomp              bool   `json:"seccomp"`
@@ -53,15 +63,16 @@ type doctorRunnerInfo struct {
 }
 
 type doctorProviderInfo struct {
-	DefaultProfile  string   `json:"defaultProfile"`
-	DefaultProvider string   `json:"defaultProvider"`
-	DefaultModel    string   `json:"defaultModel"`
-	OllamaBaseURL   string   `json:"ollamaBaseUrl"`
-	OllamaReachable bool     `json:"ollamaReachable"`
-	OllamaError     string   `json:"ollamaError,omitempty"`
-	OllamaModels    []string `json:"ollamaModels,omitempty"`
-	SmallLocalModel bool     `json:"smallLocalModel"`
-	CPUOnly         bool     `json:"cpuOnly"`
+	DefaultProfile  string                  `json:"defaultProfile"`
+	DefaultProvider string                  `json:"defaultProvider"`
+	DefaultModel    string                  `json:"defaultModel"`
+	OllamaBaseURL   string                  `json:"ollamaBaseUrl"`
+	OllamaReachable bool                    `json:"ollamaReachable"`
+	OllamaError     string                  `json:"ollamaError,omitempty"`
+	OllamaModels    []string                `json:"ollamaModels,omitempty"`
+	LocalEngines    []llm.LocalEngineStatus `json:"localEngines,omitempty"`
+	SmallLocalModel bool                    `json:"smallLocalModel"`
+	CPUOnly         bool                    `json:"cpuOnly"`
 }
 
 type doctorMCPServer struct {
@@ -122,6 +133,11 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 	}
 
 	var report doctorReport
+	report.Client = doctorClientInfo{
+		Version:   version.Version,
+		Commit:    version.Commit,
+		BuildDate: version.BuildDate,
+	}
 	report.Daemon = doctorDaemonInfo{SocketPath: sock}
 
 	wsCfg, cfgErr := opts.loadConfig(ws, "", false, "", false, "", false)
@@ -143,6 +159,7 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 			} else {
 				daemonClient = c
 				report.Daemon.Version = initRes.DaemonVersion
+				report.Daemon.Commit = initRes.DaemonCommit
 				report.Daemon.VaultMode = initRes.VaultMode
 				report.Daemon.VaultUnlocked = initRes.VaultUnlocked
 				report.Daemon.RunnerReady = initRes.RunnerReady
@@ -155,10 +172,11 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 
 	report.Runner = checkRunnerHealth(ctx, opts.RunnerBin)
 
-	// Provider & Ollama diagnostics.
+	// Provider & local engine diagnostics.
 	var ollamaURL string
 	var defaultProfile, defaultModel, defaultProvider, defaultBaseURL string
 	var modelNames []string
+	var localEngines []llm.LocalEngineStatus
 	var ollamaReachable bool
 	var ollamaErr string
 
@@ -179,10 +197,26 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 			for _, m := range mRes.OllamaModels {
 				modelNames = append(modelNames, m.Name)
 			}
+			for _, eng := range mRes.LocalEngines {
+				localEngines = append(localEngines, llm.LocalEngineStatus{
+					Name:        eng.Name,
+					DisplayName: eng.DisplayName,
+					BaseURL:     eng.BaseURL,
+					Reachable:   eng.Reachable,
+					Models:      eng.Models,
+					Error:       eng.Error,
+				})
+			}
 		}
 	}
 	if ollamaURL == "" && cfgErr == nil {
-		ollamaURL = llm.NormalizeOllamaBaseURL(wsCfg.OllamaBaseURL)
+		rawOllama := strings.TrimSpace(wsCfg.OllamaBaseURL)
+		if (rawOllama == "" || rawOllama == "http://127.0.0.1:11434") && wsCfg.Profiles != nil {
+			if p, ok := wsCfg.Profiles["ollama"]; ok && strings.TrimSpace(p.BaseURL) != "" {
+				rawOllama = strings.TrimSpace(p.BaseURL)
+			}
+		}
+		ollamaURL = llm.NormalizeOllamaBaseURL(rawOllama)
 	}
 	if defaultProfile == "" && cfgErr == nil {
 		defaultProfile = wsCfg.Provider
@@ -202,6 +236,7 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 	}
 
 	isLocalOllamaProfile := (defaultProvider == "" || defaultProvider == string(llm.ProviderOpenAICompat)) &&
+		!llm.IsCloudBaseURL(defaultBaseURL) &&
 		isLocalOllamaEndpoint(defaultBaseURL, ollamaURL)
 
 	var tagModels []llm.OllamaModel
@@ -224,6 +259,9 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 			ollamaErr = err.Error()
 		}
 	}
+	if len(localEngines) == 0 {
+		localEngines = llm.DiscoverLocalEngines(ctx, ollamaURL, nil)
+	}
 
 	var runningModels []llm.OllamaRunningModel
 	if ollamaReachable {
@@ -241,6 +279,7 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 		OllamaReachable: ollamaReachable,
 		OllamaError:     ollamaErr,
 		OllamaModels:    modelNames,
+		LocalEngines:    localEngines,
 		SmallLocalModel: smallLocal,
 		CPUOnly:         cpuOnly,
 	}
@@ -303,7 +342,7 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 			reason = append(reason, "CPU-only Ollama inference")
 		}
 		report.Hints = append(report.Hints, fmt.Sprintf(
-			"Detected %s; tool calling may be slow or unreliable. Recommend `ollama pull qwen2.5-coder:7b` (on GPU/capable host) or a cloud provider via `vask auth set gemini`.",
+			"Detected %s; tool calling may be slow or unreliable. Run `vask init` to configure a fast cloud provider (Groq, OpenRouter, Gemini, OpenAI, DeepSeek) or `ollama pull qwen2.5-coder:7b` on GPU.",
 			strings.Join(reason, " with "),
 		))
 	}
@@ -361,6 +400,8 @@ func checkRunnerHealth(ctx context.Context, explicitBin string) doctorRunnerInfo
 		switch k {
 		case "vask-runner":
 			info.Version = v
+		case "commit":
+			info.Commit = v
 		case "ipc":
 			info.IPCVersion = v
 		case "landlockAbi":
@@ -464,9 +505,14 @@ func detectCPUOnlyInference(ctx context.Context, runningModels []llm.OllamaRunni
 }
 
 func printDoctorReport(r doctorReport) {
+	fmt.Printf("vask:        %s (commit=%s built=%s)\n", r.Client.Version, r.Client.Commit, r.Client.BuildDate)
 	if r.Daemon.Running {
-		fmt.Printf("vaskd:       running (pid=%d version=%s vault=%s/%s runnerReady=%v socket=%s)\n",
-			r.Daemon.PID, r.Daemon.Version, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
+		commitPart := ""
+		if r.Daemon.Commit != "" {
+			commitPart = " commit=" + r.Daemon.Commit
+		}
+		fmt.Printf("vaskd:       running (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)\n",
+			r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
 			r.Daemon.RunnerReady, r.Daemon.SocketPath)
 		if r.Daemon.Error != "" {
 			fmt.Printf("  error:     %s\n", r.Daemon.Error)
@@ -476,8 +522,12 @@ func printDoctorReport(r doctorReport) {
 	}
 
 	if r.Runner.OK {
-		fmt.Printf("vask-runner: ok (version=%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)\n",
-			r.Runner.Version, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)
+		commitPart := ""
+		if r.Runner.Commit != "" {
+			commitPart = " commit=" + r.Runner.Commit
+		}
+		fmt.Printf("vask-runner: ok (version=%s%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)\n",
+			r.Runner.Version, commitPart, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)
 	} else {
 		fmt.Printf("vask-runner: error (%s)\n", r.Runner.Error)
 	}
@@ -493,6 +543,17 @@ func printDoctorReport(r doctorReport) {
 			r.Provider.OllamaBaseURL, len(r.Provider.OllamaModels), placement)
 	} else {
 		fmt.Printf("Ollama:      unreachable at %s (%s)\n", r.Provider.OllamaBaseURL, r.Provider.OllamaError)
+	}
+	if len(r.Provider.LocalEngines) > 0 {
+		var engineSummaries []string
+		for _, eng := range r.Provider.LocalEngines {
+			if eng.Reachable {
+				engineSummaries = append(engineSummaries, fmt.Sprintf("%s=up(%d)", eng.Name, len(eng.Models)))
+			} else {
+				engineSummaries = append(engineSummaries, fmt.Sprintf("%s=down", eng.Name))
+			}
+		}
+		fmt.Printf("Engines:     %s\n", strings.Join(engineSummaries, " "))
 	}
 
 	if len(r.MCP.Servers) == 0 {

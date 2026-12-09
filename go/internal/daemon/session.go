@@ -23,13 +23,14 @@ import (
 )
 
 const (
-	opQueueCapacity    = 32
-	maxTurnSteps       = 25
-	maxToolOutput      = 64 * 1024
-	maxExecTimeoutMs   = 1800 * 1000
-	maxExecOutputLimit = 1024 * 1024
-	maxLLMRetries      = 2
-	actorIdleTTL       = 2 * time.Minute
+	opQueueCapacity          = 32
+	maxTurnSteps             = 25
+	maxToolOutput            = 64 * 1024
+	maxExecTimeoutMs         = 1800 * 1000
+	maxExecOutputLimit       = 1024 * 1024
+	maxLLMRetries            = 2
+	actorIdleTTL             = 2 * time.Minute
+	maxParallelReadOnlyTools = 4
 )
 
 var errActorReaped = errors.New("session actor reaped due to inactivity")
@@ -552,6 +553,8 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	prevTurnMCP, prevTurnSubagent := previousTurnToolUsage(events, op.turnID)
 	stepUsedMCP := false
 	stepUsedSubagent := false
+	hasPriorHistory := len(messages) > 2
+	isLocalProvider := providerName == string(llm.ProviderOpenAICompat) && isLocalOpenAICompatProfile(wsCfg, sess.ProviderProfile)
 
 	var finalText string
 	for step := 0; step < maxTurnSteps; step++ {
@@ -564,7 +567,8 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			Role:            subagentRole,
 			ToolScope:       effectiveToolScope,
 			ExposeMCPTools:  wsCfg.ExposeMCPTools,
-			IsLocalProvider: providerName == string(llm.ProviderOpenAICompat),
+			IsLocalProvider: isLocalProvider,
+			HasPriorHistory: hasPriorHistory,
 			Prompt:          op.prompt,
 			HasAttachments:  len(op.attachments) > 0,
 			Step:            step,
@@ -575,7 +579,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		tools := toolSel.Tools
 
 		stepMessages := messages
-		if len(tools) == 0 && len(stepMessages) > 0 && stepMessages[0].Role == llm.RoleSystem && subagentRole == "" {
+		if len(tools) == 0 && !hasPriorHistory && len(stepMessages) > 0 && stepMessages[0].Role == llm.RoleSystem && subagentRole == "" {
 			minimalSys := "You are vask, a helpful coding assistant. Reply concisely and naturally."
 			if strings.TrimSpace(agentsRes.Instructions) != "" {
 				minimalSys += "\n\n" + strings.TrimSpace(agentsRes.Instructions)
@@ -970,18 +974,35 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			return
 		}
 
-		for _, tc := range toolCalls {
+		for i := range toolCalls {
+			if strings.HasPrefix(toolCalls[i].Name, "mcp__") {
+				stepUsedMCP = true
+			} else if toolCalls[i].Name == "agent_spawn" || toolCalls[i].Name == "agent_status" || toolCalls[i].Name == "agent_cancel" {
+				stepUsedSubagent = true
+			}
+		}
+
+		classified := make([]classifiedToolCall, len(toolCalls))
+		for i, tc := range toolCalls {
+			classified[i] = a.classifyToolCall(sess, tc, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
+		}
+
+		if canParallelizeReadOnlyBatch(classified, sess.ApprovalPolicy) {
+			resMsgs, cancelled := a.executeParallelReadOnlyBatch(turnCtx, sess, op, &runner, classified, subagentRole)
+			if cancelled {
+				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
+				return
+			}
+			messages = append(messages, resMsgs...)
+			continue
+		}
+
+		for _, c := range classified {
 			if turnCtx.Err() != nil {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
-			if strings.HasPrefix(tc.Name, "mcp__") {
-				stepUsedMCP = true
-			} else if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
-				stepUsedSubagent = true
-			}
-
-			resMsg, cancelled := a.handleToolCall(turnCtx, sess, op, &runner, tc, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
+			resMsg, cancelled := a.handleClassifiedToolCall(turnCtx, sess, op, &runner, c, subagentRole)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
@@ -993,16 +1014,195 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	failTurn(ipc.CodeInternalError, "exceeded maximum tool steps per turn", false, "failed")
 }
 
-func (a *sessionActor) handleToolCall(
+type classifiedToolCall struct {
+	tc        llm.ToolCall
+	cls       ToolClassification
+	isMCPTool bool
+	safeArgs  json.RawMessage
+}
+
+type parallelToolOutcome struct {
+	outputJSON json.RawMessage
+	exitCode   *int
+	ok         bool
+	summary    string
+	durationMs int64
+	cancelled  bool
+}
+
+func canParallelizeReadOnlyBatch(calls []classifiedToolCall, approvalPolicy string) bool {
+	if len(calls) <= 1 {
+		return false
+	}
+	for _, c := range calls {
+		if c.cls.InvalidReason != "" || c.cls.Tier != TierReadOnly {
+			return false
+		}
+		if NeedsApproval(c.cls.Tier, approvalPolicy, false) {
+			return false
+		}
+		// Keep subagent spawn/cancel sequential to avoid interleaved parent orchestration events.
+		if c.tc.Name == "agent_spawn" || c.tc.Name == "agent_cancel" {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *sessionActor) executeParallelReadOnlyBatch(
 	turnCtx context.Context,
 	sess *store.Session,
 	op queuedOp,
 	runnerPtr **ipc.RunnerClient,
+	calls []classifiedToolCall,
+	subagentRole string,
+) ([]llm.Message, bool) {
+	if turnCtx.Err() != nil {
+		return nil, true
+	}
+
+	for _, c := range calls {
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "tool.proposed",
+			Payload: map[string]any{
+				"callId": c.tc.ID,
+				"tool":   c.tc.Name,
+				"tier":   c.cls.Tier,
+				"args":   c.safeArgs,
+			},
+		})
+	}
+	for _, c := range calls {
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "tool.started",
+			Payload: map[string]any{
+				"callId":         c.tc.ID,
+				"tool":           c.tc.Name,
+				"sandboxProfile": c.cls.SandboxProfile,
+			},
+		})
+	}
+
+	var runnerMu sync.Mutex
+	getRunner := func() *ipc.RunnerClient {
+		runnerMu.Lock()
+		defer runnerMu.Unlock()
+		return *runnerPtr
+	}
+	restartRunner := func(failed *ipc.RunnerClient) (*ipc.RunnerClient, bool) {
+		runnerMu.Lock()
+		defer runnerMu.Unlock()
+		if turnCtx.Err() != nil {
+			return *runnerPtr, false
+		}
+		if *runnerPtr != failed && *runnerPtr != nil {
+			return *runnerPtr, true
+		}
+		a.daemon.runners.Invalidate(sess.WorkspaceRoot, failed)
+		newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot)
+		if rerr != nil {
+			return *runnerPtr, false
+		}
+		*runnerPtr = newRunner
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "runner.restarted",
+			Payload: map[string]any{
+				"workspaceRoot": sess.WorkspaceRoot,
+			},
+		})
+		return newRunner, true
+	}
+
+	outcomes := make([]parallelToolOutcome, len(calls))
+	sem := make(chan struct{}, maxParallelReadOnlyTools)
+	var wg sync.WaitGroup
+
+	for i, c := range calls {
+		i, c := i, c
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-turnCtx.Done():
+				outcomes[i] = parallelToolOutcome{cancelled: true}
+				return
+			}
+			if turnCtx.Err() != nil {
+				outcomes[i] = parallelToolOutcome{cancelled: true}
+				return
+			}
+			out, exitCode, ok, summary, durMs, cancelled := a.executeToolCallAction(
+				turnCtx, sess, op, getRunner, restartRunner, c, subagentRole,
+			)
+			outcomes[i] = parallelToolOutcome{
+				outputJSON: out,
+				exitCode:   exitCode,
+				ok:         ok,
+				summary:    summary,
+				durationMs: durMs,
+				cancelled:  cancelled,
+			}
+		}()
+	}
+	wg.Wait()
+
+	if turnCtx.Err() != nil {
+		return nil, true
+	}
+	for _, out := range outcomes {
+		if out.cancelled {
+			return nil, true
+		}
+	}
+
+	msgs := make([]llm.Message, 0, len(calls))
+	for i, c := range calls {
+		out := outcomes[i]
+		outputJSON := out.outputJSON
+		if a.daemon.redactor != nil && len(outputJSON) > 0 {
+			outputJSON = a.daemon.redactor.RedactJSON(outputJSON)
+		}
+		completedPayload := map[string]any{
+			"callId":     c.tc.ID,
+			"tool":       c.tc.Name,
+			"ok":         out.ok,
+			"durationMs": out.durationMs,
+			"summary":    out.summary,
+			"output":     json.RawMessage(outputJSON),
+		}
+		if out.exitCode != nil {
+			completedPayload["exitCode"] = *out.exitCode
+		}
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "tool.completed",
+			Payload:   completedPayload,
+		})
+		msgs = append(msgs, toolResultMessage(c.tc, outputJSON, !out.ok))
+	}
+	return msgs, false
+}
+
+func (a *sessionActor) classifyToolCall(
+	sess *store.Session,
 	tc llm.ToolCall,
 	subagentRole string,
 	activeMCPTools []mcpclient.DiscoveredTool,
 	ambiguousErr string,
-) (llm.Message, bool) {
+) classifiedToolCall {
 	var cls ToolClassification
 	isMCPTool := false
 	if ambiguousErr != "" {
@@ -1051,6 +1251,25 @@ func (a *sessionActor) handleToolCall(
 	if a.daemon.redactor != nil {
 		safeArgs = a.daemon.redactor.RedactJSON(safeArgs)
 	}
+	return classifiedToolCall{
+		tc:        tc,
+		cls:       cls,
+		isMCPTool: isMCPTool,
+		safeArgs:  safeArgs,
+	}
+}
+
+func (a *sessionActor) handleClassifiedToolCall(
+	turnCtx context.Context,
+	sess *store.Session,
+	op queuedOp,
+	runnerPtr **ipc.RunnerClient,
+	c classifiedToolCall,
+	subagentRole string,
+) (llm.Message, bool) {
+	tc := c.tc
+	cls := c.cls
+	safeArgs := c.safeArgs
 
 	_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 		SessionID: a.sessionID,
@@ -1103,8 +1322,8 @@ func (a *sessionActor) handleToolCall(
 		if a.daemon.redactor != nil {
 			redSummary = a.daemon.redactor.Redact(redSummary)
 			if cls.Command != nil {
-				c := a.daemon.redactor.Redact(*cls.Command)
-				redCommand = &c
+				cmdStr := a.daemon.redactor.Redact(*cls.Command)
+				redCommand = &cmdStr
 			}
 			for _, p := range cls.Paths {
 				redPaths = append(redPaths, a.daemon.redactor.Redact(p))
@@ -1236,62 +1455,41 @@ func (a *sessionActor) handleToolCall(
 		},
 	})
 
-	start := time.Now()
-	var (
-		outputJSON json.RawMessage
-		exitCode   *int
-		ok         bool
-		summary    string
-		cancelled  bool
-	)
-	if isMCPTool {
-		mcpWS := sess.WorkspaceRoot
-		if sess.UserConfigOnly {
-			mcpWS = ""
+	getRunner := func() *ipc.RunnerClient { return *runnerPtr }
+	restartRunner := func(failed *ipc.RunnerClient) (*ipc.RunnerClient, bool) {
+		a.daemon.runners.Invalidate(sess.WorkspaceRoot, failed)
+		newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot)
+		if rerr != nil {
+			return *runnerPtr, false
 		}
-		mcpRes := a.daemon.mcp.CallTool(turnCtx, mcpWS, tc.Name, tc.Arguments)
-		outputJSON = mcpRes.OutputJSON
-		ok = !mcpRes.IsError
-		summary = mcpRes.Summary
-		cancelled = mcpRes.Cancelled
-	} else if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
-		switch tc.Name {
-		case "agent_spawn":
-			outputJSON, ok, summary, cancelled = a.daemon.spawnSubagentTool(turnCtx, sess, op.turnID, op.modelOverride, tc.Arguments)
-		case "agent_status":
-			outputJSON, ok, summary = a.daemon.subagentStatusTool(turnCtx, a.sessionID, tc.Arguments)
-		case "agent_cancel":
-			outputJSON, ok, summary = a.daemon.subagentCancelTool(turnCtx, a.sessionID, tc.Arguments)
-		}
-	} else {
-		var transportErr bool
-		outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc, subagentRole)
-		if transportErr && !cancelled && turnCtx.Err() == nil {
-			a.daemon.runners.Invalidate(sess.WorkspaceRoot, *runnerPtr)
-			if newRunner, _, _, rerr := a.daemon.runners.Acquire(turnCtx, sess.WorkspaceRoot); rerr == nil {
-				*runnerPtr = newRunner
-				_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-					SessionID: a.sessionID,
-					TurnID:    op.turnID,
-					OpID:      op.opID,
-					Type:      "runner.restarted",
-					Payload: map[string]any{
-						"workspaceRoot": sess.WorkspaceRoot,
-					},
-				})
-				outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, *runnerPtr, tc, subagentRole)
-			}
-		}
+		*runnerPtr = newRunner
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "runner.restarted",
+			Payload: map[string]any{
+				"workspaceRoot": sess.WorkspaceRoot,
+			},
+		})
+		return newRunner, true
 	}
+
+	outputJSON, exitCode, ok, summary, durMs, cancelled := a.executeToolCallAction(
+		turnCtx, sess, op, getRunner, restartRunner, c, subagentRole,
+	)
 	if cancelled {
 		return llm.Message{}, true
 	}
 
+	if a.daemon.redactor != nil && len(outputJSON) > 0 {
+		outputJSON = a.daemon.redactor.RedactJSON(outputJSON)
+	}
 	completedPayload := map[string]any{
 		"callId":     tc.ID,
 		"tool":       tc.Name,
 		"ok":         ok,
-		"durationMs": time.Since(start).Milliseconds(),
+		"durationMs": durMs,
 		"summary":    summary,
 		"output":     json.RawMessage(outputJSON),
 	}
@@ -1306,10 +1504,49 @@ func (a *sessionActor) handleToolCall(
 		Payload:   completedPayload,
 	})
 
-	if a.daemon.redactor != nil && len(outputJSON) > 0 {
-		outputJSON = a.daemon.redactor.RedactJSON(outputJSON)
-	}
 	return toolResultMessage(tc, outputJSON, !ok), false
+}
+
+func (a *sessionActor) executeToolCallAction(
+	turnCtx context.Context,
+	sess *store.Session,
+	op queuedOp,
+	getRunner func() *ipc.RunnerClient,
+	restartRunner func(failed *ipc.RunnerClient) (*ipc.RunnerClient, bool),
+	c classifiedToolCall,
+	subagentRole string,
+) (outputJSON json.RawMessage, exitCode *int, ok bool, summary string, durationMs int64, cancelled bool) {
+	tc := c.tc
+	start := time.Now()
+	if c.isMCPTool {
+		mcpWS := sess.WorkspaceRoot
+		if sess.UserConfigOnly {
+			mcpWS = ""
+		}
+		mcpRes := a.daemon.mcp.CallTool(turnCtx, mcpWS, tc.Name, tc.Arguments)
+		return mcpRes.OutputJSON, nil, !mcpRes.IsError, mcpRes.Summary, time.Since(start).Milliseconds(), mcpRes.Cancelled
+	}
+	if tc.Name == "agent_spawn" || tc.Name == "agent_status" || tc.Name == "agent_cancel" {
+		switch tc.Name {
+		case "agent_spawn":
+			outputJSON, ok, summary, cancelled = a.daemon.spawnSubagentTool(turnCtx, sess, op.turnID, op.modelOverride, tc.Arguments)
+		case "agent_status":
+			outputJSON, ok, summary = a.daemon.subagentStatusTool(turnCtx, a.sessionID, tc.Arguments)
+		case "agent_cancel":
+			outputJSON, ok, summary = a.daemon.subagentCancelTool(turnCtx, a.sessionID, tc.Arguments)
+		}
+		return outputJSON, nil, ok, summary, time.Since(start).Milliseconds(), cancelled
+	}
+
+	curRunner := getRunner()
+	var transportErr bool
+	outputJSON, exitCode, ok, summary, cancelled, transportErr = a.executeRunnerTool(turnCtx, op, curRunner, tc, subagentRole)
+	if transportErr && !cancelled && turnCtx.Err() == nil {
+		if newRunner, restarted := restartRunner(curRunner); restarted {
+			outputJSON, exitCode, ok, summary, cancelled, _ = a.executeRunnerTool(turnCtx, op, newRunner, tc, subagentRole)
+		}
+	}
+	return outputJSON, exitCode, ok, summary, time.Since(start).Milliseconds(), cancelled
 }
 
 func isRunnerTransportErr(err error) bool {
@@ -1668,9 +1905,11 @@ func previousTurnToolUsage(events []store.Event, currentTurnID string) (usedMCP,
 				}
 			}
 		}
-		return usedMCP, usedSubagent
+		if usedMCP && usedSubagent {
+			break
+		}
 	}
-	return false, false
+	return usedMCP, usedSubagent
 }
 
 func formatFSListToolOutput(res *ipc.FSListResult) json.RawMessage {

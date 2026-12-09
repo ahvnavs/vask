@@ -368,6 +368,12 @@ func canonicalSecretKey(provider string) string {
 		return "OPENAI_API_KEY"
 	case "gemini", "google":
 		return "GEMINI_API_KEY"
+	case "groq":
+		return "GROQ_API_KEY"
+	case "openrouter":
+		return "OPENROUTER_API_KEY"
+	case "deepseek":
+		return "DEEPSEEK_API_KEY"
 	default:
 		return strings.TrimSpace(provider)
 	}
@@ -486,6 +492,29 @@ func runModelsCmd(opts commonOpts, args []string) int {
 		fmt.Printf("Ollama (%s): unreachable (%s)\n", res.OllamaBaseURL, res.OllamaError)
 	}
 
+	if len(res.LocalEngines) > 0 {
+		fmt.Println("\nLocal Inference Engines:")
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "ENGINE\tENDPOINT\tSTATUS\tMODELS")
+		for _, eng := range res.LocalEngines {
+			status := "unreachable"
+			modelsDesc := "-"
+			if eng.Reachable {
+				status = "reachable"
+				if len(eng.Models) > 0 {
+					modelsDesc = strings.Join(eng.Models, ", ")
+					if len(modelsDesc) > 60 {
+						modelsDesc = fmt.Sprintf("%d model(s): %s...", len(eng.Models), modelsDesc[:57])
+					}
+				} else {
+					modelsDesc = "(loaded, 0 listed)"
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", eng.Name, eng.BaseURL, status, modelsDesc)
+		}
+		_ = tw.Flush()
+	}
+
 	if len(res.OllamaModels) > 0 {
 		fmt.Println("\nLocal Ollama Models:")
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
@@ -503,13 +532,17 @@ func runModelsCmd(opts commonOpts, args []string) int {
 	if len(res.Profiles) > 0 {
 		fmt.Println("\nConfigured Profiles:")
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "PROFILE\tPROVIDER\tMODEL\tLOCAL ONLY")
+		fmt.Fprintln(tw, "PROFILE\tPROVIDER\tMODEL\tBASE URL\tLOCAL ONLY")
 		for _, p := range res.Profiles {
 			name := p.Name
 			if p.Default {
 				name += " *"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%v\n", name, p.Provider, p.Model, p.LocalOnly)
+			baseURL := p.BaseURL
+			if baseURL == "" {
+				baseURL = "-"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%v\n", name, p.Provider, p.Model, baseURL, p.LocalOnly)
 		}
 		_ = tw.Flush()
 	}

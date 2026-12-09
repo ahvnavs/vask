@@ -23,6 +23,7 @@ import (
 
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/vault"
+	"github.com/vask-ai/vask/internal/version"
 )
 
 const (
@@ -123,7 +124,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 	ver := strings.TrimSpace(cfg.DaemonVersion)
 	if ver == "" {
-		ver = "0.1.0"
+		ver = version.Version
 	}
 	return &Manager{
 		vault:         cfg.Vault,

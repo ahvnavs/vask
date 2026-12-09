@@ -110,6 +110,43 @@ func DefaultConfigDir() string {
 
 // DefaultConfig returns the built-in default configuration.
 func DefaultConfig() Config {
+	profiles := map[string]ProfileConfig{
+		"coding": {
+			Provider:  string(llm.ProviderOpenAICompat),
+			Model:     "qwen2.5-coder:32b",
+			SecretKey: "OPENAI_API_KEY",
+			EnvVar:    "OPENAI_API_KEY",
+		},
+		"fast": {
+			Provider:      string(llm.ProviderGemini),
+			Model:         "gemini-3.8-flash",
+			SecretKey:     "GEMINI_API_KEY",
+			EnvVar:        "GEMINI_API_KEY",
+			RequireAPIKey: true,
+		},
+		"reasoning": {
+			Provider:      string(llm.ProviderGemini),
+			Model:         "gemini-3.8-pro",
+			SecretKey:     "GEMINI_API_KEY",
+			EnvVar:        "GEMINI_API_KEY",
+			RequireAPIKey: true,
+		},
+		"local-only": {
+			Provider:  string(llm.ProviderOpenAICompat),
+			Model:     "qwen2.5-coder:32b",
+			LocalOnly: true,
+		},
+	}
+	for _, preset := range llm.BuiltinPresets() {
+		profiles[preset.Name] = ProfileConfig{
+			Provider:      string(preset.Kind),
+			Model:         preset.DefaultModel,
+			BaseURL:       preset.BaseURL,
+			SecretKey:     preset.SecretKey,
+			EnvVar:        preset.EnvVar,
+			RequireAPIKey: preset.RequireAPIKey,
+		}
+	}
 	return Config{
 		Provider:          DefaultProvider,
 		ApprovalMode:      DefaultApprovalMode,
@@ -120,33 +157,7 @@ func DefaultConfig() Config {
 		AutoCompactTokens: DefaultAutoCompactTokens,
 		AgentsMDMaxBytes:  DefaultAgentsMDMaxBytes,
 		MCPServers:        make(map[string]MCPServerConfig),
-		Profiles: map[string]ProfileConfig{
-			"coding": {
-				Provider:  string(llm.ProviderOpenAICompat),
-				Model:     "qwen2.5-coder:32b",
-				SecretKey: "OPENAI_API_KEY",
-				EnvVar:    "OPENAI_API_KEY",
-			},
-			"fast": {
-				Provider:      string(llm.ProviderGemini),
-				Model:         "gemini-3.8-flash",
-				SecretKey:     "GEMINI_API_KEY",
-				EnvVar:        "GEMINI_API_KEY",
-				RequireAPIKey: true,
-			},
-			"reasoning": {
-				Provider:      string(llm.ProviderGemini),
-				Model:         "gemini-3.8-pro",
-				SecretKey:     "GEMINI_API_KEY",
-				EnvVar:        "GEMINI_API_KEY",
-				RequireAPIKey: true,
-			},
-			"local-only": {
-				Provider:  string(llm.ProviderOpenAICompat),
-				Model:     "qwen2.5-coder:32b",
-				LocalOnly: true,
-			},
-		},
+		Profiles:          profiles,
 	}
 }
 
@@ -214,6 +225,11 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 	if cli.HasProvider && strings.TrimSpace(cli.Provider) != "" {
 		cfg.Provider = strings.TrimSpace(cli.Provider)
 		cfg.ExplicitProvider = true
+	}
+	if _, exists := cfg.Profiles[cfg.Provider]; !exists {
+		if preset, ok := llm.LookupPreset(cfg.Provider); ok {
+			cfg.Provider = preset.Name
+		}
 	}
 	if cli.HasModel && strings.TrimSpace(cli.Model) != "" {
 		cfg.Model = strings.TrimSpace(cli.Model)

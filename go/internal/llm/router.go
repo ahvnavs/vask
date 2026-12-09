@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/vask-ai/vask/internal/vault"
 )
@@ -63,6 +64,8 @@ type Router struct {
 	openAIBaseURL    string
 	geminiBaseURL    string
 	httpClient       *http.Client
+	openAIHTTPClient *http.Client
+	geminiHTTPClient *http.Client
 	openAICompat     *OpenAICompatProvider
 	gemini           *GeminiProvider
 	extraOpenAI      map[string]*OpenAICompatProvider
@@ -78,11 +81,20 @@ func NewRouter(cfg RouterConfig) *Router {
 	}
 
 	if cfg.AllowEnvFallback && red != nil {
-		for _, envName := range []string{"OPENAI_API_KEY", "GEMINI_API_KEY"} {
+		for _, envName := range KnownSecretEnvVars() {
 			if val := os.Getenv(envName); val != "" {
 				red.Track(val)
 			}
 		}
+	}
+
+	openAIClient := cfg.HTTPClient
+	if openAIClient == nil {
+		openAIClient = NewTunedHTTPClient(120 * time.Second)
+	}
+	geminiClient := cfg.HTTPClient
+	if geminiClient == nil {
+		geminiClient = NewTunedHTTPClient(60 * time.Second)
 	}
 
 	profiles := map[string]ProfileConfig{
@@ -116,6 +128,23 @@ func NewRouter(cfg RouterConfig) *Router {
 			LocalOnly: true,
 		},
 	}
+	for _, preset := range BuiltinPresets() {
+		baseURL := preset.BaseURL
+		if preset.Name == "gemini" && strings.TrimSpace(cfg.GeminiBaseURL) != "" {
+			baseURL = cfg.GeminiBaseURL
+		}
+		if preset.Name == "openai_compat" && strings.TrimSpace(cfg.OpenAIBaseURL) != "" {
+			baseURL = cfg.OpenAIBaseURL
+		}
+		profiles[preset.Name] = ProfileConfig{
+			Provider:      preset.Kind,
+			Model:         preset.DefaultModel,
+			BaseURL:       baseURL,
+			SecretKey:     preset.SecretKey,
+			EnvVar:        preset.EnvVar,
+			RequireAPIKey: preset.RequireAPIKey,
+		}
+	}
 	for k, v := range cfg.Profiles {
 		profiles[k] = v
 	}
@@ -128,14 +157,16 @@ func NewRouter(cfg RouterConfig) *Router {
 		openAIBaseURL:    cfg.OpenAIBaseURL,
 		geminiBaseURL:    cfg.GeminiBaseURL,
 		httpClient:       cfg.HTTPClient,
+		openAIHTTPClient: openAIClient,
+		geminiHTTPClient: geminiClient,
 		openAICompat: NewOpenAICompatProvider(OpenAICompatConfig{
 			BaseURL:    cfg.OpenAIBaseURL,
-			HTTPClient: cfg.HTTPClient,
+			HTTPClient: openAIClient,
 			Redactor:   red,
 		}),
 		gemini: NewGeminiProvider(GeminiConfig{
 			BaseURL:    cfg.GeminiBaseURL,
-			HTTPClient: cfg.HTTPClient,
+			HTTPClient: geminiClient,
 			Redactor:   red,
 		}),
 		extraOpenAI: make(map[string]*OpenAICompatProvider),
@@ -174,6 +205,16 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 	if strings.TrimSpace(profile) == "" && strings.TrimSpace(overrides.DefaultProfile) != "" {
 		profile = overrides.DefaultProfile
 	}
+	if _, ok := overrides.Profiles[profile]; !ok {
+		r.mu.RLock()
+		_, hasDirect := r.profiles[profile]
+		r.mu.RUnlock()
+		if !hasDirect {
+			if preset, ok := LookupPreset(profile); ok {
+				profile = preset.Name
+			}
+		}
+	}
 
 	r.mu.RLock()
 	prof, hasProf := r.profiles[profile]
@@ -206,9 +247,11 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 		kind = prof.Provider
 	}
 
-	// Allow explicit provider prefix or gemini-* model inference unless strict local-only.
+	// Allow explicit provider prefix or gemini-* model inference unless strict local-only
+	// or targeting a specific OpenAI-compatible gateway profile with its own base URL.
 	localOnly := hasProf && prof.LocalOnly
 	explicitOpenAI := strings.EqualFold(strings.TrimSpace(profile), "openai")
+	hasDedicatedOpenAIBase := hasProf && prof.Provider == ProviderOpenAICompat && strings.TrimSpace(prof.BaseURL) != ""
 	switch {
 	case strings.HasPrefix(model, "gemini:"):
 		if localOnly {
@@ -223,7 +266,7 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 	case strings.HasPrefix(model, "openai_compat:"):
 		kind = ProviderOpenAICompat
 		model = strings.TrimPrefix(model, "openai_compat:")
-	case strings.HasPrefix(strings.ToLower(model), "gemini-"):
+	case strings.HasPrefix(strings.ToLower(model), "gemini-") && !hasDedicatedOpenAIBase:
 		if localOnly {
 			return ResolvedTarget{}, &ProviderError{Provider: ProviderGemini, Message: "cloud gemini model forbidden in local-only profile"}
 		}
@@ -257,20 +300,23 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 		if effectiveBaseURL == "" {
 			effectiveBaseURL = r.openAIBaseURL
 		}
-		if localOnly && isCloudOpenAIURL(effectiveBaseURL) {
-			return ResolvedTarget{}, &ProviderError{Provider: ProviderOpenAICompat, Message: "cloud openai endpoint forbidden in local-only profile"}
+		if localOnly && effectiveBaseURL != "" && !IsLoopbackBaseURL(effectiveBaseURL) {
+			return ResolvedTarget{}, &ProviderError{Provider: ProviderOpenAICompat, Message: "non-loopback endpoint forbidden in local-only profile"}
 		}
 		provider = r.openAIForBaseURL(effectiveBaseURL)
 		secretKeys = []string{"OPENAI_API_KEY", "openai", "openai_compat"}
 		envVar = "OPENAI_API_KEY"
-		requireAPIKey = explicitOpenAI || (hasProf && prof.RequireAPIKey) || isCloudOpenAIURL(effectiveBaseURL)
-		missingHintProvider = "openai"
+		requireAPIKey = explicitOpenAI || (hasProf && prof.RequireAPIKey) || IsCloudBaseURL(effectiveBaseURL)
+		missingHintProvider = hintProviderForProfile(profile, prof)
 	default:
 		return ResolvedTarget{}, fmt.Errorf("unsupported provider kind %q", kind)
 	}
 
 	if hasProf && prof.SecretKey != "" {
 		secretKeys = append([]string{prof.SecretKey}, secretKeys...)
+		if strings.TrimSpace(profile) != "" {
+			secretKeys = append(secretKeys, strings.ToLower(strings.TrimSpace(profile)))
+		}
 	}
 	if hasProf && prof.EnvVar != "" {
 		envVar = prof.EnvVar
@@ -306,7 +352,7 @@ func (r *Router) openAIForBaseURL(baseURL string) *OpenAICompatProvider {
 	}
 	p := NewOpenAICompatProvider(OpenAICompatConfig{
 		BaseURL:    norm,
-		HTTPClient: r.httpClient,
+		HTTPClient: r.openAIHTTPClient,
 		Redactor:   r.redactor,
 	})
 	r.extraOpenAI[norm] = p
@@ -325,16 +371,28 @@ func (r *Router) geminiForBaseURL(baseURL string) *GeminiProvider {
 	}
 	p := NewGeminiProvider(GeminiConfig{
 		BaseURL:    norm,
-		HTTPClient: r.httpClient,
+		HTTPClient: r.geminiHTTPClient,
 		Redactor:   r.redactor,
 	})
 	r.extraGemini[norm] = p
 	return p
 }
 
-func isCloudOpenAIURL(baseURL string) bool {
-	u := strings.ToLower(strings.TrimSpace(baseURL))
-	return strings.Contains(u, "api.openai.com")
+func hintProviderForProfile(profile string, prof ProfileConfig) string {
+	switch strings.ToUpper(strings.TrimSpace(prof.SecretKey)) {
+	case "GROQ_API_KEY":
+		return "groq"
+	case "OPENROUTER_API_KEY":
+		return "openrouter"
+	case "DEEPSEEK_API_KEY":
+		return "deepseek"
+	case "GEMINI_API_KEY":
+		return "gemini"
+	}
+	if preset, ok := LookupPreset(profile); ok && !preset.Local {
+		return preset.Name
+	}
+	return "openai"
 }
 
 func (r *Router) resolveAPIKey(kind ProviderKind, secretKeys []string, envVar string, localOnly, requireAPIKey bool) (string, error) {

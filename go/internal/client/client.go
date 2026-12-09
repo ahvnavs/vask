@@ -14,11 +14,15 @@ import (
 	"time"
 
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/version"
+)
+
+var (
+	// DefaultClientVersion is reported in the `initialize` handshake.
+	DefaultClientVersion = version.Version
 )
 
 const (
-	// DefaultClientVersion is reported in the `initialize` handshake.
-	DefaultClientVersion = "0.1.0"
 	// eventChannelCapacity bounds buffered event.emitted notifications without
 	// blocking the socket reader goroutine.
 	eventChannelCapacity = 1024

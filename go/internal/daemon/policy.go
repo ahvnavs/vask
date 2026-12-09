@@ -83,6 +83,7 @@ type ToolSelectionOptions struct {
 	ToolScope       string // "core_tools_first" (default), "core", or "all"
 	ExposeMCPTools  string // "auto" (default), "always", or "never"
 	IsLocalProvider bool
+	HasPriorHistory bool
 	Prompt          string
 	HasAttachments  bool
 	Step            int
@@ -143,11 +144,12 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 		exposeMCP = config.DefaultExposeMCPTools
 	}
 
-	// On local providers using core_tools_first, skip attaching tool schemas on pure
-	// conversational turns (e.g. "hi", "thanks") when no tools or attachments are requested.
+	// On local providers using core_tools_first, skip attaching tool schemas on initial pure
+	// conversational turns (e.g. "hi", "thanks") when no prior turns, tools, or attachments exist.
 	if opts.IsLocalProvider &&
 		scope == config.ToolScopeCoreToolsFirst &&
 		opts.Step == 0 &&
+		!opts.HasPriorHistory &&
 		!opts.HasAttachments &&
 		!opts.WithMCP &&
 		!opts.WithSubagents &&
@@ -233,6 +235,12 @@ func SelectToolsForTurn(opts ToolSelectionOptions, mcpTools []mcpclient.Discover
 			})
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	sort.Slice(activeMCP, func(i, j int) bool {
+		return activeMCP[i].FullName < activeMCP[j].FullName
+	})
 	return ToolSelectionResult{
 		Tools:             out,
 		ActiveMCPTools:    activeMCP,

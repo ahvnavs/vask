@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -699,5 +701,145 @@ func TestDiscoverOllamaRunning(t *testing.T) {
 	}
 	if models[0].Name != "llama3.2:latest" || models[0].SizeVRAM != 0 || models[0].Details.ParameterSize != "3.2B" {
 		t.Fatalf("unexpected running model metadata: %+v", models[0])
+	}
+}
+
+func TestTunedHTTPTransportAndConnectionReuse(t *testing.T) {
+	tr := NewTunedHTTPTransport(45 * time.Second)
+	if !tr.ForceAttemptHTTP2 || tr.MaxIdleConnsPerHost < 8 || tr.IdleConnTimeout <= 0 || tr.ResponseHeaderTimeout != 45*time.Second {
+		t.Fatalf("unexpected tuned transport config: %+v", tr)
+	}
+
+	var newConns atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	router := NewRouter(RouterConfig{OpenAIBaseURL: srv.URL})
+	for i := 0; i < 3; i++ {
+		_, _, ch, err := router.StreamTurn(context.Background(), "coding", "test-model", TurnRequest{
+			Messages: []Message{TextMessage(RoleUser, "ping")},
+		})
+		if err != nil {
+			t.Fatalf("step %d StreamTurn: %v", i, err)
+		}
+		for range ch {
+		}
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("expected 1 reused TCP connection across 3 turns, got %d new connections", got)
+	}
+}
+
+func TestBuiltinPresetsAndLocalEngineDiscovery(t *testing.T) {
+	// Verify all required cloud & local presets resolve cleanly.
+	for _, tc := range []struct {
+		name        string
+		wantKind    ProviderKind
+		wantKeyHint string
+		wantLocal   bool
+	}{
+		{"groq", ProviderOpenAICompat, "groq", false},
+		{"openrouter", ProviderOpenAICompat, "openrouter", false},
+		{"openai", ProviderOpenAICompat, "openai", false},
+		{"gemini", ProviderGemini, "gemini", false},
+		{"deepseek", ProviderOpenAICompat, "deepseek", false},
+		{"ollama", ProviderOpenAICompat, "", true},
+		{"lmstudio", ProviderOpenAICompat, "", true},
+		{"llamacpp", ProviderOpenAICompat, "", true},
+		{"llama.cpp", ProviderOpenAICompat, "", true},
+		{"llamafile", ProviderOpenAICompat, "", true},
+		{"vllm", ProviderOpenAICompat, "", true},
+	} {
+		p, ok := LookupPreset(tc.name)
+		if !ok {
+			t.Fatalf("LookupPreset(%q) returned false", tc.name)
+		}
+		if p.Kind != tc.wantKind || p.Local != tc.wantLocal {
+			t.Fatalf("LookupPreset(%q) = %+v", tc.name, p)
+		}
+		router := NewRouter(RouterConfig{})
+		target, err := router.Resolve(tc.name, "", "")
+		if tc.wantKeyHint != "" {
+			if err == nil || !strings.Contains(err.Error(), `vask auth set `+tc.wantKeyHint) {
+				t.Fatalf("Resolve(%q) expected missing key hint %q, got target=%+v err=%v", tc.name, tc.wantKeyHint, target, err)
+			}
+		} else if err != nil {
+			t.Fatalf("Resolve(%q) unexpected error for local preset: %v", tc.name, err)
+		}
+	}
+
+	// Verify DiscoverLocalEngines probes all 4 local engines concurrently.
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			_, _ = io.WriteString(w, `{"models":[{"name":"qwen2.5-coder:7b"}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollamaSrv.Close()
+
+	lmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"qwen2.5-7b-instruct"}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer lmSrv.Close()
+
+	vllmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"Qwen/Qwen2.5-Coder-32B-Instruct"}]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer vllmSrv.Close()
+
+	engines := DiscoverLocalEngines(context.Background(), ollamaSrv.URL, nil, map[string]string{
+		"lmstudio": lmSrv.URL + "/v1",
+		"llamacpp": "http://127.0.0.1:1", // unreachable
+		"vllm":     vllmSrv.URL + "/v1",
+	})
+	if len(engines) != 4 {
+		t.Fatalf("expected 4 local engines, got %d", len(engines))
+	}
+	byName := make(map[string]LocalEngineStatus, len(engines))
+	for _, e := range engines {
+		byName[e.Name] = e
+	}
+	if !byName["ollama"].Reachable || len(byName["ollama"].Models) != 1 || byName["ollama"].Models[0] != "qwen2.5-coder:7b" {
+		t.Fatalf("unexpected ollama engine status: %+v", byName["ollama"])
+	}
+	if !byName["lmstudio"].Reachable || len(byName["lmstudio"].Models) != 1 || byName["lmstudio"].Models[0] != "qwen2.5-7b-instruct" {
+		t.Fatalf("unexpected lmstudio engine status: %+v", byName["lmstudio"])
+	}
+	if byName["llamacpp"].Reachable {
+		t.Fatalf("expected llamacpp unreachable, got %+v", byName["llamacpp"])
+	}
+	if !byName["vllm"].Reachable || len(byName["vllm"].Models) != 1 || byName["vllm"].Models[0] != "Qwen/Qwen2.5-Coder-32B-Instruct" {
+		t.Fatalf("unexpected vllm engine status: %+v", byName["vllm"])
+	}
+
+	// Verify URL-based cloud/loopback classification and local-only enforcement.
+	if IsCloudBaseURL("http://127.0.0.1:8080/proxy?host=api.openai.com") {
+		t.Fatal("loopback proxy URL must not be misclassified as cloud")
+	}
+	if !IsCloudBaseURL("https://api.together.xyz/v1") {
+		t.Fatal("custom remote URL must be classified as cloud")
+	}
+	localOnlyRouter := NewRouter(RouterConfig{OpenAIBaseURL: "https://api.together.xyz/v1"})
+	if _, err := localOnlyRouter.Resolve("local-only", "", ""); err == nil || !strings.Contains(err.Error(), "non-loopback") {
+		t.Fatalf("expected local-only to reject non-loopback custom endpoint, got: %v", err)
 	}
 }

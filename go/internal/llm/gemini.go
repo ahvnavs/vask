@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,11 +41,7 @@ func NewGeminiProvider(cfg GeminiConfig) *GeminiProvider {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{
-			Transport: &http.Transport{
-				ResponseHeaderTimeout: 30 * time.Second,
-			},
-		}
+		client = NewTunedHTTPClient(60 * time.Second)
 	}
 	idle := cfg.StreamIdleTimeout
 	if idle <= 0 {
@@ -418,8 +415,13 @@ func buildGeminiRequest(req TurnRequest) geminiRequest {
 		out.SystemInstruction = &geminiContent{Parts: sysParts}
 	}
 	if len(req.Tools) > 0 {
-		decls := make([]geminiFunctionDecl, 0, len(req.Tools))
-		for _, t := range req.Tools {
+		sorted := make([]ToolDefinition, len(req.Tools))
+		copy(sorted, req.Tools)
+		sort.Slice(sorted, func(i, j int) bool {
+			return sorted[i].Name < sorted[j].Name
+		})
+		decls := make([]geminiFunctionDecl, 0, len(sorted))
+		for _, t := range sorted {
 			decls = append(decls, geminiFunctionDecl{
 				Name:        t.Name,
 				Description: t.Description,

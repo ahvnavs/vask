@@ -53,6 +53,7 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
   "result": {
     "protocolVersion": "1.0",
     "daemonVersion": "0.1.0",
+    "daemonCommit": "dev",
     "vaultUnlocked": true,
     "vaultMode": "keyfile",
     "runnerReady": true,
@@ -75,9 +76,9 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
 - `auth.set` (alias `secret.set`): Params `{ "key": string, "value": string }`. Returns `{ "stored": true }`. **Secret values are never returned in any RPC response or event.**
 
 #### `models.list` (Request: Client -> Daemon)
-Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) plus live local Ollama model discovery (`GET <ollama_base_url>/api/tags`, 1.5s timeout).
+Returns configured provider profiles (merged from `vask.toml` / `.vask.toml`) plus live local inference engine discovery (`ollama` `/api/tags`, `lmstudio` `127.0.0.1:1234`, `llamacpp` `127.0.0.1:8080`, `vllm` `127.0.0.1:8000`).
 - Params: `{ "workspaceRoot"?: string }`
-- Result: `{ "defaultProfile": string, "defaultModel": string, "ollamaBaseUrl": string, "ollamaReachable": boolean, "ollamaError"?: string, "profiles": [{ "name", "provider", "model", "baseUrl"?, "localOnly"?, "default"? }], "ollamaModels": [{ "name", "size"?, "modifiedAt"? }] }`
+- Result: `{ "defaultProfile": string, "defaultModel": string, "ollamaBaseUrl": string, "ollamaReachable": boolean, "ollamaError"?: string, "profiles": [{ "name", "provider", "model", "baseUrl"?, "localOnly"?, "default"? }], "ollamaModels": [{ "name", "size"?, "modifiedAt"? }], "localEngines"?: [{ "name", "displayName", "baseUrl", "reachable", "models"?: string[], "error"?: string }] }`
 
 #### `mcp.list` / `mcp.reload` (Requests: Client -> Daemon)
 - `mcp.list`: Returns configured MCP servers, transport, trust state, connection status (`"connected" | "disconnected" | "error" | "untrusted" | "disabled"`), last error, and discovered tools (namespaced as `mcp__<server>__<tool>` with description and approval tier).

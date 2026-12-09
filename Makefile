@@ -9,20 +9,25 @@ RUNNER_RELEASE_BIN := $(ROOT_DIR)/runner/target/release/vask-runner
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 
+VERSION ?= 0.6.0
+GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo dev)
+VERSION_LDFLAGS := -X github.com/vask-ai/vask/internal/version.Version=$(VERSION) -X github.com/vask-ai/vask/internal/version.Commit=$(GIT_DESCRIBE) -X github.com/vask-ai/vask/internal/version.BuildDate=$(BUILD_DATE)
+
 .PHONY: build build-release build-win-bridge install test lint verify clean
 
 build:
 	mkdir -p "$(ROOT_DIR)/bin"
 	CGO_ENABLED=0 go -C go build ./...
-	CGO_ENABLED=0 go -C go build -o "$(ROOT_DIR)/bin/vask" ./cmd/vask
-	CGO_ENABLED=0 go -C go build -o "$(ROOT_DIR)/bin/vaskd" ./cmd/vaskd
-	cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
+	CGO_ENABLED=0 go -C go build -ldflags="$(VERSION_LDFLAGS)" -o "$(ROOT_DIR)/bin/vask" ./cmd/vask
+	CGO_ENABLED=0 go -C go build -ldflags="$(VERSION_LDFLAGS)" -o "$(ROOT_DIR)/bin/vaskd" ./cmd/vaskd
+	VASK_GIT_COMMIT="$(GIT_DESCRIBE)" cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
 
 build-release:
 	mkdir -p "$(ROOT_DIR)/bin"
-	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w" -o "$(ROOT_DIR)/bin/vask" ./cmd/vask
-	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w" -o "$(ROOT_DIR)/bin/vaskd" ./cmd/vaskd
-	cargo build --release --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
+	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w $(VERSION_LDFLAGS)" -o "$(ROOT_DIR)/bin/vask" ./cmd/vask
+	CGO_ENABLED=0 go -C go build -trimpath -ldflags="-s -w $(VERSION_LDFLAGS)" -o "$(ROOT_DIR)/bin/vaskd" ./cmd/vaskd
+	VASK_GIT_COMMIT="$(GIT_DESCRIBE)" cargo build --release --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
 
 build-win-bridge:
 	@mkdir -p "$(ROOT_DIR)/bin"
@@ -56,8 +61,8 @@ lint:
 	fi
 
 test:
-	cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
-	VASK_RUNNER_BIN="$(RUNNER_BIN)" CGO_ENABLED=0 go -C go test -v ./...
+	VASK_GIT_COMMIT="$(GIT_DESCRIBE)" cargo build --manifest-path "$(CARGO_MANIFEST)" --bin vask-runner
+	VASK_RUNNER_BIN="$(RUNNER_BIN)" CGO_ENABLED=0 go -C go test -ldflags="$(VERSION_LDFLAGS)" -v ./...
 	cargo test --manifest-path "$(CARGO_MANIFEST)"
 
 verify: lint test build

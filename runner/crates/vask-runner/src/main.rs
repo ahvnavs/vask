@@ -22,8 +22,9 @@ fn main() -> ExitCode {
 
     if show_version {
         println!(
-            "vask-runner {} (ipc {PROTOCOL_VERSION})",
-            env!("CARGO_PKG_VERSION")
+            "vask-runner {} (commit={} ipc={PROTOCOL_VERSION})",
+            env!("CARGO_PKG_VERSION"),
+            env!("VASK_GIT_COMMIT")
         );
         return ExitCode::SUCCESS;
     }
@@ -31,8 +32,9 @@ fn main() -> ExitCode {
     if show_health {
         let probe = vask_sandbox::probe_sandbox();
         println!(
-            "ok vask-runner={} ipc={} landlockAbi={} seccomp={} gitReadOnlyProtected={} netNamespace={}",
+            "ok vask-runner={} commit={} ipc={} landlockAbi={} seccomp={} gitReadOnlyProtected={} netNamespace={}",
             env!("CARGO_PKG_VERSION"),
+            env!("VASK_GIT_COMMIT"),
             PROTOCOL_VERSION,
             probe.capabilities.landlock_abi,
             probe.capabilities.seccomp,

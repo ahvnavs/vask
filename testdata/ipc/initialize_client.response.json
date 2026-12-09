@@ -4,6 +4,7 @@
   "result": {
     "protocolVersion": "1.0",
     "daemonVersion": "0.1.0",
+    "daemonCommit": "dev",
     "vaultUnlocked": true,
     "vaultMode": "keyfile",
     "runnerReady": true,

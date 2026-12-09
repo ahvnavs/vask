@@ -559,36 +559,9 @@ func UpsertUserMCPServer(configDir string, srv MCPServerConfig) (string, error) 
 		return "", fmt.Errorf("generated invalid config for %s: %w", tomlPath, err)
 	}
 
-	tmpFile, err := os.CreateTemp(configDir, ".vask.toml.tmp.*")
-	if err != nil {
-		return "", fmt.Errorf("create temp config: %w", err)
+	if err := writeFileAtomic(tomlPath, []byte(updated), perm); err != nil {
+		return "", err
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmpFile.Chmod(perm); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("chmod temp config: %w", err)
-	}
-	if _, err := tmpFile.WriteString(updated); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("write temp config: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return "", fmt.Errorf("sync temp config: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("close temp config: %w", err)
-	}
-	if err := os.Rename(tmpPath, tomlPath); err != nil {
-		return "", fmt.Errorf("replace %s: %w", tomlPath, err)
-	}
-	cleanup = false
 
 	return tomlPath, nil
 }

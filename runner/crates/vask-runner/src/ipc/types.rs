@@ -38,6 +38,8 @@ pub struct DaemonCapabilities {
 pub struct InitializeClientResult {
     pub protocol_version: String,
     pub daemon_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_commit: Option<String>,
     pub vault_unlocked: bool,
     pub vault_mode: String,
     pub runner_ready: bool,

@@ -14,6 +14,7 @@ const redactedMarker = "[REDACTED]"
 var (
 	secretPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}`),
+		regexp.MustCompile(`gsk_[A-Za-z0-9_]{16,}`),
 		regexp.MustCompile(`AIza[0-9A-Za-z_-]{20,}`),
 		regexp.MustCompile(`gh[pousr]_[A-Za-z0-9_]{20,}`),
 	}

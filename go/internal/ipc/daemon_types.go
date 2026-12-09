@@ -258,6 +258,16 @@ type OllamaModelInfo struct {
 	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
+// LocalEngineInfo describes a probed local inference engine returned by `models.list`.
+type LocalEngineInfo struct {
+	Name        string   `json:"name"`
+	DisplayName string   `json:"displayName"`
+	BaseURL     string   `json:"baseUrl"`
+	Reachable   bool     `json:"reachable"`
+	Models      []string `json:"models,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
 // ModelsListResult is the result payload for `models.list`.
 type ModelsListResult struct {
 	DefaultProfile  string            `json:"defaultProfile"`
@@ -267,6 +277,7 @@ type ModelsListResult struct {
 	OllamaError     string            `json:"ollamaError,omitempty"`
 	Profiles        []ProfileInfo     `json:"profiles"`
 	OllamaModels    []OllamaModelInfo `json:"ollamaModels"`
+	LocalEngines    []LocalEngineInfo `json:"localEngines,omitempty"`
 }
 
 // MarshalJSON ensures nil slices serialize as `[]`.

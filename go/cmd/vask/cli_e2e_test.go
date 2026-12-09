@@ -20,10 +20,12 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/version"
 )
 
-func buildTestBinaries(t *testing.T) (vaskBin, vaskdBin, runnerBin string) {
+func buildTestBinariesWithVersion(t *testing.T, ver, commit, buildDate string) (vaskBin, vaskdBin, runnerBin string) {
 	t.Helper()
 	goRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -53,11 +55,16 @@ func buildTestBinaries(t *testing.T) (vaskBin, vaskdBin, runnerBin string) {
 	vaskBin = filepath.Join(binDir, "vask")
 	vaskdBin = filepath.Join(binDir, "vaskd")
 
+	ldflags := fmt.Sprintf(
+		"-X github.com/vask-ai/vask/internal/version.Version=%s -X github.com/vask-ai/vask/internal/version.Commit=%s -X github.com/vask-ai/vask/internal/version.BuildDate=%s",
+		ver, commit, buildDate,
+	)
+
 	for target, pkg := range map[string]string{
 		vaskBin:  "./cmd/vask",
 		vaskdBin: "./cmd/vaskd",
 	} {
-		cmd := exec.Command("go", "build", "-o", target, pkg)
+		cmd := exec.Command("go", "build", "-ldflags", ldflags, "-o", target, pkg)
 		cmd.Dir = goRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -65,6 +72,11 @@ func buildTestBinaries(t *testing.T) (vaskBin, vaskdBin, runnerBin string) {
 		}
 	}
 	return vaskBin, vaskdBin, runnerBin
+}
+
+func buildTestBinaries(t *testing.T) (vaskBin, vaskdBin, runnerBin string) {
+	t.Helper()
+	return buildTestBinariesWithVersion(t, version.Version, version.Commit, version.BuildDate)
 }
 
 func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
@@ -151,11 +163,11 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 
 	// 1. --version and --health.
 	out, errOut, err := runVask("", "--version")
-	if err != nil || !strings.Contains(out, "vask 0.1.0") {
+	if err != nil || !strings.Contains(out, "vask "+version.Version) {
 		t.Fatalf("--version failed: err=%v out=%q errOut=%q", err, out, errOut)
 	}
 	out, errOut, err = runVask("", "--health")
-	if err != nil || !strings.Contains(out, "ok vask=0.1.0") {
+	if err != nil || !strings.Contains(out, "ok vask="+version.Version) {
 		t.Fatalf("--health failed: err=%v out=%q errOut=%q", err, out, errOut)
 	}
 
@@ -984,7 +996,7 @@ url = %q
 		"CPU-only",
 		"demo_mcp: status=connected tools=1",
 		"qwen2.5-coder:7b",
-		"vask auth set",
+		"vask init",
 	} {
 		if !strings.Contains(textOut, want) {
 			t.Fatalf("vask doctor output missing %q:\n%s", want, textOut)
@@ -1004,5 +1016,278 @@ url = %q
 	}
 	if len(rep.MCP.Servers) != 1 || rep.MCP.Servers[0].Name != "demo_mcp" || rep.MCP.Servers[0].ToolCount != 1 {
 		t.Fatalf("unexpected doctor MCP report: %+v", rep.MCP)
+	}
+}
+
+func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS test requires Linux")
+	}
+	const wantVer = "0.6.0"
+	const wantCommit = "v0.6.0-rc1-gdeadbeef"
+	const wantDate = "2026-12-09T12:00:00Z"
+
+	vaskBin, vaskdBin, runnerBin := buildTestBinariesWithVersion(t, wantVer, wantCommit, wantDate)
+
+	vaskVerOut, err := exec.Command(vaskBin, "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask --version failed: %v\n%s", err, string(vaskVerOut))
+	}
+	for _, tok := range []string{"vask " + wantVer, "commit=" + wantCommit, "built=" + wantDate, "ipc=1.0"} {
+		if !strings.Contains(string(vaskVerOut), tok) {
+			t.Fatalf("vask --version missing %q: %s", tok, string(vaskVerOut))
+		}
+	}
+
+	vaskdVerOut, err := exec.Command(vaskdBin, "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("vaskd --version failed: %v\n%s", err, string(vaskdVerOut))
+	}
+	for _, tok := range []string{"vaskd " + wantVer, "commit=" + wantCommit, "built=" + wantDate, "ipc=1.0"} {
+		if !strings.Contains(string(vaskdVerOut), tok) {
+			t.Fatalf("vaskd --version missing %q: %s", tok, string(vaskdVerOut))
+		}
+	}
+
+	runnerHealthOut, err := exec.Command(runnerBin, "--health").CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask-runner --health failed: %v\n%s", err, string(runnerHealthOut))
+	}
+	if !strings.Contains(string(runnerHealthOut), "ok vask-runner=0.6.0") || !strings.Contains(string(runnerHealthOut), "commit=") {
+		t.Fatalf("unexpected vask-runner --health output: %s", string(runnerHealthOut))
+	}
+
+	tmp := t.TempDir()
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+	dataDir := filepath.Join(tmp, "data")
+	cfgDir := filepath.Join(tmp, "cfg")
+	stateDir := filepath.Join(tmp, "state")
+	env := append(os.Environ(),
+		"XDG_STATE_HOME="+stateDir,
+		"VASKD_BIN="+vaskdBin,
+		"VASK_RUNNER_BIN="+runnerBin,
+	)
+
+	startCmd := exec.Command(vaskBin, "daemon", "start", "--socket", sockPath, "--data-dir", dataDir, "--config-dir", cfgDir, "--runner-bin", runnerBin)
+	startCmd.Env = env
+	if out, err := startCmd.CombinedOutput(); err != nil {
+		t.Fatalf("daemon start: %v\n%s", err, string(out))
+	}
+	defer func() {
+		stopCmd := exec.Command(vaskBin, "daemon", "stop", "--socket", sockPath)
+		stopCmd.Env = env
+		_ = stopCmd.Run()
+	}()
+
+	docCmd := exec.Command(vaskBin, "doctor", "--socket", sockPath, "--config-dir", cfgDir, "--runner-bin", runnerBin, "--json")
+	docCmd.Env = env
+	docOut, err := docCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vask doctor --json failed: %v\n%s", err, string(docOut))
+	}
+	var rep doctorReport
+	if err := json.Unmarshal(docOut, &rep); err != nil {
+		t.Fatalf("decode doctor json: %v\n%s", err, string(docOut))
+	}
+	if rep.Client.Version != wantVer || rep.Client.Commit != wantCommit {
+		t.Fatalf("doctor client version mismatch: %+v", rep.Client)
+	}
+	if !rep.Daemon.Running || rep.Daemon.Version != wantVer || rep.Daemon.Commit != wantCommit {
+		t.Fatalf("doctor daemon version mismatch: %+v", rep.Daemon)
+	}
+	if !rep.Runner.OK || rep.Runner.Version != "0.6.0" || rep.Runner.Commit == "" {
+		t.Fatalf("doctor runner version mismatch: %+v", rep.Runner)
+	}
+}
+
+func TestVaskInitAndBenchEndToEnd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux UDS test requires Linux")
+	}
+	vaskBin, vaskdBin, runnerBin := buildTestBinaries(t)
+
+	const groqSecret = "gsk_test_init_secret_12345"
+	var (
+		mu   sync.Mutex
+		step int
+	)
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+groqSecret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+
+		mu.Lock()
+		step++
+		curStep := step
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		lastUser := ""
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				lastUser = m.Content
+			}
+		}
+
+		if strings.Contains(lastUser, "fs_list") {
+			// Check 2 of vask bench: tool call on step 1, final reply on step 2.
+			hasToolResult := false
+			for _, m := range req.Messages {
+				if m.Role == "tool" {
+					hasToolResult = true
+					break
+				}
+			}
+			if !hasToolResult {
+				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_bench_1\",\"type\":\"function\",\"function\":{\"name\":\"fs_list\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+				return
+			}
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Found workspace entries.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":10}}}\n\ndata: [DONE]\n\n")
+			return
+		}
+
+		_ = curStep
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n")
+	}))
+	defer mockOpenAI.Close()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	cfgDir := filepath.Join(tmp, "cfg")
+	dataDir := filepath.Join(tmp, "data")
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "sample.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(tmp, "vaskd.sock")
+
+	env := append(os.Environ(),
+		"XDG_STATE_HOME="+stateDir,
+		"VASKD_BIN="+vaskdBin,
+		"VASK_RUNNER_BIN="+runnerBin,
+	)
+
+	runVask := func(stdinData string, args ...string) (string, string, error) {
+		cmd := exec.Command(vaskBin, args...)
+		cmd.Dir = wsDir
+		cmd.Env = env
+		if stdinData != "" {
+			cmd.Stdin = strings.NewReader(stdinData)
+		}
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err := cmd.Run()
+		return outBuf.String(), errBuf.String(), err
+	}
+	defer func() {
+		_, _, _ = runVask("", "daemon", "stop", "--socket", sockPath)
+	}()
+
+	// 1. Non-interactive `vask init` with groq preset, piped API key, mock base URL, and live TTFT health check.
+	out, errOut, err := runVask(groqSecret+"\n",
+		"init",
+		"--socket", sockPath,
+		"--data-dir", dataDir,
+		"--config-dir", cfgDir,
+		"--runner-bin", runnerBin,
+		"--provider", "groq",
+		"--model", "llama-3.3-70b-versatile",
+		"--base-url", mockOpenAI.URL+"/v1",
+		"--json",
+	)
+	if err != nil {
+		t.Fatalf("vask init failed: %v\nstdout: %s\nstderr: %s", err, out, errOut)
+	}
+	if strings.Contains(out, groqSecret) || strings.Contains(errOut, groqSecret) {
+		t.Fatalf("vask init leaked API key to output!")
+	}
+	var initRes initResult
+	if err := json.Unmarshal([]byte(out), &initRes); err != nil {
+		t.Fatalf("decode init json: %v\n%s", err, out)
+	}
+	if initRes.Profile != "groq" || !initRes.SecretStored || initRes.SecretKey != "GROQ_API_KEY" || !initRes.HealthOK {
+		t.Fatalf("unexpected initResult: %+v", initRes)
+	}
+
+	// Verify generated vask.toml loads cleanly and resolves groq preset.
+	loadedCfg, err := config.Load(cfgDir, wsDir, config.CLIOverrides{})
+	if err != nil {
+		t.Fatalf("config.Load after init: %v", err)
+	}
+	if loadedCfg.Provider != "groq" || loadedCfg.Model != "llama-3.3-70b-versatile" {
+		t.Fatalf("unexpected loaded config: provider=%q model=%q", loadedCfg.Provider, loadedCfg.Model)
+	}
+
+	// 2. Run `vask bench --json` against the configured groq preset + mock server.
+	benchOut, benchErr, err := runVask("",
+		"bench",
+		"--socket", sockPath,
+		"--config-dir", cfgDir,
+		"--no-autostart",
+		"--json",
+	)
+	if err != nil {
+		t.Fatalf("vask bench failed: %v\nstdout: %s\nstderr: %s", err, benchOut, benchErr)
+	}
+	var rep benchReport
+	if err := json.Unmarshal([]byte(benchOut), &rep); err != nil {
+		t.Fatalf("decode bench json: %v\n%s", err, benchOut)
+	}
+	if rep.Profile != "groq" || len(rep.Checks) != 2 {
+		t.Fatalf("unexpected bench report: %+v", rep)
+	}
+	if !rep.Checks[0].OK || rep.Checks[0].Name != "simple_reply" || rep.Checks[0].OutputTokens != 3 {
+		t.Fatalf("unexpected simple_reply bench check: %+v", rep.Checks[0])
+	}
+	if !rep.Checks[1].OK || rep.Checks[1].Name != "fs_list_roundtrip" || rep.Checks[1].Steps != 2 ||
+		len(rep.Checks[1].ToolCalls) != 1 || rep.Checks[1].ToolCalls[0] != "fs_list" || rep.Checks[1].CachedTokens != 10 {
+		t.Fatalf("unexpected fs_list_roundtrip bench check: %+v", rep.Checks[1])
+	}
+
+	// 3. Verify `vask init --skip-check` works across additional presets (openrouter, gemini, openai, lmstudio, vllm).
+	for _, tc := range []struct {
+		provider string
+		model    string
+	}{
+		{"openrouter", "google/gemini-2.5-flash"},
+		{"gemini", "gemini-2.5-flash"},
+		{"openai", "gpt-4.1-mini"},
+		{"lmstudio", "qwen2.5-7b-instruct"},
+		{"vllm", "Qwen/Qwen2.5-Coder-32B"},
+	} {
+		presetOut, presetErr, perr := runVask("test-key-for-"+tc.provider+"\n",
+			"init",
+			"--socket", sockPath,
+			"--config-dir", cfgDir,
+			"--no-autostart",
+			"--provider", tc.provider,
+			"--model", tc.model,
+			"--skip-check",
+			"--json",
+		)
+		if perr != nil {
+			t.Fatalf("vask init --provider %s failed: %v\nstdout: %s\nstderr: %s", tc.provider, perr, presetOut, presetErr)
+		}
+		cfgLoaded, lerr := config.Load(cfgDir, "", config.CLIOverrides{})
+		if lerr != nil || cfgLoaded.Provider != tc.provider || cfgLoaded.Model != tc.model {
+			t.Fatalf("preset %s config mismatch: err=%v cfg=%+v", tc.provider, lerr, cfgLoaded)
+		}
 	}
 }

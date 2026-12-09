@@ -499,3 +499,65 @@ func TestToolScopePrecedenceAndValidation(t *testing.T) {
 		t.Fatal("expected invalid expose_mcp_tools error")
 	}
 }
+
+func TestSaveInitConfigPreservesMCPAndSupportsPresets(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	initialTOML := `
+provider = "coding"
+
+[mcp.servers.demo]
+transport = "stdio"
+enabled = true
+command = "echo"
+args = ["ok"]
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "vask.toml"), []byte(initialTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, preset := range []struct {
+		name     string
+		model    string
+		baseURL  string
+		wantProv string
+	}{
+		{"groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1", "openai_compat"},
+		{"openrouter", "google/gemini-2.5-flash", "https://openrouter.ai/api/v1", "openai_compat"},
+		{"gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com", "gemini"},
+		{"openai", "gpt-4.1-mini", "https://api.openai.com/v1", "openai_compat"},
+		{"lmstudio", "qwen2.5-7b-instruct", "http://127.0.0.1:1234/v1", "openai_compat"},
+		{"vllm", "Qwen/Qwen2.5-Coder-32B", "http://127.0.0.1:8000/v1", "openai_compat"},
+	} {
+		tomlPath, err := SaveInitConfig(cfgDir, InitConfigParams{
+			Profile:      preset.name,
+			Model:        preset.model,
+			BaseURL:      preset.baseURL,
+			ApprovalMode: "auto",
+		})
+		if err != nil {
+			t.Fatalf("SaveInitConfig(%s): %v", preset.name, err)
+		}
+		if tomlPath != filepath.Join(cfgDir, "vask.toml") {
+			t.Fatalf("unexpected tomlPath %q", tomlPath)
+		}
+		loaded, err := Load(cfgDir, "", CLIOverrides{})
+		if err != nil {
+			t.Fatalf("Load after SaveInitConfig(%s): %v", preset.name, err)
+		}
+		if loaded.Provider != preset.name || loaded.Model != preset.model || loaded.ApprovalMode != "auto" {
+			t.Fatalf("loaded mismatch for %s: provider=%q model=%q approval=%q", preset.name, loaded.Provider, loaded.Model, loaded.ApprovalMode)
+		}
+		prof, ok := loaded.Profiles[preset.name]
+		if !ok || prof.Provider != preset.wantProv || prof.BaseURL != preset.baseURL {
+			t.Fatalf("profile mismatch for %s: %+v", preset.name, prof)
+		}
+		if srv, ok := loaded.MCPServers["demo"]; !ok || srv.Command != "echo" {
+			t.Fatalf("expected existing [mcp.servers.demo] preserved after SaveInitConfig(%s), got %+v", preset.name, loaded.MCPServers)
+		}
+	}
+}

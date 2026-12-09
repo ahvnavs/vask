@@ -16,9 +16,10 @@ import (
 	"time"
 
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/version"
 )
 
-const defaultAgentVersion = "0.1.0"
+var defaultAgentVersion = version.Version
 
 // DaemonClient abstracts the vaskd UDS JSON-RPC client for the ACP stdio bridge.
 type DaemonClient interface {

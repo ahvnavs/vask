@@ -118,11 +118,12 @@ func TestRedactorScrubsVaultSecretsAndPatterns(t *testing.T) {
 	red := NewRedactor()
 	red.Track("custom-vault-secret-value")
 
-	msg := "auth failed with custom-vault-secret-value and sk-proj-1234567890abcdef1234 and AIzaSyA1234567890bcdefghijklmnop and Authorization: Bearer mysecrettoken123"
+	msg := "auth failed with custom-vault-secret-value and sk-proj-1234567890abcdef1234 and gsk_1234567890abcdef1234 and AIzaSyA1234567890bcdefghijklmnop and Authorization: Bearer mysecrettoken123"
 	scrubbed := red.Redact(msg)
 	for _, leak := range []string{
 		"custom-vault-secret-value",
 		"sk-proj-1234567890abcdef1234",
+		"gsk_1234567890abcdef1234",
 		"AIzaSyA1234567890bcdefghijklmnop",
 		"mysecrettoken123",
 	} {

@@ -42,6 +42,7 @@ func (d DaemonCapabilities) MarshalJSON() ([]byte, error) {
 type InitializeClientResult struct {
 	ProtocolVersion string             `json:"protocolVersion"`
 	DaemonVersion   string             `json:"daemonVersion"`
+	DaemonCommit    string             `json:"daemonCommit,omitempty"`
 	VaultUnlocked   bool               `json:"vaultUnlocked"`
 	VaultMode       string             `json:"vaultMode"`
 	RunnerReady     bool               `json:"runnerReady"`

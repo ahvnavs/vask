@@ -41,11 +41,7 @@ func NewOpenAICompatProvider(cfg OpenAICompatConfig) *OpenAICompatProvider {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{
-			Transport: &http.Transport{
-				ResponseHeaderTimeout: 120 * time.Second,
-			},
-		}
+		client = NewTunedHTTPClient(120 * time.Second)
 	}
 	idle := cfg.StreamIdleTimeout
 	if idle <= 0 {
@@ -651,8 +647,13 @@ func toOpenAITools(tools []ToolDefinition) []openAIToolDef {
 	if len(tools) == 0 {
 		return nil
 	}
-	out := make([]openAIToolDef, 0, len(tools))
-	for _, t := range tools {
+	sorted := make([]ToolDefinition, len(tools))
+	copy(sorted, tools)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Name < sorted[j].Name
+	})
+	out := make([]openAIToolDef, 0, len(sorted))
+	for _, t := range sorted {
 		out = append(out, openAIToolDef{
 			Type: "function",
 			Function: openAIToolDefFunc{
