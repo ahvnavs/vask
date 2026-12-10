@@ -126,12 +126,27 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            dist/vask_*_linux_amd64.tar.gz
-            dist/vask_*_linux_arm64.tar.gz
-            dist/vask-win-bridge_*_windows_amd64.exe
-            dist/SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              dist/vask_*_linux_amd64.tar.gz \
+              dist/vask_*_linux_arm64.tar.gz \
+              dist/vask-win-bridge_*_windows_amd64.exe \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              dist/vask_*_linux_amd64.tar.gz \
+              dist/vask_*_linux_arm64.tar.gz \
+              dist/vask-win-bridge_*_windows_amd64.exe \
+              dist/SHA256SUMS.txt \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes \
+              ${PRERELEASE_FLAG}
+          fi
