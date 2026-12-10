@@ -133,8 +133,9 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" \
+              --repo "${GITHUB_REPOSITORY}" \
               dist/vask_*_linux_amd64.tar.gz \
               dist/vask_*_linux_arm64.tar.gz \
               dist/vask-win-bridge_*_windows_amd64.exe \
@@ -142,6 +143,7 @@ jobs:
               --clobber
           else
             gh release create "${GITHUB_REF_NAME}" \
+              --repo "${GITHUB_REPOSITORY}" \
               dist/vask_*_linux_amd64.tar.gz \
               dist/vask_*_linux_arm64.tar.gz \
               dist/vask-win-bridge_*_windows_amd64.exe \
