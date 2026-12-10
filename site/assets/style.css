@@ -2,11 +2,11 @@
 
 :root {
   --bg-canvas: #132238;
-  --bg-surface: #2C1E16;
-  --bg-elevated: #2C1E16;
+  --bg-surface: rgba(44, 30, 22, 0.72);
+  --bg-elevated: rgba(44, 30, 22, 0.85);
   --bg-code: #0e192a;
-  --border-subtle: rgba(181, 194, 183, 0.18);
-  --border-strong: rgba(181, 194, 183, 0.34);
+  --border-subtle: rgba(166, 188, 200, 0.18);
+  --border-strong: rgba(166, 188, 200, 0.34);
   --border-accent: rgba(166, 188, 200, 0.45);
 
   --text-primary: #F2ECE1;

@@ -248,10 +248,18 @@ agents_md_max_bytes = 160
 	if err := os.WriteFile(filepath.Join(wsDir, "existing.txt"), []byte("external edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := c.callErr("session.rewind", ipc.SessionRewindParams{
-		SessionID: sessRes.SessionID,
-		Turns:     1,
-	}, &ipc.SessionRewindResult{})
+	var err error
+	for i := 0; i < 20; i++ {
+		err = c.callErr("session.rewind", ipc.SessionRewindParams{
+			SessionID: sessRes.SessionID,
+			Turns:     1,
+		}, &ipc.SessionRewindResult{})
+		if err != nil && strings.Contains(err.Error(), "cannot rewind while a turn is active") {
+			time.Sleep(25 * time.Millisecond)
+			continue
+		}
+		break
+	}
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d", ipc.CodePatchConflict)) {
 		t.Fatalf("expected ERR_PATCH_CONFLICT on external modification, got: %v", err)
 	}

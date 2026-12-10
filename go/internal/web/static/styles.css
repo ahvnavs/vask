@@ -1,9 +1,9 @@
 :root {
   color-scheme: dark;
   --bg: #132238;
-  --bg-elev: #2C1E16;
-  --bg-card: #2C1E16;
-  --border: rgba(181, 194, 183, 0.22);
+  --bg-elev: rgba(44, 30, 22, 0.72);
+  --bg-card: rgba(44, 30, 22, 0.72);
+  --border: rgba(166, 188, 200, 0.18);
   --text: #F2ECE1;
   --muted: #B5C2B7;
   --accent: #A6BCC8;
@@ -22,7 +22,12 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 70% 45% at 50% -10%, rgba(166, 188, 200, 0.14), transparent 70%),
+    linear-gradient(rgba(166, 188, 200, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(166, 188, 200, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 48px 48px, 48px 48px;
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
