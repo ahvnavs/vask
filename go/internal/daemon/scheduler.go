@@ -281,7 +281,16 @@ func validateScheduleWorkspace(raw string, forbiddenDirs ...string) (string, err
 	if !filepath.IsAbs(cleanPath) {
 		return "", fmt.Errorf("workspaceRoot %q must be absolute", cleanPath)
 	}
-	if rel, err := filepath.Rel(string(filepath.Separator), cleanPath); err != nil || strings.HasPrefix(rel, "..") {
+	for _, sysDir := range []string{"/etc", "/proc", "/sys", "/dev", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/root", "/run", "/var/run"} {
+		if cleanPath == sysDir || strings.HasPrefix(cleanPath, sysDir+string(os.PathSeparator)) {
+			return "", fmt.Errorf("refusing system directory %q as scheduled workspaceRoot", cleanPath)
+		}
+	}
+	parentDir := filepath.Dir(cleanPath)
+	if parentDir == "" || parentDir == cleanPath || parentDir == string(os.PathSeparator) {
+		return "", fmt.Errorf("invalid workspaceRoot parent directory %q", parentDir)
+	}
+	if !strings.HasPrefix(cleanPath, parentDir+string(os.PathSeparator)) {
 		return "", fmt.Errorf("invalid workspaceRoot %q", cleanPath)
 	}
 	info, err := os.Stat(cleanPath)
