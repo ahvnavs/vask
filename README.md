@@ -1,15 +1,49 @@
-# vask
+<div align="center">
+
+# &gt;_ vask
+
+**Local-First, Kernel-Sandboxed AI Coding Agent**
 
 [![CI](https://github.com/ahvnavs/vask/actions/workflows/ci.yml/badge.svg)](https://github.com/ahvnavs/vask/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ahvnavs/vask?include_prereleases&display_name=tag)](https://github.com/ahvnavs/vask/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B%20(CGO__ENABLED%3D0)-00ADD8?logo=go&logoColor=white)](go/go.mod)
 [![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20(2024)-DEA584?logo=rust&logoColor=white)](runner/Cargo.toml)
-[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-10b981)](https://ahvnavs.github.io/vask/)
+[![Live Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-10b981)](https://ahvnavs.github.io/vask/)
 
-**Vask** is a local-first, kernel-sandboxed AI coding agent. Vask separates its Go control plane (`vaskd`) and interfaces (`vask`) from an isolated Rust sandbox runner (`vask-runner`) so every file edit and command stays contained, auditable, and resilient across terminal disconnects.
+Vask separates a zero-CGo Go control daemon (`vaskd`) from a kernel-enforced Rust sandbox runner (`vask-runner`) so every file edit and command stays contained, auditable, and resilient across disconnects.
 
-- **Product Website & Guides:** [https://ahvnavs.github.io/vask/](https://ahvnavs.github.io/vask/) ([Reference Docs](https://ahvnavs.github.io/vask/docs.html))
+[Product Site](https://ahvnavs.github.io/vask/) · [Documentation](https://ahvnavs.github.io/vask/docs.html) · [Good First Issues](docs/GOOD_FIRST_ISSUES.md) · [Security Model](docs/SECURITY.md)
+
+```bash
+curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
+```
+
+<br>
+
+<a href="https://ahvnavs.github.io/vask/">
+  <img src="site/assets/og-card.svg" alt="vask — Local-First, Kernel-Sandboxed AI Coding Agent" width="100%">
+</a>
+
+<!-- Demo GIF embed slot (render `docs/assets/demo.gif` via `make demo` and swap the image tag below):
+<img src="docs/assets/demo.gif" alt="vask blocking an escape attempt, applying a live diff, and running a fast turn" width="100%">
+-->
+
+> **Reproducible Terminal Demo (`docs/assets/demo.gif`):** Record or refresh the terminal walkthrough with `make demo` using [`docs/assets/demo.tape`](docs/assets/demo.tape) (requires [Charm VHS](https://github.com/charmbracelet/vhs)).
+
+</div>
+
+---
+
+## Why Vask? (Verifiable Comparison)
+
+| Capability | **vask** | Claude Code | Codex CLI | Gemini CLI | Aider |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **OS Sandboxing** | Linux Landlock + `seccomp-bpf` + `openat2(RESOLVE_BENEATH)` + RO `.git` (fail-closed) | macOS Seatbelt / Linux `bwrap` | macOS Seatbelt / Linux Landlock + `seccomp` | macOS Seatbelt / Docker/Podman | None (runs directly on host) |
+| **Runtime Footprint** | Compiled Go (`CGO_ENABLED=0`) + Rust binaries; zero Node/Python | Node.js / npm package | Rust + npm wrapper | Node.js / npm package | Python / pip package |
+| **Multi-Frontend Sync** | Headless `vaskd` + SQLite WAL + `afterSeq` replay across TUI, Web UI & ACP | Terminal CLI / IDE extension | Terminal CLI / IDE extension | Terminal CLI | Terminal CLI / browser UI |
+| **Provider Freedom** | Groq, Gemini, OpenRouter, OpenAI, DeepSeek, Ollama, LM Studio, `llama.cpp`, vLLM | Anthropic / Bedrock / Vertex | OpenAI / ChatGPT / OpenAI-compat | Google Gemini / Vertex | Cloud & local models (LiteLLM) |
+| **WSL2 Windows GUI Bridge** | `vask-win-bridge.exe` (stdio MCP, 0 TCP ports, host-escape blocklist) | Not built in | Not built in | Not built in | Not built in |
 
 ---
 
@@ -154,6 +188,7 @@ make verify            # Run Go vet, zero-TUI dependency check, Rust fmt/clippy,
 make build-release     # Build stripped release binaries into bin/
 make build-win-bridge  # Cross-compile vask-win-bridge.exe (requires mingw-w64 or cargo-xwin)
 make install           # Install vask, vaskd, and vask-runner into ~/.local/bin
+make demo              # Record docs/assets/demo.gif via Charm VHS (requires vhs)
 ```
 
 ---
@@ -164,4 +199,5 @@ make install           # Install vask, vaskd, and vask-runner into ~/.local/bin
 - [`docs/SPEC-IPC.md`](docs/SPEC-IPC.md) — Versioned JSON-RPC 2.0 contracts
 - [`docs/SECURITY.md`](docs/SECURITY.md) — Threat model, Landlock/`seccomp-bpf`, and safety tiers
 - [`docs/ADR.md`](docs/ADR.md) — Architecture Decision Records
+- [`docs/GOOD_FIRST_ISSUES.md`](docs/GOOD_FIRST_ISSUES.md) — Scoped starter tasks for contributors
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`LICENSE`](LICENSE)

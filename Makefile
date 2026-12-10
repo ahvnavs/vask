@@ -14,7 +14,7 @@ GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo dev)
 VERSION_LDFLAGS := -X github.com/vask-ai/vask/internal/version.Version=$(VERSION) -X github.com/vask-ai/vask/internal/version.Commit=$(GIT_DESCRIBE) -X github.com/vask-ai/vask/internal/version.BuildDate=$(BUILD_DATE)
 
-.PHONY: build build-release build-win-bridge install test lint verify clean
+.PHONY: build build-release build-win-bridge install test lint verify demo clean
 
 build:
 	mkdir -p "$(ROOT_DIR)/bin"
@@ -66,6 +66,13 @@ test:
 	cargo test --manifest-path "$(CARGO_MANIFEST)"
 
 verify: lint test build
+
+demo:
+	@command -v vhs >/dev/null 2>&1 || { \
+		echo "Charm VHS is required to record docs/assets/demo.gif (install: https://github.com/charmbracelet/vhs)" >&2; \
+		exit 1; \
+	}
+	vhs "$(ROOT_DIR)/docs/assets/demo.tape"
 
 clean:
 	rm -rf "$(ROOT_DIR)/bin"
