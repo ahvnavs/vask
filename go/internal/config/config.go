@@ -310,6 +310,9 @@ func Load(configDir, workspaceRoot string, cli CLIOverrides) (Config, error) {
 }
 
 func safeWorkspaceConfigPath(workspaceRoot, name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." || filepath.Base(name) != name {
+		return "", fmt.Errorf("invalid workspace config filename %q", name)
+	}
 	absRoot, err := filepath.Abs(workspaceRoot)
 	if err != nil {
 		return "", nil
@@ -319,6 +322,9 @@ func safeWorkspaceConfigPath(workspaceRoot, name string) (string, error) {
 		return "", nil
 	}
 	cand := filepath.Join(realRoot, name)
+	if rel, err := filepath.Rel(realRoot, cand); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s resolves outside workspace root", name)
+	}
 	if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -334,7 +340,24 @@ func safeWorkspaceConfigPath(workspaceRoot, name string) (string, error) {
 }
 
 func mergeTOMLFile(cfg *Config, path, workspaceRoot string, isWorkspace bool) error {
-	rawBytes, err := os.ReadFile(path)
+	cleanPath := filepath.Clean(path)
+	if !filepath.IsAbs(cleanPath) {
+		return fmt.Errorf("config path %q must be absolute", path)
+	}
+	base := filepath.Base(cleanPath)
+	if base != "vask.toml" && base != ".vask.toml" {
+		return fmt.Errorf("unexpected config filename %q", base)
+	}
+	if isWorkspace {
+		if strings.TrimSpace(workspaceRoot) == "" {
+			return errors.New("workspaceRoot required for workspace config")
+		}
+		rel, err := filepath.Rel(filepath.Clean(workspaceRoot), cleanPath)
+		if err != nil || rel != ".vask.toml" {
+			return fmt.Errorf("workspace config %q escapes workspace root", path)
+		}
+	}
+	rawBytes, err := os.ReadFile(cleanPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

@@ -277,14 +277,21 @@ func validateScheduleWorkspace(raw string, forbiddenDirs ...string) (string, err
 			return "", fmt.Errorf("refusing workspaceRoot %q overlapping daemon state/config directory %q", realPath, fReal)
 		}
 	}
-	info, err := os.Stat(realPath)
+	cleanPath := filepath.Clean(realPath)
+	if !filepath.IsAbs(cleanPath) {
+		return "", fmt.Errorf("workspaceRoot %q must be absolute", cleanPath)
+	}
+	if rel, err := filepath.Rel(string(filepath.Separator), cleanPath); err != nil || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("invalid workspaceRoot %q", cleanPath)
+	}
+	info, err := os.Stat(cleanPath)
 	if err != nil {
-		return "", fmt.Errorf("stat workspaceRoot %q: %w", realPath, err)
+		return "", fmt.Errorf("stat workspaceRoot %q: %w", cleanPath, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("workspaceRoot %q is not a directory", realPath)
+		return "", fmt.Errorf("workspaceRoot %q is not a directory", cleanPath)
 	}
-	return realPath, nil
+	return cleanPath, nil
 }
 
 func pathsOverlap(a, b string) bool {

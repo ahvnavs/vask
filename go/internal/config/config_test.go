@@ -702,3 +702,24 @@ func TestBootstrapFirstRunSeedsStarterCommandsAndAutoDetects(t *testing.T) {
 		t.Fatalf("unexpected local bootstrap result: %+v", resLocal)
 	}
 }
+
+func TestSafeWorkspaceConfigPathAndMergeTOMLFile_RejectsTraversal(t *testing.T) {
+	ws := t.TempDir()
+	for _, bad := range []string{"", ".", "..", "../.vask.toml", "sub/.vask.toml", `sub\.vask.toml`} {
+		if _, err := safeWorkspaceConfigPath(ws, bad); err == nil {
+			t.Fatalf("safeWorkspaceConfigPath(%q) expected error, got nil", bad)
+		}
+	}
+
+	cfg := DefaultConfig()
+	if err := mergeTOMLFile(&cfg, "relative/vask.toml", "", false); err == nil {
+		t.Fatal("mergeTOMLFile(relative) expected error, got nil")
+	}
+	if err := mergeTOMLFile(&cfg, filepath.Join(ws, "other.toml"), "", false); err == nil {
+		t.Fatal("mergeTOMLFile(unexpected filename) expected error, got nil")
+	}
+	outside := filepath.Join(t.TempDir(), ".vask.toml")
+	if err := mergeTOMLFile(&cfg, outside, ws, true); err == nil {
+		t.Fatal("mergeTOMLFile(outside workspace) expected error, got nil")
+	}
+}

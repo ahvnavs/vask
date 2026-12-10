@@ -267,7 +267,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 	}
 	fmt.Printf("  Approval: %s\n", res.ApprovalMode)
 	if res.SecretStored {
-		fmt.Printf("  Vault:    stored %s in encrypted vault\n", res.SecretKey)
+		fmt.Println("  Vault:    API key stored in encrypted vault")
 	}
 	if res.HealthSkip {
 		fmt.Println("  Health:   skipped (--skip-check)")
