@@ -565,22 +565,6 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.sessionsOverlayOpen && k != "ctrl+c" && k != "ctrl+d" {
 		return m.handleSessionsOverlayKey(msg)
 	}
-	if len(m.acItems) > 0 && !m.acDismissed {
-		switch k {
-		case "tab", "right":
-			m.acceptAutocomplete()
-			return m, nil
-		case "up":
-			m.acIndex = (m.acIndex - 1 + len(m.acItems)) % len(m.acItems)
-			return m, nil
-		case "down":
-			m.acIndex = (m.acIndex + 1) % len(m.acItems)
-			return m, nil
-		case "esc":
-			m.acDismissed = true
-			return m, nil
-		}
-	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
 		if m.detaching {
@@ -619,6 +603,14 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.isTurnActive() {
 			return m, cancelTurnCmd(m.backend, m.sessionID, m.activeTurnID)
 		}
+		if len(m.pendingApprovals) > 0 {
+			ap := m.pendingApprovals[0]
+			targetSession := ap.SessionID
+			if targetSession == "" {
+				targetSession = m.sessionID
+			}
+			return m, decideApprovalCmd(m.backend, targetSession, ap.ApprovalID, "deny")
+		}
 		return m, nil
 	}
 
@@ -650,6 +642,28 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "d":
 			return m, decideApprovalCmd(m.backend, targetSession, ap.ApprovalID, "deny")
 		default:
+			return m, nil
+		}
+	}
+
+	if len(m.acItems) > 0 && !m.acDismissed {
+		switch k {
+		case "tab":
+			m.acceptAutocomplete()
+			return m, nil
+		case "right":
+			if m.ta.LineInfo().ColumnOffset >= len([]rune(m.ta.Value())) {
+				m.acceptAutocomplete()
+				return m, nil
+			}
+		case "up":
+			m.acIndex = (m.acIndex - 1 + len(m.acItems)) % len(m.acItems)
+			return m, nil
+		case "down":
+			m.acIndex = (m.acIndex + 1) % len(m.acItems)
+			return m, nil
+		case "esc":
+			m.acDismissed = true
 			return m, nil
 		}
 	}
@@ -1272,7 +1286,7 @@ func (m *Model) resizeLayout() {
 		modalH = 6
 	}
 	compH := 0
-	if len(m.atMatches) > 0 {
+	if len(m.atMatches) > 0 || (len(m.acItems) > 0 && !m.acDismissed) {
 		compH = 1
 	}
 	noticeH := 0

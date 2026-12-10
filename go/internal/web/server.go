@@ -499,7 +499,9 @@ func isSameOrigin(r *http.Request, rawOrigin string) bool {
 		return false
 	}
 	if r.TLS == nil && u.Scheme != "http" {
-		return false
+		if !(u.Scheme == "https" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+			return false
+		}
 	}
 	if r.TLS != nil && u.Scheme != "https" {
 		return false

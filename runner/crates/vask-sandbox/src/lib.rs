@@ -105,7 +105,7 @@ pub struct PreparedSandbox {
     #[cfg(target_os = "linux")]
     clone3_enosys_bpf: Option<seccompiler::BpfProgram>,
     #[cfg(target_os = "linux")]
-    git_ro_bind_mounts: Vec<(CString, libc::c_ulong)>,
+    git_ro_bind_mounts: Vec<(std::os::fd::OwnedFd, CString, libc::c_ulong)>,
     #[cfg(target_os = "linux")]
     uid_map_line: CString,
     #[cfg(target_os = "linux")]
@@ -609,11 +609,41 @@ fn add_path_rule_if_exists(
 }
 
 #[cfg(target_os = "linux")]
-fn collect_git_ro_mounts(
-    workspace_root: &Path,
-) -> Result<Vec<(CString, libc::c_ulong)>, SandboxPrepareError> {
+fn open_git_ro_mount(
+    path: &Path,
+) -> Result<(std::os::fd::OwnedFd, CString, libc::c_ulong), SandboxPrepareError> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
 
+    let flags = statvfs_preserved_mount_flags(path);
+    let cstr = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| SandboxPrepareError::Setup("NUL in .git path".to_string()))?;
+    // SAFETY: `cstr` is a valid NUL-terminated path; O_PATH | O_NOFOLLOW | O_CLOEXEC
+    // pins the exact inode without following symlinks and closes on execve.
+    let raw_fd = unsafe {
+        libc::open(
+            cstr.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw_fd < 0 {
+        return Err(SandboxPrepareError::Setup(format!(
+            "failed to open .git target {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: `raw_fd` is a newly opened valid file descriptor.
+    let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let proc_fd = CString::new(format!("/proc/self/fd/{}", owned.as_raw_fd()))
+        .map_err(|_| SandboxPrepareError::Setup("NUL in proc fd path".to_string()))?;
+    Ok((owned, proc_fd, flags))
+}
+
+#[cfg(target_os = "linux")]
+fn collect_git_ro_mounts(
+    workspace_root: &Path,
+) -> Result<Vec<(std::os::fd::OwnedFd, CString, libc::c_ulong)>, SandboxPrepareError> {
     let mut mounts = Vec::new();
     let mut seen = HashSet::new();
     let mut stack = vec![workspace_root.to_path_buf()];
@@ -644,10 +674,7 @@ fn collect_git_ro_mounts(
             }
             if name == ".git" {
                 if seen.insert(path.clone()) {
-                    let flags = statvfs_preserved_mount_flags(&path);
-                    let cstr = CString::new(path.as_os_str().as_bytes())
-                        .map_err(|_| SandboxPrepareError::Setup("NUL in .git path".to_string()))?;
-                    mounts.push((cstr, flags));
+                    mounts.push(open_git_ro_mount(&path)?);
                 }
                 // If .git is a gitfile (`gitdir: ...`) pointing inside workspace_root, protect that target too.
                 if meta.is_file()
@@ -667,12 +694,7 @@ fn collect_git_ro_mounts(
                         && canon_gitdir.starts_with(workspace_root)
                         && seen.insert(canon_gitdir.clone())
                     {
-                        let flags = statvfs_preserved_mount_flags(&canon_gitdir);
-                        let cstr =
-                            CString::new(canon_gitdir.as_os_str().as_bytes()).map_err(|_| {
-                                SandboxPrepareError::Setup("NUL in gitdir path".to_string())
-                            })?;
-                        mounts.push((cstr, flags));
+                        mounts.push(open_git_ro_mount(&canon_gitdir)?);
                     }
                 }
                 continue;
@@ -688,7 +710,7 @@ fn collect_git_ro_mounts(
 
 #[cfg(target_os = "linux")]
 unsafe fn apply_git_ro_bind_mounts(
-    mounts: &[(CString, libc::c_ulong)],
+    mounts: &[(std::os::fd::OwnedFd, CString, libc::c_ulong)],
     uid_map_line: &CString,
     gid_map_line: &CString,
 ) -> io::Result<()> {
@@ -711,7 +733,7 @@ unsafe fn apply_git_ro_bind_mounts(
             std::ptr::null(),
         );
 
-        for (git_cstr, preserved_flags) in mounts {
+        for (_fd, git_cstr, preserved_flags) in mounts {
             if libc::mount(
                 git_cstr.as_ptr(),
                 git_cstr.as_ptr(),
@@ -794,13 +816,6 @@ fn probe_user_mount_namespace() -> bool {
         return false;
     };
 
-    let preserved_flags = statvfs_preserved_mount_flags(&probe_dir);
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(dir_cstr) = CString::new(probe_dir.as_os_str().as_bytes()) else {
-        let _ = std::fs::remove_dir_all(&probe_dir);
-        return false;
-    };
-
     // SAFETY: `geteuid()`/`getegid()` are safe integer queries.
     let uid = unsafe { libc::geteuid() };
     let gid = unsafe { libc::getegid() };
@@ -813,7 +828,11 @@ fn probe_user_mount_namespace() -> bool {
         return false;
     };
 
-    let probe_mounts = [(dir_cstr, preserved_flags)];
+    let Ok(probe_mount) = open_git_ro_mount(&probe_dir) else {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return false;
+    };
+    let probe_mounts = [probe_mount];
     // SAFETY: `fork()` in a probe child that performs only raw syscalls and `_exit`.
     let pid = unsafe { libc::fork() };
     if pid < 0 {

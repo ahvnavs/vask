@@ -57,9 +57,12 @@ type transcriptEntry struct {
 	Streamed   bool // tracks whether assistant entry received streaming deltas
 	Completed  bool
 	DurationMs int64
-	DiffSource string
-	DiffFiles  int
-	Truncated  bool
+	DiffSource        string
+	DiffFiles         int
+	Truncated         bool
+	rendered          string
+	renderedWidth     int
+	renderedReasoning bool
 }
 
 type usageInfo struct {
@@ -656,12 +659,19 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 	}
 
 	blocks := make([]string, 0, len(t.entries))
-	for _, e := range t.entries {
+	for i := range t.entries {
+		e := t.entries[i]
+		isTailOrRunning := i == len(t.entries)-1 || (e.Kind == entryTool && e.Tool != nil && e.Tool.Status == "running")
+		if !isTailOrRunning && e.rendered != "" && e.renderedWidth == width && e.renderedReasoning == showReasoning {
+			blocks = append(blocks, e.rendered)
+			continue
+		}
+		var block string
 		switch e.Kind {
 		case entryUser:
 			header := theme.UserLabel.Render("You:")
 			body := theme.UserText.Width(width).Render(e.Text)
-			blocks = append(blocks, header+"\n"+body)
+			block = header + "\n" + body
 
 		case entryReasoning:
 			text := strings.TrimSpace(e.Text)
@@ -669,13 +679,13 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 				continue
 			}
 			if !showReasoning {
-				blocks = append(blocks, theme.ReasoningHeader.Render(
+				block = theme.ReasoningHeader.Render(
 					fmt.Sprintf("▸ reasoning (%d chars — Ctrl+R or /reasoning to expand)", len(text)),
-				))
+				)
 			} else {
 				header := theme.ReasoningHeader.Render("▾ reasoning:")
 				body := theme.ReasoningText.Width(width).Render(text)
-				blocks = append(blocks, header+"\n"+body)
+				block = header + "\n" + body
 			}
 
 		case entryAssistant:
@@ -684,27 +694,27 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 			}
 			header := theme.AssistantLabel.Render("vask:")
 			body := theme.AssistantText.Width(width).Render(e.Text)
-			blocks = append(blocks, header+"\n"+body)
+			block = header + "\n" + body
 
 		case entryTool:
 			if e.Tool == nil {
 				continue
 			}
-			blocks = append(blocks, renderToolCard(theme, e.Tool, cardWidth))
+			block = renderToolCard(theme, e.Tool, cardWidth)
 
 		case entryWarning:
 			msg := "⚠ " + e.Text
 			if len(e.Degraded) > 0 {
 				msg += " (" + strings.Join(e.Degraded, ", ") + ")"
 			}
-			blocks = append(blocks, theme.WarningBanner.Width(cardWidth).Render(msg))
+			block = theme.WarningBanner.Width(cardWidth).Render(msg)
 
 		case entryError:
 			prefix := "Error"
 			if e.Code != 0 {
 				prefix = fmt.Sprintf("Error (%d)", e.Code)
 			}
-			blocks = append(blocks, theme.ErrorText.Width(width).Render(prefix+": "+e.Text))
+			block = theme.ErrorText.Width(width).Render(prefix + ": " + e.Text)
 
 		case entryUsage:
 			if e.Usage == nil {
@@ -716,14 +726,18 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 			if e.DurationMs > 0 {
 				line = fmt.Sprintf("Turn completed in %dms · %s", e.DurationMs, line)
 			}
-			blocks = append(blocks, theme.UsageText.Render(line))
+			block = theme.UsageText.Render(line)
 
 		case entryNotice:
-			blocks = append(blocks, theme.SystemNotice.Width(width).Render("• "+e.Text))
+			block = theme.SystemNotice.Width(width).Render("• " + e.Text)
 
 		case entryDiff:
-			blocks = append(blocks, renderUnifiedDiffCard(theme, e, cardWidth))
+			block = renderUnifiedDiffCard(theme, e, cardWidth)
 		}
+		e.rendered = block
+		e.renderedWidth = width
+		e.renderedReasoning = showReasoning
+		blocks = append(blocks, block)
 	}
 
 	return strings.Join(blocks, "\n\n")

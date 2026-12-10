@@ -92,6 +92,14 @@ func EnsureDaemonRunning(ctx context.Context, opts DaemonLaunchOptions) (*Client
 		return nil, fmt.Errorf("vaskd is not running at %s (--no-autostart): %w", sock, err)
 	}
 
+	// Serialize concurrent CLI autostart attempts so only one process spawns vaskd.
+	if unlock, lockErr := acquireAutostartLock(sock); lockErr == nil {
+		defer unlock()
+		if c, _, err := WaitPing(ctx, sock, 400*time.Millisecond); err == nil {
+			return c, nil
+		}
+	}
+
 	waitCh, logPath, err := spawnDetachedDaemon(opts, sock)
 	if err != nil {
 		return nil, err
@@ -158,6 +166,24 @@ func EnsureDaemonRunning(ctx context.Context, opts DaemonLaunchOptions) (*Client
 			}
 		}
 	}
+}
+
+func acquireAutostartLock(sock string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(sock+".autostart.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }
 
 func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, string, error) {

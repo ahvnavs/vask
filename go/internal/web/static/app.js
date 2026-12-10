@@ -303,9 +303,23 @@
       el.wsStatusBadge.textContent = "reconnecting";
       el.wsStatusBadge.className = "badge badge-warn";
       if (state.authenticated && state.activeSessionId === sessionId) {
-        state.wsReconnectTimer = setTimeout(() => {
+        const attempt = (state.wsReconnectAttempts || 0) + 1;
+        state.wsReconnectAttempts = attempt;
+        const baseMs = Math.min(30000, 1000 * Math.pow(2, Math.min(attempt - 1, 5)));
+        const jitterMs = Math.floor(Math.random() * 500);
+        state.wsReconnectTimer = setTimeout(async () => {
+          if (attempt >= 3) {
+            try {
+              const resp = await fetch("/api/sessions", { credentials: "same-origin" });
+              if (resp.status === 401 || resp.status === 403) {
+                state.authenticated = false;
+                showLogin();
+                return;
+              }
+            } catch (_) {}
+          }
           connectWebSocket(sessionId, state.lastSeq);
-        }, 1500);
+        }, baseMs + jitterMs);
       }
     };
   }
