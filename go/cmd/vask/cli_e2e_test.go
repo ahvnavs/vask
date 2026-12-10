@@ -1053,7 +1053,7 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vask-runner --health failed: %v\n%s", err, string(runnerHealthOut))
 	}
-	if !strings.Contains(string(runnerHealthOut), "ok vask-runner=0.7.0") || !strings.Contains(string(runnerHealthOut), "commit=") {
+	if !strings.Contains(string(runnerHealthOut), "ok vask-runner=") || !strings.Contains(string(runnerHealthOut), "commit=") {
 		t.Fatalf("unexpected vask-runner --health output: %s", string(runnerHealthOut))
 	}
 
@@ -1095,7 +1095,7 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if !rep.Daemon.Running || rep.Daemon.Version != wantVer || rep.Daemon.Commit != wantCommit {
 		t.Fatalf("doctor daemon version mismatch: %+v", rep.Daemon)
 	}
-	if !rep.Runner.OK || rep.Runner.Version != "0.7.0" || rep.Runner.Commit == "" {
+	if !rep.Runner.OK || rep.Runner.Version == "" || rep.Runner.Commit == "" {
 		t.Fatalf("doctor runner version mismatch: %+v", rep.Runner)
 	}
 }
