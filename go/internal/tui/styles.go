@@ -5,7 +5,7 @@ import (
 	"github.com/vask-ai/vask/internal/theme"
 )
 
-// Theme holds adaptive Lip Gloss v2 styles derived via lipgloss.LightDark.
+// Theme holds the Lip Gloss v2 styles for the terminal interface.
 type Theme struct {
 	IsDark bool
 
@@ -53,23 +53,12 @@ type Theme struct {
 }
 
 func newTheme(isDark bool) Theme {
-	ld := lipgloss.LightDark(isDark)
-
-	fg := ld(lipgloss.Color(theme.MidnightGarnet), lipgloss.Color(theme.ArchStone))
-	muted := ld(lipgloss.Color(theme.ArchSlate), lipgloss.Color(theme.ArchAsh))
-	subtle := ld(lipgloss.Color(theme.ArchSlate), lipgloss.Color(theme.ArchSlate))
-	surface := ld(lipgloss.Color(theme.ArchStone), lipgloss.Color(theme.DeepWine))
-	border := ld(lipgloss.Color(theme.ArchSlate), lipgloss.Color(theme.ArchSlate))
-	accent := ld(lipgloss.Color(theme.VividMagenta), lipgloss.Color(theme.VividMagenta))
-	green := ld(lipgloss.Color(theme.DeepWine), lipgloss.Color(theme.ArchSilver))
-	amber := ld(lipgloss.Color(theme.DeepWine), lipgloss.Color(theme.ArchSilver))
-	red := ld(lipgloss.Color(theme.VividMagenta), lipgloss.Color(theme.VividMagenta))
-	purple := ld(lipgloss.Color(theme.MidnightGarnet), lipgloss.Color(theme.ArchAsh))
-	cyan := ld(lipgloss.Color(theme.MidnightGarnet), lipgloss.Color(theme.ArchSilver))
-	diffAddBg := ld(lipgloss.Color(theme.ArchSilver), lipgloss.Color(theme.DeepWine))
-	badgeFg := ld(lipgloss.Color(theme.ArchStone), lipgloss.Color(theme.ArchStone))
-	sandboxBg := lipgloss.Color(theme.DeepWine)
-	sandboxFg := lipgloss.Color(theme.ArchStone)
+	fg := lipgloss.Color(theme.ArchStone)
+	silver := lipgloss.Color(theme.ArchSilver)
+	muted := lipgloss.Color(theme.ArchAsh)
+	surface := lipgloss.Color(theme.DeepWine)
+	border := lipgloss.Color(theme.ArchSlate)
+	accent := lipgloss.Color(theme.VividMagenta)
 
 	return Theme{
 		IsDark: isDark,
@@ -82,18 +71,21 @@ func newTheme(isDark bool) Theme {
 			Foreground(accent).
 			Bold(true),
 		BadgeOK: lipgloss.NewStyle().
-			Foreground(sandboxFg).
-			Background(sandboxBg).
+			Border(lipgloss.NormalBorder(), false, true).
+			BorderForeground(accent).
+			BorderBackground(surface).
+			Foreground(fg).
+			Background(surface).
 			Bold(true).
 			Padding(0, 1),
 		BadgeWarn: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(amber).
+			Foreground(fg).
+			Background(surface).
 			Bold(true).
 			Padding(0, 1),
 		BadgeDanger: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(red).
+			Foreground(fg).
+			Background(accent).
 			Bold(true).
 			Padding(0, 1),
 		BadgeNeutral: lipgloss.NewStyle().
@@ -101,13 +93,13 @@ func newTheme(isDark bool) Theme {
 			Background(surface).
 			Padding(0, 1),
 		ModeCode: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(cyan).
+			Foreground(fg).
+			Background(accent).
 			Bold(true).
 			Padding(0, 1),
 		ModeReadOnly: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(purple).
+			Foreground(muted).
+			Background(surface).
 			Bold(true).
 			Padding(0, 1),
 		UserLabel: lipgloss.NewStyle().
@@ -116,15 +108,15 @@ func newTheme(isDark bool) Theme {
 		UserText: lipgloss.NewStyle().
 			Foreground(fg),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(green).
+			Foreground(silver).
 			Bold(true),
 		AssistantText: lipgloss.NewStyle().
 			Foreground(fg),
 		ReasoningHeader: lipgloss.NewStyle().
-			Foreground(purple).
+			Foreground(muted).
 			Italic(true),
 		ReasoningText: lipgloss.NewStyle().
-			Foreground(subtle).
+			Foreground(muted).
 			Italic(true),
 		ToolCard: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -136,41 +128,41 @@ func newTheme(isDark bool) Theme {
 		ToolOutput: lipgloss.NewStyle().
 			Foreground(muted),
 		ToolStatusOK: lipgloss.NewStyle().
-			Foreground(green).
+			Foreground(silver).
 			Bold(true),
 		ToolStatusErr: lipgloss.NewStyle().
-			Foreground(red).
+			Foreground(accent).
 			Bold(true),
 		ToolStatusRun: lipgloss.NewStyle().
-			Foreground(amber).
+			Foreground(silver).
 			Bold(true),
 		UsageText: lipgloss.NewStyle().
 			Foreground(muted),
 		WarningBanner: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(amber).
-			Foreground(amber).
+			BorderForeground(accent).
+			Foreground(silver).
 			Padding(0, 1),
 		ErrorText: lipgloss.NewStyle().
-			Foreground(red).
+			Foreground(accent).
 			Bold(true),
 		SystemNotice: lipgloss.NewStyle().
 			Foreground(muted).
 			Italic(true),
 		ApprovalModal: lipgloss.NewStyle().
-			Border(lipgloss.ThickBorder()).
-			BorderForeground(red).
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(accent).
 			Background(surface).
 			Foreground(fg).
 			Padding(0, 1),
 		ApprovalTier1: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(amber).
+			Foreground(silver).
+			Background(surface).
 			Bold(true).
 			Padding(0, 1),
 		ApprovalTier2: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(red).
+			Foreground(fg).
+			Background(accent).
 			Bold(true).
 			Padding(0, 1),
 		ApprovalKey: lipgloss.NewStyle().
@@ -184,7 +176,7 @@ func newTheme(isDark bool) Theme {
 			Background(surface).
 			Padding(0, 1),
 		StatusBar: lipgloss.NewStyle().
-			Foreground(amber),
+			Foreground(silver),
 		FooterHint: lipgloss.NewStyle().
 			Foreground(muted).
 			Padding(0, 1),
@@ -192,27 +184,29 @@ func newTheme(isDark bool) Theme {
 			Foreground(accent).
 			Bold(true),
 		DiffHunk: lipgloss.NewStyle().
-			Foreground(purple).
+			Foreground(muted).
 			Bold(true),
 		DiffAdd: lipgloss.NewStyle().
-			Foreground(green).
-			Background(diffAddBg),
+			Foreground(silver),
 		DiffDel: lipgloss.NewStyle().
-			Foreground(red),
+			Foreground(accent),
 		DiffContext: lipgloss.NewStyle().
 			Foreground(muted),
 		HelpModal: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(cyan).
+			BorderForeground(accent).
 			Background(surface).
 			Foreground(fg).
 			Padding(1, 2),
 		CompletionBar: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder(), true, false, false, false).
+			BorderForeground(border).
 			Foreground(muted).
 			Background(surface).
 			Padding(0, 1),
 		CompletionMatch: lipgloss.NewStyle().
-			Foreground(cyan).
+			Foreground(fg).
+			Background(accent).
 			Bold(true),
 	}
 }

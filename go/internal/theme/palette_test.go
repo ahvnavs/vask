@@ -6,19 +6,19 @@ import (
 	"testing"
 )
 
-func TestCanonicalPaletteHexValidity(t *testing.T) {
+func TestCanonicalPalette(t *testing.T) {
 	colors := map[string]string{
-		"MidnightGarnet": MidnightGarnet,
-		"DeepWine":       DeepWine,
-		"VividMagenta":   VividMagenta,
-		"ArchStone":      ArchStone,
-		"ArchSilver":     ArchSilver,
-		"ArchAsh":        ArchAsh,
-		"ArchSlate":      ArchSlate,
+		MidnightGarnet: "#2C0107",
+		DeepWine:       "#550416",
+		VividMagenta:   "#C42759",
+		ArchStone:      "#D8D6D7",
+		ArchSilver:     "#C3C3C3",
+		ArchAsh:        "#ABABAB",
+		ArchSlate:      "#797878",
 	}
-	for name, hex := range colors {
-		if _, _, _, ok := ParseHex(hex); !ok {
-			t.Fatalf("invalid hex for %s: %q", name, hex)
+	for got, want := range colors {
+		if got != want {
+			t.Errorf("palette color = %q, want %q", got, want)
 		}
 	}
 }

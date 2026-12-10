@@ -30,7 +30,7 @@
       <a href="index.html" class="brand">
         <span class="brand-mark">&gt;_</span>
         <span>vask</span>
-        <span class="version-pill">v0.7.0</span>
+        <span class="version-pill">v0.7.4</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#watch-vask">Workflows</a>
@@ -242,7 +242,7 @@
     </section>
 
     <!-- Architecture Diagram -->
-    <section id="architecture" style="border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); background: rgba(11, 15, 23, 0.55);">
+    <section id="architecture" style="border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); background: rgba(85, 4, 22, 0.72);">
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Process Architecture</div>
@@ -256,73 +256,73 @@
         <div class="arch-panel">
           <svg viewBox="0 0 960 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="vask two-binary architecture diagram">
             <!-- Zone backgrounds -->
-            <rect x="14" y="16" width="235" height="328" rx="12" fill="#550416" stroke="rgba(255,255,255,0.12)" />
-            <rect x="295" y="16" width="350" height="328" rx="12" fill="#0d141f" stroke="rgba(34,211,238,0.4)" />
-            <rect x="692" y="16" width="254" height="205" rx="12" fill="#550416" stroke="rgba(181,194,183,0.35)" />
-            <rect x="692" y="236" width="254" height="108" rx="12" fill="#550416" stroke="rgba(207,165,165,0.35)" />
+            <rect x="14" y="16" width="235" height="328" rx="12" fill="#550416" stroke="rgba(121, 120, 120, 0.35)" />
+            <rect x="295" y="16" width="350" height="328" rx="12" fill="#550416" stroke="rgba(121, 120, 120, 0.35)" />
+            <rect x="692" y="16" width="254" height="205" rx="12" fill="#550416" stroke="rgba(121, 120, 120, 0.35)" />
+            <rect x="692" y="236" width="254" height="108" rx="12" fill="#550416" stroke="rgba(121, 120, 120, 0.35)" />
 
             <!-- Labels -->
             <text x="32" y="42" fill="#C42759" font-family="ui-monospace, monospace" font-size="11" font-weight="700">ZONE B · CLIENTS</text>
             <text x="315" y="42" fill="#C42759" font-family="ui-monospace, monospace" font-size="11" font-weight="700">ZONE A · CONTROL PLANE (vaskd)</text>
             <text x="710" y="42" fill="#C3C3C3" font-family="ui-monospace, monospace" font-size="11" font-weight="700">ZONE C · RUST SANDBOX</text>
-            <text x="710" y="262" fill="#f59e0b" font-family="ui-monospace, monospace" font-size="11" font-weight="700">WSL2 STDIO BRIDGE</text>
+            <text x="710" y="262" fill="#C42759" font-family="ui-monospace, monospace" font-size="11" font-weight="700">WSL2 STDIO BRIDGE</text>
 
             <!-- Client boxes -->
-            <rect x="30" y="64" width="203" height="68" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="44" y="90" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask TUI / CLI</text>
-            <text x="44" y="112" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Bubble Tea v2 · -p pipes</text>
+            <rect x="30" y="64" width="203" height="68" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="44" y="90" fill="#D8D6D7" font-family="sans-serif" font-size="14" font-weight="700">vask TUI / CLI</text>
+            <text x="44" y="112" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="11">Bubble Tea v2 · -p pipes</text>
 
-            <rect x="30" y="148" width="203" height="68" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="44" y="174" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask web (Local SPA)</text>
-            <text x="44" y="196" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">127.0.0.1 · Bearer + CSRF</text>
+            <rect x="30" y="148" width="203" height="68" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="44" y="174" fill="#D8D6D7" font-family="sans-serif" font-size="14" font-weight="700">vask web (Local SPA)</text>
+            <text x="44" y="196" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="11">127.0.0.1 · Bearer + CSRF</text>
 
-            <rect x="30" y="232" width="203" height="68" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="44" y="258" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask acp (Editors)</text>
-            <text x="44" y="280" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">stdio ACP · afterSeq sync</text>
+            <rect x="30" y="232" width="203" height="68" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="44" y="258" fill="#D8D6D7" font-family="sans-serif" font-size="14" font-weight="700">vask acp (Editors)</text>
+            <text x="44" y="280" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="11">stdio ACP · afterSeq sync</text>
 
             <!-- vaskd inner boxes -->
-            <rect x="315" y="62" width="310" height="54" rx="8" fill="#101622" stroke="rgba(34,211,238,0.28)" />
-            <text x="331" y="85" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">Session Actor &amp; Safety Tier Gate</text>
-            <text x="331" y="103" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Read-Only · Edit · Elevated · Subagents</text>
+            <rect x="315" y="62" width="310" height="54" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="331" y="85" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">Session Actor &amp; Safety Tier Gate</text>
+            <text x="331" y="103" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="11">Read-Only · Edit · Elevated · Subagents</text>
 
-            <rect x="315" y="128" width="150" height="62" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="329" y="153" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">SQLite WAL</text>
-            <text x="329" y="172" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">events · FTS5 · jobs</text>
+            <rect x="315" y="128" width="150" height="62" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="329" y="153" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">SQLite WAL</text>
+            <text x="329" y="172" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">events · FTS5 · jobs</text>
 
-            <rect x="475" y="128" width="150" height="62" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="489" y="153" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">AEAD Vault</text>
-            <text x="489" y="172" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">XChaCha20 + Argon2id</text>
+            <rect x="475" y="128" width="150" height="62" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="489" y="153" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">AEAD Vault</text>
+            <text x="489" y="172" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">XChaCha20 + Argon2id</text>
 
-            <rect x="315" y="202" width="310" height="58" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="331" y="226" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">HTTP/2 LLM Router (KV-Prefix Stable)</text>
-            <text x="331" y="245" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">Groq · Gemini · OpenRouter · OpenAI · Ollama</text>
+            <rect x="315" y="202" width="310" height="58" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="331" y="226" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">HTTP/2 LLM Router (KV-Prefix Stable)</text>
+            <text x="331" y="245" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">Groq · Gemini · OpenRouter · OpenAI · Ollama</text>
 
-            <rect x="315" y="272" width="310" height="54" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
-            <text x="331" y="295" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">MCP Client &amp; Cron Scheduler</text>
-            <text x="331" y="313" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">stdio/HTTP MCP · untrusted tag · SQLite jobs</text>
+            <rect x="315" y="272" width="310" height="54" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="331" y="295" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">MCP Client &amp; Cron Scheduler</text>
+            <text x="331" y="313" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">stdio/HTTP MCP · untrusted tag · SQLite jobs</text>
 
             <!-- Rust runner boxes -->
-            <rect x="710" y="64" width="218" height="66" rx="8" fill="#101622" stroke="rgba(16,185,129,0.3)" />
-            <text x="724" y="90" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask-runner (Daemon)</text>
-            <text x="724" y="110" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">fs.list · read · search · patch</text>
+            <rect x="710" y="64" width="218" height="66" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="724" y="90" fill="#D8D6D7" font-family="sans-serif" font-size="14" font-weight="700">vask-runner (Daemon)</text>
+            <text x="724" y="110" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">fs.list · read · search · patch</text>
 
-            <rect x="710" y="142" width="218" height="64" rx="8" fill="#101622" stroke="rgba(16,185,129,0.3)" />
-            <text x="724" y="168" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">exec.run Fork Child</text>
-            <text x="724" y="188" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">Landlock · seccomp · env_clear</text>
+            <rect x="710" y="142" width="218" height="64" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="724" y="168" fill="#D8D6D7" font-family="sans-serif" font-size="14" font-weight="700">exec.run Fork Child</text>
+            <text x="724" y="188" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">Landlock · seccomp · env_clear</text>
 
-            <rect x="710" y="276" width="218" height="54" rx="8" fill="#101622" stroke="rgba(245,158,11,0.3)" />
-            <text x="724" y="299" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">vask-win-bridge.exe</text>
-            <text x="724" y="317" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">UIA · Blocklist · 0 TCP ports</text>
+            <rect x="710" y="276" width="218" height="54" rx="8" fill="#2C0107" stroke="rgba(121, 120, 120, 0.35)" />
+            <text x="724" y="299" fill="#D8D6D7" font-family="sans-serif" font-size="13" font-weight="700">vask-win-bridge.exe</text>
+            <text x="724" y="317" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="10.5">UIA · Blocklist · 0 TCP ports</text>
 
             <!-- Arrows -->
             <line x1="249" y1="180" x2="295" y2="180" stroke="#C42759" stroke-width="2" />
-            <text x="252" y="170" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="9.5">UDS 0600</text>
+            <text x="252" y="170" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="9.5">UDS 0600</text>
 
             <line x1="645" y1="132" x2="692" y2="132" stroke="#C3C3C3" stroke-width="2" />
-            <text x="646" y="122" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="9.5">JSON-RPC</text>
+            <text x="646" y="122" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="9.5">JSON-RPC</text>
 
-            <line x1="645" y1="298" x2="692" y2="298" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 3" />
-            <text x="652" y="288" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="9.5">stdio</text>
+            <line x1="645" y1="298" x2="692" y2="298" stroke="#C42759" stroke-width="2" stroke-dasharray="4 3" />
+            <text x="652" y="288" fill="#ABABAB" font-family="ui-monospace, monospace" font-size="9.5">stdio</text>
           </svg>
         </div>
       </div>

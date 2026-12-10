@@ -91,7 +91,7 @@ Or in `.idea/acp.json`:
 
 ## Universal Theme Token Reference (Neovim, Zed, JetBrains)
 
-For editors that style ACP tool-call badges, diff hunks, and approval prompts, `vask` uses the following 7-color Midnight Navy & dusty pastel palette:
+For editors that style ACP tool-call badges, diff hunks, and approval prompts, `vask` uses the following 7-color Midnight Garnet & Architectural Grey palette:
 
 | Token | Hex | Role |
 | :--- | :--- | :--- |
