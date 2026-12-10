@@ -101,6 +101,8 @@ Migrations live as sequential `NNNN_<name>.sql` files embedded via `//go:embed` 
 
 ---
 
+The `vask bench` `simple_reply` check uses a reply-only turn. The daemon resolves the configured provider and model and streams the single submitted prompt through the usual event lifecycle. The provider receives no conversation history, workspace context, or tool schemas.
+
 ## 6. MCP & ACP Boundaries
 
 ### Model Context Protocol (MCP)

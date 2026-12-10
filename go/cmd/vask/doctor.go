@@ -524,7 +524,7 @@ func printDoctorReport(r doctorReport) {
 			commitPart = " commit=" + r.Daemon.Commit
 		}
 		fmt.Printf("%s %s\n", lbl("vaskd:      "),
-			theme.Bold(c, theme.VividMagenta, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
+			theme.Bold(c, theme.ArchStone, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
 				r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
 				r.Daemon.RunnerReady, r.Daemon.SocketPath)))
 		if r.Daemon.Error != "" {

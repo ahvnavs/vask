@@ -1,18 +1,16 @@
 :root {
   color-scheme: dark;
   --bg: #2C0107;
-  --bg-elev: rgba(85, 4, 22, 0.72);
-  --bg-card: rgba(85, 4, 22, 0.72);
-  --border: rgba(121, 120, 120, 0.35);
+  --glass: rgba(85, 4, 22, 0.24);
+  --active-glass: rgba(85, 4, 22, 0.55);
+  --border: rgba(121, 120, 120, 0.26);
   --text: #D8D6D7;
   --muted: #ABABAB;
   --accent: #C42759;
-  --wine: #550416;
   --silver: #C3C3C3;
   --slate: #797878;
-  --specular: inset 0 1px rgba(216, 214, 215, 0.22);
-  --warn: #C42759;
-  --danger: #C42759;
+  --specular: inset 0 1px 0 rgba(216, 214, 215, 0.06);
+  --glow: 0 0 18px rgba(196, 39, 89, 0.22);
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
@@ -26,7 +24,7 @@ html, body {
   padding: 0;
   height: 100%;
   background-color: var(--bg);
-  color: var(--text);
+  color: var(--silver);
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.45;
@@ -34,8 +32,8 @@ html, body {
 
 body {
   background-image:
-    radial-gradient(ellipse 68% 42% at 50% -10%, rgba(196, 39, 89, 0.22), transparent 72%),
-    repeating-linear-gradient(90deg, rgba(121, 120, 120, 0.14) 0, rgba(121, 120, 120, 0.14) 1px, transparent 1px, transparent 48px);
+    radial-gradient(ellipse 60% 38% at 50% -12%, rgba(196, 39, 89, 0.14), transparent 72%),
+    repeating-linear-gradient(90deg, rgba(121, 120, 120, 0.10) 0, rgba(121, 120, 120, 0.10) 1px, transparent 1px, transparent 48px);
 }
 
 ::selection {
@@ -52,6 +50,10 @@ a, code {
   color: var(--silver);
 }
 
+h1, h2, h3, strong {
+  color: var(--text);
+}
+
 .hidden {
   display: none !important;
 }
@@ -61,7 +63,7 @@ a, code {
 }
 
 .error-text {
-  color: var(--danger);
+  color: var(--accent);
   font-size: 13px;
 }
 
@@ -94,7 +96,7 @@ input:focus, select:focus, textarea:focus {
 
 .btn {
   border: 1px solid var(--border);
-  background: var(--bg-card);
+  background: var(--glass);
   color: var(--text);
   border-radius: 6px;
   padding: 7px 12px;
@@ -107,35 +109,35 @@ input:focus, select:focus, textarea:focus {
   border-color: var(--muted);
 }
 
+.btn-primary:hover:not(:disabled), .btn-danger:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--glass);
+}
+
 .btn-sm {
   padding: 5px 10px;
   font-size: 12px;
 }
 
-.btn-primary {
-  background: var(--accent);
+.btn-primary, .btn-danger {
+  background: var(--active-glass);
   border-color: var(--accent);
+  box-shadow: var(--glow);
   color: var(--text);
   font-weight: 700;
 }
 
 .btn-secondary {
-  background: var(--wine);
+  background: var(--glass);
   border-color: var(--silver);
   color: var(--silver);
-}
-
-.btn-danger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: var(--text);
-  font-weight: 700;
 }
 
 .btn:disabled {
   color: var(--slate);
   border-color: var(--slate);
-  background: var(--wine);
+  background: var(--glass);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -154,11 +156,11 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 
-.badge-muted { background: var(--bg-card); color: var(--muted); }
-.badge-info  { background: var(--wine); color: var(--silver); border-color: var(--accent); }
-.badge-ok    { background: var(--wine); color: var(--text); border-color: var(--accent); }
-.badge-warn  { background: var(--wine); color: var(--text); border-color: var(--accent); }
-.badge-danger{ background: var(--wine); color: var(--text); border-color: var(--accent); }
+.badge-muted { background: var(--glass); color: var(--muted); }
+.badge-info  { background: var(--active-glass); color: var(--text); border-color: var(--accent); box-shadow: var(--glow); }
+.badge-ok    { background: var(--glass); color: var(--muted); }
+.badge-warn  { background: var(--glass); color: var(--text); border-color: var(--accent); }
+.badge-danger{ background: var(--glass); color: var(--text); border-color: var(--accent); }
 
 .auth-gate {
   height: 100%;
@@ -169,10 +171,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .auth-card {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   width: 100%;
   max-width: 440px;
-  background: var(--bg-elev);
+  background: var(--glass);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 24px;
@@ -185,10 +188,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .brand-dot {
-  width: 10px;
-  height: 10px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
+  box-shadow: var(--glow);
 }
 
 .brand-name {
@@ -203,10 +207,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .sidebar {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   width: 290px;
   min-width: 240px;
-  background: var(--bg-elev);
+  background: var(--glass);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -229,11 +234,12 @@ input:focus, select:focus, textarea:focus {
 }
 
 .new-session-box {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: var(--bg-card);
+  background: var(--glass);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px;
@@ -266,8 +272,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 .session-item.active {
-  border-color: var(--accent);
-  background: var(--wine);
+  border-left: 2px solid var(--accent);
+  background: var(--active-glass);
 }
 
 .session-item-top {
@@ -304,7 +310,7 @@ input:focus, select:focus, textarea:focus {
 .topbar {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: var(--glass);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -333,8 +339,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 .entry-user {
-  background: var(--wine);
-  border: 1px solid var(--accent);
+  background: var(--glass);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
 }
@@ -361,8 +367,9 @@ input:focus, select:focus, textarea:focus {
 }
 
 .tool-card {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
-  background: var(--bg-elev);
+  background: var(--glass);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 9px 12px;
@@ -401,15 +408,15 @@ input:focus, select:focus, textarea:focus {
 }
 
 .entry-warning {
-  background: var(--wine);
-  border: 1px solid var(--accent);
+  background: var(--glass);
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
   color: var(--text);
 }
 
 .entry-error {
-  background: var(--wine);
+  background: var(--glass);
   border: 1px solid var(--accent);
   border-radius: 6px;
   padding: 8px 10px;
@@ -417,11 +424,12 @@ input:focus, select:focus, textarea:focus {
 }
 
 .approval-banner {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   margin: 0 14px 10px;
   padding: 12px;
-  background: var(--wine);
-  border: 1px solid var(--warn);
+  background: var(--glass);
+  border: 1px solid var(--accent);
   border-radius: 8px;
   display: flex;
   flex-direction: column;
@@ -450,10 +458,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .composer {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   padding: 10px 14px 14px;
   border-top: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: var(--glass);
   display: flex;
   gap: 8px;
   align-items: flex-end;
@@ -472,10 +481,11 @@ input:focus, select:focus, textarea:focus {
 }
 
 .drawer {
+  backdrop-filter: blur(16px);
   box-shadow: var(--specular);
   width: 420px;
   max-width: 46vw;
-  background: var(--bg-elev);
+  background: var(--glass);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -520,7 +530,7 @@ input:focus, select:focus, textarea:focus {
 }
 
 .diff-add { color: var(--silver); }
-.diff-del { color: var(--danger); }
+.diff-del { color: var(--accent); }
 .diff-hunk { color: var(--accent); }
 
 .info-card {

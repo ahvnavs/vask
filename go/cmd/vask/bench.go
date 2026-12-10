@@ -18,19 +18,19 @@ import (
 )
 
 type benchCheckResult struct {
-	Name          string   `json:"name"`
-	Run           int      `json:"run"`
-	OK            bool     `json:"ok"`
-	TTFTMs        int64    `json:"ttftMs"`
-	TotalMs       int64    `json:"totalMs"`
-	ToolExecMs    int64    `json:"toolExecMs,omitempty"`
-	Steps         int      `json:"steps"`
-	ToolCalls     []string `json:"toolCalls,omitempty"`
-	InputTokens   int64    `json:"inputTokens"`
-	OutputTokens  int64    `json:"outputTokens"`
-	CachedTokens  int64    `json:"cachedTokens"`
-	TokensPerSec  float64  `json:"tokensPerSec"`
-	Error         string   `json:"error,omitempty"`
+	Name         string   `json:"name"`
+	Run          int      `json:"run"`
+	OK           bool     `json:"ok"`
+	TTFTMs       int64    `json:"ttftMs"`
+	TotalMs      int64    `json:"totalMs"`
+	ToolExecMs   int64    `json:"toolExecMs,omitempty"`
+	Steps        int      `json:"steps"`
+	ToolCalls    []string `json:"toolCalls,omitempty"`
+	InputTokens  int64    `json:"inputTokens"`
+	OutputTokens int64    `json:"outputTokens"`
+	CachedTokens int64    `json:"cachedTokens"`
+	TokensPerSec float64  `json:"tokensPerSec"`
+	Error        string   `json:"error,omitempty"`
 }
 
 type benchReport struct {
@@ -131,15 +131,17 @@ func runBenchCmd(opts commonOpts, args []string) int {
 
 	allOK := true
 	for r := 1; r <= *runs; r++ {
-		simple := runBenchTurn(ctx, c, created.SessionID, r, "simple_reply",
-			"Reply with exactly: OK", config.ToolScopeCore)
+		simple := runBenchTurn(ctx, c, created.SessionID, r, "simple_reply", ipc.TurnSubmitParams{
+			Prompt: "Reply with exactly: OK", ReplyOnly: true,
+		})
 		report.Checks = append(report.Checks, simple)
 		if !simple.OK {
 			allOK = false
 		}
 
-		toolRT := runBenchTurn(ctx, c, created.SessionID, r, "fs_list_roundtrip",
-			"Call fs_list on '.' and reply briefly with how many entries were found.", config.ToolScopeCore)
+		toolRT := runBenchTurn(ctx, c, created.SessionID, r, "fs_list_roundtrip", ipc.TurnSubmitParams{
+			Prompt: "Call fs_list on '.' and reply briefly with how many entries were found.", ToolScope: config.ToolScopeCore,
+		})
 		report.Checks = append(report.Checks, toolRT)
 		if !toolRT.OK {
 			allOK = false
@@ -157,7 +159,7 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.VividMagenta, "Benchmark:"), report.Profile, report.Model, report.Runs)
+	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.ArchStone, "Benchmark:"), report.Profile, report.Model, report.Runs)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, theme.Fg(useColor, theme.ArchAsh, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS"))
 	for _, ch := range report.Checks {
@@ -184,18 +186,15 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	return 0
 }
 
-func runBenchTurn(ctx context.Context, c *client.Client, sessionID string, run int, name, prompt, toolScope string) benchCheckResult {
+func runBenchTurn(ctx context.Context, c *client.Client, sessionID string, run int, name string, params ipc.TurnSubmitParams) benchCheckResult {
 	res := benchCheckResult{
 		Name: name,
 		Run:  run,
 	}
 
 	start := time.Now()
-	turnRes, err := c.TurnSubmit(ctx, ipc.TurnSubmitParams{
-		SessionID: sessionID,
-		Prompt:    prompt,
-		ToolScope: toolScope,
-	})
+	params.SessionID = sessionID
+	turnRes, err := c.TurnSubmit(ctx, params)
 	if err != nil {
 		res.Error = fmt.Sprintf("turn.submit: %v", err)
 		return res
@@ -221,7 +220,11 @@ func runBenchTurn(ctx context.Context, c *client.Client, sessionID string, run i
 			case "step.started":
 				res.Steps++
 			case "assistant.delta":
-				if firstToken == 0 {
+				var delta struct {
+					Channel string `json:"channel"`
+					Delta   string `json:"delta"`
+				}
+				if firstToken == 0 && json.Unmarshal(ev.Payload, &delta) == nil && delta.Channel == "text" && delta.Delta != "" {
 					firstToken = time.Since(start)
 				}
 			case "tool.proposed":

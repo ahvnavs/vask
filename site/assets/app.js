@@ -276,7 +276,7 @@
   // 5. Live vask.toml Config Generator
   var presetDefaults = {
     groq:       { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1", secret: "GROQ_API_KEY", local: false },
-    gemini:     { model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com", secret: "GEMINI_API_KEY", local: false },
+    gemini:     { model: "gemini-3.5-flash-lite", baseUrl: "https://generativelanguage.googleapis.com", secret: "GEMINI_API_KEY", local: false },
     openrouter: { model: "google/gemini-2.5-flash", baseUrl: "https://openrouter.ai/api/v1", secret: "OPENROUTER_API_KEY", local: false },
     openai:     { model: "gpt-4.1-mini", baseUrl: "https://api.openai.com/v1", secret: "OPENAI_API_KEY", local: false },
     deepseek:   { model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", secret: "DEEPSEEK_API_KEY", local: false },

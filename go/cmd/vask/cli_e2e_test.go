@@ -1108,8 +1108,8 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 
 	const groqSecret = "gsk_test_init_secret_12345"
 	var (
-		mu   sync.Mutex
-		step int
+		mu              sync.Mutex
+		baselineSamples int
 	)
 	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -1126,13 +1126,9 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
+			Tools []json.RawMessage `json:"tools"`
 		}
 		_ = json.Unmarshal(raw, &req)
-
-		mu.Lock()
-		step++
-		curStep := step
-		mu.Unlock()
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		lastUser := ""
@@ -1144,13 +1140,7 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 
 		if strings.Contains(lastUser, "fs_list") {
 			// Check 2 of vask bench: tool call on step 1, final reply on step 2.
-			hasToolResult := false
-			for _, m := range req.Messages {
-				if m.Role == "tool" {
-					hasToolResult = true
-					break
-				}
-			}
+			hasToolResult := len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "tool"
 			if !hasToolResult {
 				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_bench_1\",\"type\":\"function\",\"function\":{\"name\":\"fs_list\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 				return
@@ -1159,7 +1149,16 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 			return
 		}
 
-		_ = curStep
+		if strings.HasPrefix(lastUser, "Reply with exactly: OK") {
+			if lastUser != "Reply with exactly: OK" || len(req.Messages) != 1 || len(req.Tools) != 0 {
+				t.Errorf("benchmark baseline included extra context or tools: %s", raw)
+				http.Error(w, "unexpected benchmark context", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			baselineSamples++
+			mu.Unlock()
+		}
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n")
 	}))
 	defer mockOpenAI.Close()
@@ -1241,6 +1240,7 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 		"--socket", sockPath,
 		"--config-dir", cfgDir,
 		"--no-autostart",
+		"--runs", "2",
 		"--json",
 	)
 	if err != nil {
@@ -1250,7 +1250,13 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(benchOut), &rep); err != nil {
 		t.Fatalf("decode bench json: %v\n%s", err, benchOut)
 	}
-	if rep.Profile != "groq" || len(rep.Checks) != 2 {
+	mu.Lock()
+	samples := baselineSamples
+	mu.Unlock()
+	if samples != 2 {
+		t.Fatalf("provider received %d clean baseline requests, want 2", samples)
+	}
+	if rep.Profile != "groq" || len(rep.Checks) != 4 {
 		t.Fatalf("unexpected bench report: %+v", rep)
 	}
 	if !rep.Checks[0].OK || rep.Checks[0].Name != "simple_reply" || rep.Checks[0].OutputTokens != 3 {
@@ -1267,7 +1273,7 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 		model    string
 	}{
 		{"openrouter", "google/gemini-2.5-flash"},
-		{"gemini", "gemini-2.5-flash"},
+		{"gemini", "gemini-3.5-flash-lite"},
 		{"openai", "gpt-4.1-mini"},
 		{"lmstudio", "qwen2.5-7b-instruct"},
 		{"vllm", "Qwen/Qwen2.5-Coder-32B"},

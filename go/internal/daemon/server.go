@@ -1424,6 +1424,10 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
+	if params.ReplyOnly && (len(params.Attachments) != 0 || params.WithMCP || params.ToolScope != "") {
+		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "replyOnly cannot be combined with attachments, withMcp, or toolScope")
+	}
+
 	opID := params.OpID
 	if opID == "" {
 		opID = store.NewID("op")
@@ -1479,6 +1483,7 @@ func (d *Daemon) submitTurn(ctx context.Context, params ipc.TurnSubmitParams) (*
 			mode:          normMode,
 			withMCP:       params.WithMCP,
 			toolScope:     normToolScope,
+			replyOnly:     params.ReplyOnly,
 		})
 		if !errors.Is(err, errActorReaped) {
 			break

@@ -28,12 +28,12 @@ const (
 const (
 	CanvasBg        = MidnightGarnet
 	SurfaceBg       = DeepWine
-	AccentPrimaryBg = VividMagenta
+	AccentPrimaryBg = DeepWine
 	AccentPrimaryFg = ArchStone
 	SuccessFill     = DeepWine
 	SuccessFg       = ArchStone
 	DangerFg        = VividMagenta
-	DangerFill      = VividMagenta
+	DangerFill      = DeepWine
 	DangerFillFg    = ArchStone
 	TextPrimary     = ArchStone
 	TextSecondary   = ArchSilver

@@ -52,3 +52,5 @@
 {"jsonrpc":"2.0","id":25,"result":{"deleted":true,"id":"sch_1"}}
 {"jsonrpc":"2.0","id":26,"method":"schedule.run_now","params":{"id":"sch_1"}}
 {"jsonrpc":"2.0","id":26,"result":{"triggered":true,"scheduleId":"sch_1","sessionId":"ses_sched_1","turnId":"trn_sched_1"}}
+{"jsonrpc":"2.0","id":27,"method":"turn.submit","params":{"sessionId":"ses_1","opId":"op_2","prompt":"Reply with exactly: OK","replyOnly":true}}
+{"jsonrpc":"2.0","id":27,"result":{"accepted":true,"opId":"op_2","turnId":"trn_2","queuedDepth":1}}

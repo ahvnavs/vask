@@ -69,7 +69,7 @@ func (m Model) handleSessionsOverlayKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	case "c":
 		if len(filtered) > 0 && m.sessionsSelected < len(filtered) {
 			target := filtered[m.sessionsSelected].SessionID
-			m.setStatusNotice("Copied: vask attach " + target)
+			return m, copyClipboardCmd("Copied attach command", "vask attach "+target)
 		}
 		return m, nil
 	case "backspace":
@@ -105,7 +105,7 @@ func (m Model) renderSessionsOverlay() string {
 			s := filtered[i]
 			cursor := "  "
 			if i == m.sessionsSelected {
-				cursor = "> "
+				cursor = m.theme.CompletionMatch.Render("▎") + " "
 			}
 			title := s.Title
 			if title == "" {
@@ -127,12 +127,14 @@ var builtinSlashAutocomplete = []autocompleteItem{
 	{Text: "/pack", Desc: "List or install curated packs"},
 	{Text: "/commands", Desc: "List custom slash commands"},
 	{Text: "/diff", Desc: "Show workspace diff"},
+	{Text: "/copy", Desc: "Copy the latest assistant response"},
 	{Text: "/rewind", Desc: "Rewind last turn"},
 	{Text: "/clear", Desc: "Clear transcript"},
 	{Text: "/quit", Desc: "Detach and exit TUI"},
 }
 
 var subcommandAutocomplete = map[string][]autocompleteItem{
+	"/copy": {{Text: "/copy code", Desc: "Copy the last fenced block"}},
 	"/mode": {
 		{Text: "/mode code", Desc: "Full coding & tool execution"},
 		{Text: "/mode plan", Desc: "Read-only planning"},
@@ -246,10 +248,10 @@ func (m Model) renderAutocompletePopup() string {
 		it := m.acItems[i]
 		cursor := "  "
 		if i == m.acIndex {
-			cursor = "> "
+			cursor = m.theme.CompletionMatch.Render("▎") + " "
 		}
 		b.WriteString(fmt.Sprintf("%s%-18s %s\n", cursor, it.Text, it.Desc))
 	}
 	b.WriteString("  [Tab/Right: accept  Up/Down: cycle  Esc: dismiss]")
-	return m.theme.StatusBar.Width(max(20, m.width)).Render(b.String())
+	return m.theme.HelpModal.Padding(0, 1).Width(max(18, min(68, m.width-2))).Render(b.String())
 }

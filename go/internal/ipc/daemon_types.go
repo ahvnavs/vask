@@ -186,6 +186,7 @@ type TurnSubmitParams struct {
 	Mode          string           `json:"mode,omitempty"`
 	WithMCP       bool             `json:"withMcp,omitempty"`
 	ToolScope     string           `json:"toolScope,omitempty"`
+	ReplyOnly     bool             `json:"replyOnly,omitempty"`
 }
 
 // TurnSubmitResult is the result payload for `turn.submit`.

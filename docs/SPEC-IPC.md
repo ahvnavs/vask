@@ -212,6 +212,8 @@ Enqueues a user `Op` onto the session's actor queue.
 }
 ```
 Optional fields: `"mode"` (`"code" | "plan" | "architect" | "ask"`; read-only modes strictly restrict tools to `fs_list`, `fs_read`, `fs_search`, and `fs_rag_search`), `"withMcp"` (force-attach configured MCP tool schemas for this turn), and `"toolScope"` (`"core_tools_first" | "core" | "all"`).
+Optional `"replyOnly": true` sends only the submitted user text to the resolved provider. It excludes session history, instruction files, repository maps, context mentions, and tool schemas. Attachments, `withMcp: true`, and `toolScope` are incompatible with this option. The daemon rejects any tool call returned by the model.
+
 **Result:** `{ "accepted": true, "opId": "op_01J...", "turnId": "trn_01J...", "queuedDepth": 1 }`
 
 #### `turn.cancel` (`turn.interrupt`) (Request: Client -> Daemon)

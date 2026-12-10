@@ -68,6 +68,9 @@ vask doctor   # Verify Landlock ABI, seccomp-bpf, vask-runner, and discovered mo
 vask bench    # Measure time-to-first-token, tool round-trip latency, and tok/s
 ```
 
+The interactive client uses the terminal's native scrollback and selection. Use your terminal's usual copy and paste shortcuts, or press **Ctrl+V** in the composer to read from the system clipboard. Use **Alt+C** or `/copy` to copy the latest assistant response, and `/copy code` to copy its last fenced code block. On Linux, the in-app shortcuts use Wayland, X11, or Windows clipboard helpers under WSL.
+
+
 ---
 
 ## How Vask Works

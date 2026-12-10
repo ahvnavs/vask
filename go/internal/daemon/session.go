@@ -44,6 +44,7 @@ type queuedOp struct {
 	mode          string
 	withMCP       bool
 	toolScope     string
+	replyOnly     bool
 }
 
 type approvalResolution struct {
@@ -469,7 +470,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		// Scheduled sessions trust only user-level AGENTS.md, never workspace AGENTS.md.
 		agentsRunner = nil
 	}
-	agentsRes := loadAgentsInstructions(turnCtx, a.daemon.cfg.ConfigDir, agentsRunner, wsCfg.AgentsMDMaxBytes)
+	var agentsRes agentsLoadResult
+	if !op.replyOnly {
+		agentsRes = loadAgentsInstructions(turnCtx, a.daemon.cfg.ConfigDir, agentsRunner, wsCfg.AgentsMDMaxBytes)
+	}
 	if agentsRes.WorkspaceWarning != "" {
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 			SessionID: a.sessionID,
@@ -498,7 +502,7 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	}
 
 	// Auto-compact older completed turns if session context crosses configured threshold.
-	if wsCfg.AutoCompactTokens > 0 {
+	if !op.replyOnly && wsCfg.AutoCompactTokens > 0 {
 		if compRes, compErr := a.daemon.compactSession(turnCtx, a.sessionID, "", true, op.turnID, agentsRes.Instructions); compErr == nil && compRes != nil && compRes.Compacted {
 			// Compaction event persisted cleanly.
 		} else if compErr != nil && turnCtx.Err() == nil {
@@ -517,12 +521,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 	}
 
-	events, err := a.daemon.store.ReplayEvents(turnCtx, a.sessionID, 0)
-	if err != nil {
-		failTurn(ipc.CodeInternalError, err.Error(), false, "failed")
-		return
-	}
-
 	effectiveMode := sess.Mode
 	if strings.TrimSpace(op.mode) != "" {
 		effectiveMode = op.mode
@@ -533,25 +531,38 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		effectiveMode = config.ModeCode
 	}
 
-	messages := buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events, subagentSystemPrompt(subagentRole), modeSystemPrompt(effectiveMode))
-	hasPriorHistory := len(messages) > 2
+	var events []store.Event
+	var hasPriorHistory bool
+	messages := []llm.Message{llm.TextMessage(llm.RoleUser, op.prompt)}
+	if !op.replyOnly {
+		var err error
+		events, err = a.daemon.store.ReplayEvents(turnCtx, a.sessionID, 0)
+		if err != nil {
+			failTurn(ipc.CodeInternalError, err.Error(), false, "failed")
+			return
+		}
 
-	// Resolve inline @file / @dir/ mentions and explicit attachments via vask-runner,
-	// plus a compact repo map on the initial non-greeting turn.
-	var turnContextParts []string
-	if mentionsCtx := ResolveTurnContextMentions(turnCtx, runner, a.daemon.redactor, op.prompt, op.attachments); mentionsCtx != "" {
-		turnContextParts = append(turnContextParts, mentionsCtx)
-	}
-	if !hasPriorHistory && subagentRole == "" && !IsConversationalGreeting(op.prompt) {
-		if repoMap := BuildRepoMap(turnCtx, runner); repoMap != "" {
-			turnContextParts = append(turnContextParts, repoMap)
+		messages = buildConversationHistory(sess.WorkspaceRoot, agentsRes.Instructions, events, subagentSystemPrompt(subagentRole), modeSystemPrompt(effectiveMode))
+		hasPriorHistory = len(messages) > 2
+
+		// Resolve inline @file / @dir/ mentions and explicit attachments via vask-runner,
+		// plus a compact repo map on the initial non-greeting turn.
+		var turnContextParts []string
+		if mentionsCtx := ResolveTurnContextMentions(turnCtx, runner, a.daemon.redactor, op.prompt, op.attachments); mentionsCtx != "" {
+			turnContextParts = append(turnContextParts, mentionsCtx)
+		}
+		if !hasPriorHistory && subagentRole == "" && !IsConversationalGreeting(op.prompt) {
+			if repoMap := BuildRepoMap(turnCtx, runner); repoMap != "" {
+				turnContextParts = append(turnContextParts, repoMap)
+			}
+		}
+		if len(turnContextParts) > 0 {
+			messages = appendTurnContextToLastUserMessage(messages, strings.Join(turnContextParts, "\n\n"))
 		}
 	}
-	if len(turnContextParts) > 0 {
-		messages = appendTurnContextToLastUserMessage(messages, strings.Join(turnContextParts, "\n\n"))
-	}
+
 	var mcpTools []mcpclient.DiscoveredTool
-	if a.daemon.mcp != nil && subagentRole == "" {
+	if !op.replyOnly && a.daemon.mcp != nil && subagentRole == "" {
 		mcpWS := sess.WorkspaceRoot
 		if sess.UserConfigOnly {
 			// Scheduled sessions trust only user-level MCP servers.
@@ -610,20 +621,24 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			}
 		}
 
-		toolSel := SelectToolsForTurn(ToolSelectionOptions{
-			Mode:            effectiveMode,
-			Role:            subagentRole,
-			ToolScope:       effectiveToolScope,
-			ExposeMCPTools:  wsCfg.ExposeMCPTools,
-			IsLocalProvider: isLocalProvider,
-			HasPriorHistory: hasPriorHistory,
-			Prompt:          op.prompt,
-			HasAttachments:  len(op.attachments) > 0,
-			Step:            step,
-			WithMCP:         op.withMCP,
-			MCPUsed:         prevTurnMCP || stepUsedMCP,
-			SubagentUsed:    prevTurnSubagent || stepUsedSubagent,
-		}, mcpTools)
+		var toolSel ToolSelectionResult
+		if !op.replyOnly {
+			toolSel = SelectToolsForTurn(ToolSelectionOptions{
+				Mode:            effectiveMode,
+				Role:            subagentRole,
+				ToolScope:       effectiveToolScope,
+				ExposeMCPTools:  wsCfg.ExposeMCPTools,
+				IsLocalProvider: isLocalProvider,
+				HasPriorHistory: hasPriorHistory,
+				Prompt:          op.prompt,
+				HasAttachments:  len(op.attachments) > 0,
+				Step:            step,
+				WithMCP:         op.withMCP,
+				MCPUsed:         prevTurnMCP || stepUsedMCP,
+				SubagentUsed:    prevTurnSubagent || stepUsedSubagent,
+			}, mcpTools)
+		}
+
 		tools := toolSel.Tools
 
 		stepMessages := messages
@@ -892,6 +907,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			return
 		}
 
+		if op.replyOnly && len(toolCalls) > 0 {
+			failTurn(ipc.CodeProviderFailed, "model returned a tool call in a reply-only turn", false, "failed")
+			return
+		}
 		finalText = stepText.String()
 		if len(toolCalls) == 0 && providerName == string(llm.ProviderOpenAICompat) && len(tools) > 0 {
 			if recoveredTC, ok := RecoverOpenAICompatFallbackToolCall(finalText, tools, toolSel.ActiveMCPTools, subagentRole); ok {

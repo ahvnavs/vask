@@ -61,7 +61,7 @@ var builtinPresets = []ProviderPreset{
 		Aliases:       []string{"google"},
 		Kind:          ProviderGemini,
 		BaseURL:       "https://generativelanguage.googleapis.com",
-		DefaultModel:  "gemini-2.5-flash",
+		DefaultModel:  "gemini-3.5-flash-lite",
 		SecretKey:     "GEMINI_API_KEY",
 		EnvVar:        "GEMINI_API_KEY",
 		RequireAPIKey: true,

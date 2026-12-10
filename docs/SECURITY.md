@@ -86,6 +86,8 @@ Every tool proposal is mapped by `vaskd` to one of three deterministic tiers:
 | **Tier 1** | `workspace-write` | `fs.patch` inside workspace (excluding `.git`), `exec.run` with `workspace_write` + `networkMode: deny` (builds, linters, unit tests) | **Configurable**: prompt once or auto-allow in `workspace-write` session mode | `allow_once`, `allow_session`, `deny` |
 | **Tier 2** | `external / destructive` | Network egress (`curl`, `npm install`, `cargo fetch`, `go get`), `.git` writes (`git commit`, `git push`, hook edits), reads/writes outside `workspaceRoot`, external MCP tools with side effects, `rm -rf`, `unrestricted_host` | **Always require explicit human approval** (`allow_once` default; never silent auto-approve) | `allow_once`, `deny` (plus explicit allowlist rule for specific MCP read tools) |
 
+Reply-only benchmark turns expose no tools and fail if a provider returns a tool call. Regular turns continue to use the session's tiered approval policy.
+
 ### Headless / Scheduled Job Policy
 - Scheduled or detached turns that hit a Tier 2 action **pause immediately** in `awaiting_approval` state—they never auto-approve destructive or external actions without human confirmation.
 

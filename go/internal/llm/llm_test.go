@@ -764,6 +764,9 @@ func TestBuiltinPresetsAndLocalEngineDiscovery(t *testing.T) {
 		if !ok {
 			t.Fatalf("LookupPreset(%q) returned false", tc.name)
 		}
+		if tc.name == "gemini" && p.DefaultModel != "gemini-3.5-flash-lite" {
+			t.Fatalf("native Gemini default = %q", p.DefaultModel)
+		}
 		if p.Kind != tc.wantKind || p.Local != tc.wantLocal {
 			t.Fatalf("LookupPreset(%q) = %+v", tc.name, p)
 		}

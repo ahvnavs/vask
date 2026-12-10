@@ -18,8 +18,8 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
-	"github.com/vask-ai/vask/internal/theme"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/theme"
 )
 
 type initResult struct {
@@ -261,7 +261,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.VividMagenta, "Saved configuration:"), theme.Fg(useColor, theme.ArchStone, res.ConfigPath))
+	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.ArchStone, "Saved configuration:"), theme.Fg(useColor, theme.ArchStone, res.ConfigPath))
 	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.ArchAsh, "Provider:"), res.Profile, res.ProviderKind)
 	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Model:   "), res.Model)
 	if res.BaseURL != "" {
@@ -279,7 +279,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 		fmt.Fprintf(os.Stderr, "  Health:   failed (%s)\n", res.HealthError)
 		return 1
 	}
-	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.VividMagenta, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.VividMagenta, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.VividMagenta, "`vask bench`") + " to measure latency.")
+	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.ArchStone, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.ArchStone, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.ArchStone, "`vask bench`") + " to measure latency.")
 	return 0
 }
 

@@ -27,10 +27,10 @@ func TestSemanticRoles(t *testing.T) {
 	if BgPrimary != MidnightGarnet || CanvasBg != MidnightGarnet {
 		t.Fatalf("MidnightGarnet semantic roles mismatch")
 	}
-	if BgElevated != DeepWine || SurfaceBg != DeepWine || BgSandbox != DeepWine || SuccessFill != DeepWine {
+	if BgElevated != DeepWine || SurfaceBg != DeepWine || BgSandbox != DeepWine || SuccessFill != DeepWine || AccentPrimaryBg != DeepWine || DangerFill != DeepWine {
 		t.Fatalf("DeepWine semantic roles mismatch")
 	}
-	if Accent != VividMagenta || AccentPrimaryBg != VividMagenta || BorderFocus != VividMagenta || Warning != VividMagenta || Danger != VividMagenta || DiffDel != VividMagenta || Tier2 != VividMagenta || DangerFg != VividMagenta || DangerFill != VividMagenta {
+	if Accent != VividMagenta || BorderFocus != VividMagenta || Warning != VividMagenta || Danger != VividMagenta || DiffDel != VividMagenta || Tier2 != VividMagenta || DangerFg != VividMagenta {
 		t.Fatal("VividMagenta semantic roles mismatch")
 	}
 	if FgPrimary != ArchStone || TextPrimary != ArchStone || AccentPrimaryFg != ArchStone || SuccessFg != ArchStone || DangerFillFg != ArchStone {
@@ -66,5 +66,12 @@ func TestTruecolorStyleEnabled(t *testing.T) {
 	got := Style(true, ArchStone, DeepWine, true, "ok")
 	if !strings.Contains(got, "\x1b[1m") || !strings.Contains(got, "\x1b[38;2;216;214;215m") || !strings.Contains(got, "\x1b[48;2;85;4;22m") || !strings.HasSuffix(got, "\x1b[0m") {
 		t.Fatalf("unexpected ANSI sequence: %q", got)
+	}
+}
+
+func TestInlineProseUsesForegroundOnly(t *testing.T) {
+	got := Fg(true, ArchSilver, "response")
+	if got != "\x1b[38;2;195;195;195mresponse\x1b[0m" {
+		t.Fatalf("inline prose style = %q", got)
 	}
 }

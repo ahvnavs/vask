@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/lipgloss/v2"
 	"github.com/vask-ai/vask/internal/theme"
 )
@@ -12,6 +13,7 @@ type Theme struct {
 	HeaderBar       lipgloss.Style
 	HeaderMeta      lipgloss.Style
 	HeaderModel     lipgloss.Style
+	SandboxDot      lipgloss.Style
 	BadgeOK         lipgloss.Style
 	BadgeWarn       lipgloss.Style
 	BadgeDanger     lipgloss.Style
@@ -56,7 +58,8 @@ func newTheme(isDark bool) Theme {
 	fg := lipgloss.Color(theme.ArchStone)
 	silver := lipgloss.Color(theme.ArchSilver)
 	muted := lipgloss.Color(theme.ArchAsh)
-	surface := lipgloss.Color(theme.DeepWine)
+	canvas := lipgloss.Color(theme.MidnightGarnet)
+	wine := lipgloss.Color(theme.DeepWine)
 	border := lipgloss.Color(theme.ArchSlate)
 	accent := lipgloss.Color(theme.VividMagenta)
 
@@ -68,60 +71,36 @@ func newTheme(isDark bool) Theme {
 		HeaderMeta: lipgloss.NewStyle().
 			Foreground(muted),
 		HeaderModel: lipgloss.NewStyle().
-			Foreground(accent).
+			Foreground(fg).
 			Bold(true),
+		SandboxDot: lipgloss.NewStyle().Foreground(accent),
 		BadgeOK: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder(), false, true).
-			BorderForeground(accent).
-			BorderBackground(surface).
-			Foreground(fg).
-			Background(surface).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(fg).Background(wine).Padding(0, 1),
 		BadgeWarn: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(surface).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(silver).Bold(true),
 		BadgeDanger: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(accent).
-			Bold(true).
-			Padding(0, 1),
-		BadgeNeutral: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(surface).
-			Padding(0, 1),
+			Foreground(accent).Bold(true),
+		BadgeNeutral: lipgloss.NewStyle().Foreground(muted),
 		ModeCode: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(accent).
-			Bold(true).
-			Padding(0, 1),
-		ModeReadOnly: lipgloss.NewStyle().
-			Foreground(muted).
-			Background(surface).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(fg).Bold(true),
+		ModeReadOnly: lipgloss.NewStyle().Foreground(muted),
 		UserLabel: lipgloss.NewStyle().
-			Foreground(accent).
+			Foreground(fg).
 			Bold(true),
 		UserText: lipgloss.NewStyle().
-			Foreground(fg),
+			Foreground(silver),
 		AssistantLabel: lipgloss.NewStyle().
-			Foreground(silver).
+			Foreground(fg).
 			Bold(true),
 		AssistantText: lipgloss.NewStyle().
-			Foreground(fg),
+			Foreground(silver),
 		ReasoningHeader: lipgloss.NewStyle().
 			Foreground(muted).
 			Italic(true),
 		ReasoningText: lipgloss.NewStyle().
 			Foreground(muted).
 			Italic(true),
-		ToolCard: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(border).
-			Padding(0, 1),
+		ToolCard: lipgloss.NewStyle().PaddingLeft(2),
 		ToolHeader: lipgloss.NewStyle().
 			Foreground(fg).
 			Bold(true),
@@ -138,11 +117,7 @@ func newTheme(isDark bool) Theme {
 			Bold(true),
 		UsageText: lipgloss.NewStyle().
 			Foreground(muted),
-		WarningBanner: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(accent).
-			Foreground(silver).
-			Padding(0, 1),
+		WarningBanner: lipgloss.NewStyle().Foreground(muted),
 		ErrorText: lipgloss.NewStyle().
 			Foreground(accent).
 			Bold(true),
@@ -152,17 +127,16 @@ func newTheme(isDark bool) Theme {
 		ApprovalModal: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(accent).
-			Background(surface).
+			Background(canvas).
 			Foreground(fg).
 			Padding(0, 1),
 		ApprovalTier1: lipgloss.NewStyle().
 			Foreground(silver).
-			Background(surface).
+			Background(canvas).
 			Bold(true).
 			Padding(0, 1),
 		ApprovalTier2: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(accent).
+			Foreground(accent).
 			Bold(true).
 			Padding(0, 1),
 		ApprovalKey: lipgloss.NewStyle().
@@ -173,7 +147,7 @@ func newTheme(isDark bool) Theme {
 		ComposerBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(border).
-			Background(surface).
+			BorderBackground(canvas).
 			Padding(0, 1),
 		StatusBar: lipgloss.NewStyle().
 			Foreground(silver),
@@ -181,7 +155,7 @@ func newTheme(isDark bool) Theme {
 			Foreground(muted).
 			Padding(0, 1),
 		DiffHeader: lipgloss.NewStyle().
-			Foreground(accent).
+			Foreground(fg).
 			Bold(true),
 		DiffHunk: lipgloss.NewStyle().
 			Foreground(muted).
@@ -194,19 +168,33 @@ func newTheme(isDark bool) Theme {
 			Foreground(muted),
 		HelpModal: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(accent).
-			Background(surface).
-			Foreground(fg).
+			BorderForeground(border).
+			Background(canvas).
+			Foreground(silver).
 			Padding(1, 2),
 		CompletionBar: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder(), true, false, false, false).
 			BorderForeground(border).
 			Foreground(muted).
-			Background(surface).
+			Background(canvas).
 			Padding(0, 1),
 		CompletionMatch: lipgloss.NewStyle().
-			Foreground(fg).
-			Background(accent).
-			Bold(true),
+			Foreground(accent).Bold(true),
+	}
+}
+
+func composerStyles() textarea.Styles {
+	silver := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.ArchSilver))
+	muted := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.ArchAsh))
+	style := textarea.StyleState{
+		Base: silver, Text: silver, CursorLine: silver, Placeholder: muted, Prompt: muted,
+		Selection: lipgloss.NewStyle().
+			Foreground(lipgloss.Color(theme.ArchStone)).
+			Background(lipgloss.Color(theme.VividMagenta)),
+	}
+	return textarea.Styles{
+		Focused: style,
+		Blurred: style,
+		Cursor:  textarea.CursorStyle{Color: lipgloss.Color(theme.VividMagenta), Blink: true},
 	}
 }

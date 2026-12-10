@@ -531,7 +531,7 @@ args = ["ok"]
 	}{
 		{"groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1", "openai_compat"},
 		{"openrouter", "google/gemini-2.5-flash", "https://openrouter.ai/api/v1", "openai_compat"},
-		{"gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com", "gemini"},
+		{"gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com", "gemini"},
 		{"openai", "gpt-4.1-mini", "https://api.openai.com/v1", "openai_compat"},
 		{"lmstudio", "qwen2.5-7b-instruct", "http://127.0.0.1:1234/v1", "openai_compat"},
 		{"vllm", "Qwen/Qwen2.5-Coder-32B", "http://127.0.0.1:8000/v1", "openai_compat"},

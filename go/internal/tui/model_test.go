@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/vask-ai/vask/internal/ipc"
 )
@@ -279,13 +280,13 @@ func TestModelWindowResizeAndBackgroundColor(t *testing.T) {
 	}
 
 	v := m.View()
-	if !v.AltScreen {
-		t.Fatal("expected View.AltScreen = true")
+	if v.AltScreen || v.MouseMode != tea.MouseModeNone || v.DisableBracketedPasteMode {
+		t.Fatalf("expected native scrollback, mouse selection, and bracketed paste, got %+v", v)
 	}
-	if v.MouseMode != tea.MouseModeCellMotion {
-		t.Fatalf("expected MouseModeCellMotion, got %v", v.MouseMode)
+	if lipgloss.Height(v.Content) >= m.height {
+		t.Fatalf("idle inline view consumed the entire terminal: %q", v.Content)
 	}
-	if !strings.Contains(v.Content, "myrepo") || !strings.Contains(v.Content, "sandbox:landlock") {
+	if !strings.Contains(v.Content, "myrepo") || !strings.Contains(stripANSI(v.Content), "● landlock") {
 		t.Fatalf("expected header bar metadata in view, got:\n%s", v.Content)
 	}
 }
@@ -316,13 +317,27 @@ func TestModelStreamingEventsReasoningAndDegradedWarning(t *testing.T) {
 		makeEvent(14, "trn_1", "turn.completed", map[string]any{"durationMs": 120, "finalText": "Hello world!"}),
 	}
 
-	for _, ev := range events {
+	for _, ev := range events[:len(events)-1] {
 		m = updateModel(t, m, EventMsg{Event: ev})
 	}
-
-	view := m.View().Content
+	if !strings.Contains(m.View().Content, "Hello world!") {
+		t.Fatal("active response was missing from the inline view")
+	}
+	m.backend = nil
+	updated, print := m.Update(EventMsg{Event: events[len(events)-1]})
+	m = updated.(Model)
+	if print == nil {
+		t.Fatal("completed turn did not queue terminal output")
+	}
+	if _, duplicate := m.Update(EventMsg{Event: events[len(events)-1]}); duplicate != nil {
+		t.Fatal("replayed completed event queued duplicate terminal output")
+	}
+	if strings.Contains(m.View().Content, "Hello world!") {
+		t.Fatal("completed response is still in the live view")
+	}
+	view := m.transcript.renderFrom(m.theme, m.width-1, false, 0)
 	for _, want := range []string{
-		"DEGRADED",
+		"landlock missing",
 		"inspect main.go",
 		"Hello world!",
 		"exec_run [T1]",
@@ -498,8 +513,8 @@ func TestModelComposerSubmitCancelDetachAndSlashCommands(t *testing.T) {
 	if quitCmd == nil {
 		t.Fatal("expected tea.Quit cmd after DetachedMsg")
 	}
-	if _, ok := quitCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("expected tea.QuitMsg")
+	if remaining := quitCmd(); remaining == nil {
+		t.Fatal("expected scrollback flush and quit")
 	}
 
 	fb.mu.Lock()
@@ -660,7 +675,7 @@ func TestModelAggregatesMultiStepUsageIntoSingleTurnCompletedFooter(t *testing.T
 		m = updateModel(t, m, EventMsg{Event: ev})
 	}
 
-	view := stripANSI(m.View().Content)
+	view := stripANSI(m.transcript.renderFrom(m.theme, m.width-1, false, 0))
 	if count := strings.Count(view, "usage ["); count != 1 {
 		t.Fatalf("expected exactly 1 aggregated usage footer line, got %d:\n%s", count, view)
 	}
@@ -749,7 +764,7 @@ func TestModelSurfacesTurnFailedAndStreamClosedErrors(t *testing.T) {
 	if m.isTurnActive() {
 		t.Fatal("expected turn inactive after turn.failed")
 	}
-	view := stripANSI(m.View().Content)
+	view := stripANSI(m.transcript.renderFrom(m.theme, m.width-1, false, 0) + m.View().Content)
 	if !strings.Contains(view, "Error (-32010): model does not support tools") || !strings.Contains(view, "Turn failed: model does not support tools") {
 		t.Fatalf("expected clear error in transcript and status notice, got:\n%s", view)
 	}
@@ -1131,10 +1146,10 @@ func TestSessionsOverlayNavigationFilterSwitchAndEsc(t *testing.T) {
 	}
 
 	// Copy command with 'c'
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	next, copyCmd := m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	m = next.(Model)
-	if !strings.Contains(m.statusNotice, "vask attach ses_beta") {
-		t.Fatalf("expected copy notice, got %q", m.statusNotice)
+	if copyCmd == nil {
+		t.Fatal("session attach command did not use the clipboard")
 	}
 
 	// Switch session with Enter -> returns tea.Cmd

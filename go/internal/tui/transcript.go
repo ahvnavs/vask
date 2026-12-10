@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/vask-ai/vask/internal/ipc"
 )
@@ -47,16 +49,17 @@ type toolCardState struct {
 }
 
 type transcriptEntry struct {
-	Kind       entryKind
-	TurnID     string
-	Text       string
-	Code       int
-	Degraded   []string
-	Tool       *toolCardState
-	Usage      *usageInfo
-	Streamed   bool // tracks whether assistant entry received streaming deltas
-	Completed  bool
-	DurationMs int64
+	Kind              entryKind
+	TurnID            string
+	SessionID         string
+	Text              string
+	Code              int
+	Degraded          []string
+	Tool              *toolCardState
+	Usage             *usageInfo
+	Streamed          bool // tracks whether assistant entry received streaming deltas
+	Completed         bool
+	DurationMs        int64
 	DiffSource        string
 	DiffFiles         int
 	Truncated         bool
@@ -121,13 +124,14 @@ func (t *transcript) appendWarning(msg string, degraded []string) {
 	})
 }
 
-func (t *transcript) ensureActiveAssistant(turnID string) *transcriptEntry {
+func (t *transcript) ensureActiveAssistant(sessionID, turnID string) *transcriptEntry {
 	if t.activeAsst != nil && t.activeAsst.TurnID == turnID && !t.activeAsst.Completed {
 		return t.activeAsst
 	}
 	e := &transcriptEntry{
-		Kind:   entryAssistant,
-		TurnID: turnID,
+		Kind:      entryAssistant,
+		TurnID:    turnID,
+		SessionID: sessionID,
 	}
 	t.entries = append(t.entries, e)
 	t.activeAsst = e
@@ -194,7 +198,7 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 				e.Text += p.Delta
 				e.Streamed = true
 			} else {
-				e := t.ensureActiveAssistant(ev.TurnID)
+				e := t.ensureActiveAssistant(ev.SessionID, ev.TurnID)
 				e.Text += p.Delta
 				e.Streamed = true
 			}
@@ -211,7 +215,7 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 					// Already streamed via assistant.delta; mark finalized.
 					t.activeAsst.Completed = true
 				} else {
-					e := t.ensureActiveAssistant(ev.TurnID)
+					e := t.ensureActiveAssistant(ev.SessionID, ev.TurnID)
 					e.Text = p.Text
 					e.Completed = true
 				}
@@ -405,6 +409,26 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 			FinalText  string `json:"finalText"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil {
+			if p.FinalText != "" {
+				var recent *transcriptEntry
+				for i := len(t.entries) - 1; i >= 0; i-- {
+					e := t.entries[i]
+					if e.Kind == entryAssistant && e.TurnID == ev.TurnID {
+						recent = e
+						break
+					}
+				}
+				if recent != nil {
+					if recent.Text != p.FinalText {
+						recent.Text = p.FinalText
+						recent.rendered = ""
+					}
+				} else {
+					t.entries = append(t.entries, &transcriptEntry{
+						Kind: entryAssistant, TurnID: ev.TurnID, SessionID: ev.SessionID, Text: p.FinalText, Completed: true,
+					})
+				}
+			}
 			agg := t.turnUsage[ev.TurnID]
 			delete(t.turnUsage, ev.TurnID)
 			if agg != nil {
@@ -646,10 +670,40 @@ func summarizeToolArgs(tool string, raw json.RawMessage) string {
 	return s
 }
 
-func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
-	if len(t.entries) == 0 {
-		return theme.SystemNotice.Render("Vask is ready. Paste a task or prompt below and press Enter, or type /help for commands.")
+func (t *transcript) latestAssistantResponse(sessionID string) string {
+	for i := len(t.entries) - 1; i >= 0; i-- {
+		entry := t.entries[i]
+		if entry.Kind == entryAssistant && entry.Completed &&
+			(entry.SessionID == "" || entry.SessionID == sessionID) && strings.TrimSpace(entry.Text) != "" {
+			return entry.Text
+		}
 	}
+	return ""
+}
+
+// Scrollback is written to the terminal directly, so strip control sequences
+// from untrusted content before adding the application's styles.
+func terminalText(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, ansi.Strip(text))
+}
+
+func (t *transcript) latestReasoning(theme Theme, width, start, end int) string {
+	var blocks []string
+	for _, entry := range t.entries[start:end] {
+		if entry.Kind == entryReasoning && strings.TrimSpace(entry.Text) != "" {
+			blocks = append(blocks, theme.ReasoningText.Width(width).Render(terminalText(entry.Text)))
+		}
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, start int) string {
 	if width < 20 {
 		width = 20
 	}
@@ -658,8 +712,8 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 		cardWidth = 20
 	}
 
-	blocks := make([]string, 0, len(t.entries))
-	for i := range t.entries {
+	blocks := make([]string, 0, len(t.entries)-start)
+	for i := start; i < len(t.entries); i++ {
 		e := t.entries[i]
 		isTailOrRunning := i == len(t.entries)-1 || (e.Kind == entryTool && e.Tool != nil && e.Tool.Status == "running")
 		if !isTailOrRunning && e.rendered != "" && e.renderedWidth == width && e.renderedReasoning == showReasoning {
@@ -670,11 +724,11 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 		switch e.Kind {
 		case entryUser:
 			header := theme.UserLabel.Render("You:")
-			body := theme.UserText.Width(width).Render(e.Text)
+			body := theme.UserText.Width(width).Render(terminalText(e.Text))
 			block = header + "\n" + body
 
 		case entryReasoning:
-			text := strings.TrimSpace(e.Text)
+			text := strings.TrimSpace(terminalText(e.Text))
 			if text == "" {
 				continue
 			}
@@ -693,7 +747,7 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 				continue
 			}
 			header := theme.AssistantLabel.Render("vask:")
-			body := theme.AssistantText.Width(width).Render(e.Text)
+			body := theme.AssistantText.Width(width).Render(terminalText(e.Text))
 			block = header + "\n" + body
 
 		case entryTool:
@@ -707,14 +761,14 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 			if len(e.Degraded) > 0 {
 				msg += " (" + strings.Join(e.Degraded, ", ") + ")"
 			}
-			block = theme.WarningBanner.Width(cardWidth).Render(msg)
+			block = theme.WarningBanner.Width(cardWidth).Render(terminalText(msg))
 
 		case entryError:
 			prefix := "Error"
 			if e.Code != 0 {
 				prefix = fmt.Sprintf("Error (%d)", e.Code)
 			}
-			block = theme.ErrorText.Width(width).Render(prefix + ": " + e.Text)
+			block = theme.ErrorText.Width(width).Render(prefix + ": " + terminalText(e.Text))
 
 		case entryUsage:
 			if e.Usage == nil {
@@ -726,10 +780,10 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 			if e.DurationMs > 0 {
 				line = fmt.Sprintf("Turn completed in %dms · %s", e.DurationMs, line)
 			}
-			block = theme.UsageText.Render(line)
+			block = theme.UsageText.Render(terminalText(line))
 
 		case entryNotice:
-			block = theme.SystemNotice.Width(width).Render("• " + e.Text)
+			block = theme.SystemNotice.Width(width).Render("• " + terminalText(e.Text))
 
 		case entryDiff:
 			block = renderUnifiedDiffCard(theme, e, cardWidth)
@@ -744,8 +798,8 @@ func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 }
 
 func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
-	header := theme.DiffHeader.Render(fmt.Sprintf("Workspace diff (%s, %d file(s))", e.DiffSource, e.DiffFiles))
-	rawLines := strings.Split(strings.TrimRight(e.Text, "\n"), "\n")
+	header := theme.DiffHeader.Render(fmt.Sprintf("Workspace diff (%s, %d file(s))", terminalText(e.DiffSource), e.DiffFiles))
+	rawLines := strings.Split(strings.TrimRight(terminalText(e.Text), "\n"), "\n")
 	rendered := make([]string, 0, len(rawLines)+2)
 	rendered = append(rendered, header)
 	innerW := width - 4
@@ -790,13 +844,13 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 		badge = theme.ToolStatusRun.Render("PROPOSED")
 	}
 
-	title := theme.ToolHeader.Render(fmt.Sprintf("%s [T%d]", tc.Tool, tc.Tier))
+	title := theme.ToolHeader.Render(fmt.Sprintf("%s [T%d]", terminalText(tc.Tool), tc.Tier))
 	if tc.ArgsSummary != "" {
-		title += " " + theme.ToolOutput.Render(tc.ArgsSummary)
+		title += " " + theme.ToolOutput.Render(terminalText(tc.ArgsSummary))
 	}
 	header := badge + " " + title
 	if tc.SandboxProfile != "" {
-		header += " " + theme.SystemNotice.Render("("+tc.SandboxProfile+")")
+		header += " " + theme.SystemNotice.Render("("+terminalText(tc.SandboxProfile)+")")
 	}
 
 	var lines []string
@@ -807,7 +861,8 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 		if innerW < 16 {
 			innerW = 16
 		}
-		for _, dl := range tc.DiffPreview {
+		for _, raw := range tc.DiffPreview {
+			dl := terminalText(raw)
 			switch {
 			case strings.HasPrefix(dl, "--- "), strings.HasPrefix(dl, "+++ "):
 				lines = append(lines, theme.DiffHeader.Render(dl))
@@ -823,7 +878,7 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 		}
 	}
 
-	if out := strings.TrimRight(tc.Output.String(), "\n"); out != "" {
+	if out := strings.TrimRight(terminalText(tc.Output.String()), "\n"); out != "" {
 		lines = append(lines, theme.ToolOutput.Render(out))
 		if tc.OutputTrimmed {
 			lines = append(lines, theme.SystemNotice.Render("... (output truncated in view)"))
@@ -839,7 +894,7 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 			}
 		}
 		if meta != "" {
-			lines = append(lines, theme.SystemNotice.Render(meta))
+			lines = append(lines, theme.SystemNotice.Render(terminalText(meta)))
 		}
 	}
 
@@ -907,7 +962,7 @@ func extractPatchDiffPreview(tool string, raw json.RawMessage) []string {
 				}
 			}
 		case "replace":
-			if !addLine("--- a/" + op.Path) || !addLine("+++ b/"+op.Path) {
+			if !addLine("--- a/"+op.Path) || !addLine("+++ b/"+op.Path) {
 				break
 			}
 			for _, h := range op.Hunks {

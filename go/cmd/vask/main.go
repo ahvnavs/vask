@@ -466,6 +466,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		LandlockABI:     tui.ProbeLandlockABI(),
 		InitialStatus:   attachRes.Status,
 		InitialLastSeq:  attachRes.LastSeq,
+		AfterSeq:        cfg.AfterSeq,
 		InitialPending:  attachRes.PendingApprovals,
 		InitialNotice:   initialNotice,
 	})

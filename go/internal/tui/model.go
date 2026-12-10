@@ -42,7 +42,8 @@ type Options struct {
 	RunnerReady     bool
 	LandlockABI     int
 	InitialStatus   string
-	InitialLastSeq  int64
+	InitialLastSeq  int64 // Replay cutoff; events above it are live.
+	AfterSeq        int64 // Last acknowledged event before subscription.
 	InitialPending  []ipc.PendingApprovalSummary
 	InitialNotice   string
 }
@@ -158,18 +159,23 @@ type Model struct {
 	finishedTurns    map[string]bool
 	transcript       *transcript
 
-	vp            viewport.Model
-	ta            textarea.Model
-	sp            spinner.Model
-	hasDarkBg     bool
-	theme         Theme
-	width         int
-	height        int
-	autoScroll      bool
-	showReasoning   bool
-	showHelpOverlay bool
-	statusNotice    string
-	detaching       bool
+	vp                   viewport.Model
+	ta                   textarea.Model
+	sp                   spinner.Model
+	hasDarkBg            bool
+	theme                Theme
+	width                int
+	height               int
+	printedEntries       int
+	lastPrintedStart     int
+	showReasoning        bool
+	showHelpOverlay      bool
+	statusNotice         string
+	detaching            bool
+	clipboardPasteID     uint64
+	bracketedPaste       bool
+	clipboardNotice      string
+	clipboardNoticeUntil time.Time
 
 	sessionsOverlayOpen bool
 	sessionsList        []ipc.SessionSummary
@@ -205,8 +211,7 @@ func NewModel(opts Options) Model {
 
 	vp := viewport.New()
 	vp.SoftWrap = true
-	vp.MouseWheelEnabled = true
-	vp.FillHeight = true
+	vp.MouseWheelEnabled = false
 
 	ta := textarea.New()
 	ta.Prompt = "› "
@@ -215,7 +220,7 @@ func NewModel(opts Options) Model {
 	ta.CharLimit = 0
 	ta.SetHeight(3)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
-	ta.SetStyles(textarea.DefaultStyles(hasDark))
+	ta.SetStyles(composerStyles())
 	ta.Focus()
 
 	sp := spinner.New()
@@ -269,7 +274,7 @@ func NewModel(opts Options) Model {
 		landlockABI:      landlockABI,
 		connStatus:       "connected",
 		sessionStatus:    status,
-		lastSeq:          opts.InitialLastSeq,
+		lastSeq:          opts.AfterSeq,
 		replayCutoff:     opts.InitialLastSeq,
 		pendingApprovals: append([]ipc.PendingApprovalSummary(nil), opts.InitialPending...),
 		toolNamesByCall:  make(map[string]string),
@@ -282,7 +287,6 @@ func NewModel(opts Options) Model {
 		theme:            theme,
 		width:            100,
 		height:           32,
-		autoScroll:       true,
 	}
 	if strings.TrimSpace(opts.InitialNotice) != "" {
 		m.transcript.appendNotice(strings.TrimSpace(opts.InitialNotice))
@@ -318,7 +322,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.hasDarkBg = msg.IsDark()
 		m.theme = newTheme(m.hasDarkBg)
-		m.ta.SetStyles(textarea.DefaultStyles(m.hasDarkBg))
 		m.refreshViewport()
 		return m, nil
 
@@ -334,15 +337,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sp, cmd = m.sp.Update(msg)
 		return m, cmd
 
-	case tea.MouseWheelMsg:
-		var cmd tea.Cmd
-		m.vp, cmd = m.vp.Update(msg)
-		m.autoScroll = m.vp.AtBottom()
-		return m, cmd
+	case tea.PasteStartMsg:
+		m.bracketedPaste = true
+		m.clipboardPasteID++
+		return m, nil
+
+	case tea.PasteEndMsg:
+		m.bracketedPaste = false
+		return m, nil
 
 	case tea.PasteMsg:
-		if len(m.pendingApprovals) == 0 && !m.detaching && !m.showHelpOverlay {
+		m.clipboardPasteID++
+		if m.composerAcceptsPaste() {
 			m.handlePaste(msg.Content)
+		}
+		return m, nil
+
+	case clipboardPasteMsg:
+		if msg.id != m.clipboardPasteID || !m.composerAcceptsPaste() {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.setStatusNotice("Paste failed: " + msg.err.Error())
+		} else {
+			m.handlePaste(msg.text)
+		}
+		return m, nil
+
+	case clipboardCopyMsg:
+		if msg.err != nil {
+			m.setStatusNotice("Copy failed: " + msg.err.Error())
+			return m, nil
+		}
+		m.clipboardNotice = msg.label
+		m.clipboardNoticeUntil = time.Now().Add(2 * time.Second)
+		expiry := m.clipboardNoticeUntil
+		m.resizeLayout()
+		return m, tea.Tick(time.Until(expiry), func(time.Time) tea.Msg {
+			return clipboardNoticeExpired(expiry)
+		})
+
+	case clipboardNoticeExpired:
+		if time.Time(msg).Equal(m.clipboardNoticeUntil) {
+			m.clipboardNotice = ""
+			m.resizeLayout()
 		}
 		return m, nil
 
@@ -351,11 +389,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case EventMsg:
 		cmd := m.handleEvent(msg.Event)
+		var print tea.Cmd
+		if msg.Event.Type == "turn.completed" || msg.Event.Type == "turn.failed" {
+			print = m.flushTranscript()
+		}
 		m.refreshViewport()
 		if m.backend != nil && m.backend.Events() != nil {
-			return m, tea.Batch(cmd, waitForEventCmd(m.backend.Events()))
+			cmd = tea.Batch(cmd, waitForEventCmd(m.backend.Events()))
 		}
-		return m, cmd
+		return m, tea.Sequence(print, cmd)
 
 	case StreamClosedMsg:
 		m.connStatus = "disconnected"
@@ -540,7 +582,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case DetachedMsg:
-		return m, tea.Quit
+		print := m.flushTranscript()
+		m.refreshViewport()
+		return m, tea.Sequence(print, tea.Quit)
 	}
 
 	if len(m.pendingApprovals) == 0 && !m.detaching {
@@ -558,6 +602,10 @@ func (m *Model) setStatusNotice(notice string) {
 	if wasEmpty != isEmpty {
 		m.resizeLayout()
 	}
+}
+
+func (m Model) composerAcceptsPaste() bool {
+	return len(m.pendingApprovals) == 0 && !m.detaching && !m.showHelpOverlay && !m.sessionsOverlayOpen
 }
 
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -581,12 +629,10 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "pgup":
 		m.vp.PageUp()
-		m.autoScroll = m.vp.AtBottom()
 		return m, nil
 
 	case "pgdown":
 		m.vp.PageDown()
-		m.autoScroll = m.vp.AtBottom()
 		return m, nil
 
 	case "esc":
@@ -669,6 +715,19 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch k {
+	case "ctrl+v":
+		if m.bracketedPaste || !m.composerAcceptsPaste() {
+			return m, nil
+		}
+		m.clipboardPasteID++
+		return m, pasteClipboardCmd(m.clipboardPasteID)
+
+	case "alt+c":
+		if m.detaching {
+			return m, nil
+		}
+		return m.copyLatest(false)
+
 	case "tab":
 		if m.handleAtTabComplete() {
 			m.resizeLayout()
@@ -676,6 +735,7 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "enter":
+		m.clipboardPasteID++
 		raw := strings.TrimSpace(m.expandPastedBlocks(m.ta.Value()))
 		if raw == "" {
 			return m, nil
@@ -683,7 +743,6 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.ta.Reset()
 		m.pastedBlocks = nil
 		m.clearAtCompletion()
-		m.autoScroll = true
 		m.setStatusNotice("")
 		m.resizeLayout()
 		if strings.HasPrefix(raw, "/") {
@@ -923,6 +982,17 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		m.transcript.appendNotice("Reasoning blocks " + state + ".")
 		m.refreshViewport()
 		return m, nil
+
+	case "/copy":
+		switch arg {
+		case "":
+			return m.copyLatest(false)
+		case "code":
+			return m.copyLatest(true)
+		default:
+			m.setStatusNotice("Usage: /copy [code]")
+			return m, nil
+		}
 
 	case "/cancel":
 		if !m.isTurnActive() {
@@ -1188,7 +1258,7 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 		if len(msg) > 120 {
 			msg = msg[:117] + "..."
 		}
-		m.setStatusNotice("Turn failed: " + msg)
+		m.setStatusNotice("Turn failed: " + terminalText(msg))
 	}
 
 	return nil
@@ -1286,12 +1356,14 @@ func (m *Model) resizeLayout() {
 		modalH = 6
 	}
 	compH := 0
-	if len(m.atMatches) > 0 || (len(m.acItems) > 0 && !m.acDismissed) {
-		compH = 1
+	if len(m.acItems) > 0 && !m.acDismissed {
+		compH = lipgloss.Height(m.renderAutocompletePopup())
+	} else if len(m.atMatches) > 0 {
+		compH = lipgloss.Height(m.renderCompletionBar())
 	}
 	noticeH := 0
-	if m.statusNotice != "" {
-		noticeH = 1
+	if m.statusNotice != "" || m.clipboardNotice != "" {
+		noticeH = lipgloss.Height(m.renderStatus())
 	}
 
 	vpHeight := m.height - headerH - footerH - composerH - modalH - compH - noticeH
@@ -1300,7 +1372,7 @@ func (m *Model) resizeLayout() {
 	}
 
 	m.vp.SetWidth(m.width)
-	m.vp.SetHeight(vpHeight)
+	m.vp.SetHeight(min(vpHeight, max(1, m.vp.TotalLineCount())))
 
 	taWidth := m.width - 4
 	if taWidth < 12 {
@@ -1309,15 +1381,44 @@ func (m *Model) resizeLayout() {
 	m.ta.SetWidth(taWidth)
 }
 
+func (m *Model) flushTranscript() tea.Cmd {
+	end := len(m.transcript.entries)
+	if end == m.printedEntries {
+		return nil
+	}
+	block := m.transcript.renderFrom(m.theme, m.width-1, m.showReasoning, m.printedEntries)
+	m.lastPrintedStart, m.printedEntries = m.printedEntries, end
+	if block == "" {
+		return nil
+	}
+	return tea.Println(block + "\n")
+}
+
 func (m *Model) refreshViewport() {
-	content := m.transcript.render(m.theme, m.vp.Width()-1, m.showReasoning)
+	atBottom := m.vp.AtBottom()
+	content := m.transcript.renderFrom(m.theme, m.width-1, m.showReasoning, m.printedEntries)
+	if content == "" && m.showReasoning && m.printedEntries > 0 {
+		content = m.transcript.latestReasoning(m.theme, m.width-1, m.lastPrintedStart, m.printedEntries)
+	}
 	m.vp.SetContent(content)
-	if m.autoScroll {
+	m.resizeLayout()
+	if atBottom {
 		m.vp.GotoBottom()
 	}
 }
 
-// View renders the Bubble Tea v2 view with AltScreen and CellMotion mouse mode.
+func (m Model) renderStatus() string {
+	parts := []string{}
+	if m.statusNotice != "" {
+		parts = append(parts, m.theme.StatusBar.Render(m.statusNotice))
+	}
+	if m.clipboardNotice != "" {
+		parts = append(parts, m.theme.BadgeOK.Render(m.clipboardNotice))
+	}
+	return m.theme.StatusBar.Width(m.width).Render(strings.Join(parts, "  "))
+}
+
+// View keeps the live turn and composer inline below completed scrollback.
 func (m Model) View() tea.View {
 	var sections []string
 	sections = append(sections, m.renderHeader())
@@ -1325,7 +1426,7 @@ func (m Model) View() tea.View {
 		sections = append(sections, m.renderHelpOverlay())
 	} else if m.sessionsOverlayOpen {
 		sections = append(sections, m.renderSessionsOverlay())
-	} else {
+	} else if m.vp.TotalLineCount() > 0 {
 		sections = append(sections, m.vp.View())
 	}
 	if len(m.pendingApprovals) > 0 {
@@ -1336,14 +1437,12 @@ func (m Model) View() tea.View {
 	} else if len(m.atMatches) > 0 {
 		sections = append(sections, m.renderCompletionBar())
 	}
-	if m.statusNotice != "" {
-		sections = append(sections, m.theme.StatusBar.Width(m.width).Render(" "+m.statusNotice))
+	if m.statusNotice != "" || m.clipboardNotice != "" {
+		sections = append(sections, m.renderStatus())
 	}
 	sections = append(sections, m.renderComposer(), m.renderFooter())
 
 	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, sections...))
-	v.AltScreen = true
-	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "vask — " + m.workspaceBase
 	return v
 }
@@ -1370,33 +1469,34 @@ func (m Model) renderHeader() string {
 		approvalBadge = m.theme.BadgeWarn.Render("approval:auto")
 	}
 
-	var sandboxBadge string
+	var sandboxLabel string
+	dot := m.theme.SandboxDot.Render("●")
 	switch {
 	case m.sandboxDegraded:
-		sandboxBadge = m.theme.BadgeDanger.Render("DEGRADED")
+		sandboxLabel = "sandbox degraded"
 	case !m.runnerReady:
-		sandboxBadge = m.theme.BadgeWarn.Render("runner:missing")
+		sandboxLabel = "runner missing"
 	case m.landlockABI > 0:
-		sandboxBadge = m.theme.BadgeOK.Render("sandbox:landlock")
+		sandboxLabel = "landlock"
 	case runtime.GOOS == "linux":
-		sandboxBadge = m.theme.BadgeWarn.Render("No Landlock")
+		sandboxLabel = "landlock unavailable"
 	default:
-		sandboxBadge = m.theme.BadgeOK.Render("Sandbox Ready")
+		sandboxLabel = "sandbox ready"
 	}
+	if !m.runnerReady || m.sandboxDegraded {
+		dot = m.theme.SandboxDot.Render("○")
+	} else if m.isTurnActive() {
+		dot = m.theme.SandboxDot.Render(m.sp.View())
+	}
+	sandboxBadge := dot + " " + m.theme.HeaderMeta.Render(sandboxLabel)
 
 	mcpBadge := m.theme.BadgeNeutral.Render(fmt.Sprintf("mcp:%d", m.activeMCPCount))
 
 	var connBadge string
 	if m.connStatus != "connected" {
 		connBadge = m.theme.BadgeDanger.Render(m.connStatus)
-	} else if m.isTurnActive() {
-		label := m.sessionStatus
-		if m.stepStatus != "" && (m.sessionStatus == "running" || m.sessionStatus == "idle") {
-			label = m.stepStatus
-		}
-		connBadge = m.theme.BadgeWarn.Render(m.sp.View() + " " + label)
 	} else {
-		connBadge = m.theme.BadgeOK.Render("connected")
+		connBadge = m.theme.HeaderMeta.Render("connected")
 	}
 
 	line1 := strings.Join([]string{sessBadge, wsBadge, modeBadge, modelBadge}, "  ")
@@ -1483,6 +1583,8 @@ func (m *Model) handlePaste(raw string) {
 	} else {
 		m.ta.InsertString(norm)
 	}
+	m.acDismissed = false
+	m.refreshAutocomplete()
 	m.refreshAtSuggestions()
 	m.resizeLayout()
 }
@@ -1506,11 +1608,9 @@ func formatByteCount(n int) string {
 }
 
 func (m Model) renderFooter() string {
-	hint := "Enter: send  Tab: @file  Shift/Alt+Enter: newline  Esc: cancel  Ctrl+R: reasoning  Ctrl+D: detach  /help"
+	hint := "Enter send · Alt+C copy · Esc cancel · /help"
 	if m.showHelpOverlay {
 		hint = "Help overlay open — press Esc, Enter, q, or /help to close"
-	} else if !m.autoScroll {
-		hint = "SCROLL LOCKED (PgDn to bottom)  |  " + hint
 	}
 	return m.theme.FooterHint.Width(m.width).Render(hint)
 }
@@ -1536,6 +1636,8 @@ func (m Model) renderHelpOverlay() string {
 	b.WriteString("  Enter          Submit prompt or slash command\n")
 	b.WriteString("  Shift/Alt+Ent  Insert newline without submitting (also Ctrl+J)\n")
 	b.WriteString("  Ctrl+R         Toggle collapsible reasoning blocks\n")
+	b.WriteString("  Ctrl+V         Paste from the system clipboard\n")
+	b.WriteString("  Alt+C          Copy the latest assistant response\n")
 	b.WriteString("  Esc            Cancel active turn (or close overlay)\n")
 	b.WriteString("  Ctrl+D         Detach cleanly without stopping active daemon turn\n")
 
@@ -1543,8 +1645,7 @@ func (m Model) renderHelpOverlay() string {
 	if boxW < 24 {
 		boxW = 24
 	}
-	vpH := m.vp.Height()
-	content := m.theme.HelpModal.Width(boxW).Height(vpH).Render(strings.TrimRight(b.String(), "\n"))
+	content := m.theme.HelpModal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
 	return content
 }
 
@@ -1706,6 +1807,7 @@ func helpText() string {
 		"  /model <prov>/<model>  Override model or profile for subsequent turns",
 		"  /compact [focus]       Summarize older turns to compact context",
 		"  /diff                  Show unified diff of session workspace edits",
+		"  /copy [code]           Copy the latest response or its last fenced block",
 		"  /rewind [N] [--force]  Revert workspace edits & context back N turns",
 		"  /approval <ask|auto>   Set interactive approval policy",
 		"  /reasoning             Toggle collapsible reasoning output",
