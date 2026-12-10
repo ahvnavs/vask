@@ -14,6 +14,7 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/theme"
 )
 
 type benchCheckResult struct {
@@ -155,13 +156,14 @@ func runBenchCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
-	fmt.Printf("Benchmark: profile=%s model=%s runs=%d\n\n", report.Profile, report.Model, report.Runs)
+	useColor := theme.UseColor(os.Stdout)
+	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.GlacierSlateBlue, "Benchmark:"), report.Profile, report.Model, report.Runs)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS")
+	fmt.Fprintln(tw, theme.Fg(useColor, theme.MutedSageMist, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS"))
 	for _, ch := range report.Checks {
-		status := "ok"
+		status := theme.Badge(useColor, theme.WarmAlabaster, theme.ForestMoss, "ok")
 		if !ch.OK {
-			status = "fail"
+			status = theme.Bold(useColor, theme.DustyRoseQuartz, "fail")
 		}
 		tools := "-"
 		if len(ch.ToolCalls) > 0 {

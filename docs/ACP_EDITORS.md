@@ -86,3 +86,19 @@ Or in `.idea/acp.json`:
   }
 }
 ```
+
+---
+
+## Universal Theme Token Reference (Neovim, Zed, JetBrains)
+
+For editors that style ACP tool-call badges, diff hunks, and approval prompts, `vask` uses the following 7-color Midnight Navy & dusty pastel palette:
+
+| Token | Hex | Role |
+| :--- | :--- | :--- |
+| `MidnightNavy` | `#132238` | Primary background anchor |
+| `EspressoUmber` | `#2C1E16` | Elevated panels, modals, cards |
+| `ForestMoss` | `#1F362B` | Sandbox-active badge, success, diff additions (`+`) |
+| `WarmAlabaster` | `#F2ECE1` | Primary prose & high-contrast text |
+| `GlacierSlateBlue` | `#A6BCC8` | Interactive accents, focus borders, Tier 1 |
+| `MutedSageMist` | `#B5C2B7` | Secondary metadata, hairline borders, Tier 0 |
+| `DustyRoseQuartz` | `#CFA5A5` | Tier 2 elevated warnings, errors, diff deletions (`-`) |

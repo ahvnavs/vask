@@ -1,26 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none" role="img" aria-label="vask — Local-First, Kernel-Sandboxed AI Coding Agent">
   <defs>
     <radialGradient id="glowCyan" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(220 90) rotate(32) scale(640 360)">
-      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#07090d" stop-opacity="0"/>
+      <stop offset="0" stop-color="#A6BCC8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#132238" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glowEmerald" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1080 540) rotate(-145) scale(560 340)">
-      <stop offset="0" stop-color="#10b981" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#07090d" stop-opacity="0"/>
+      <stop offset="0" stop-color="#1F362B" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#132238" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="accentGrad" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.52" stop-color="#22d3ee"/>
-      <stop offset="1" stop-color="#10b981"/>
+      <stop offset="0" stop-color="#F2ECE1"/>
+      <stop offset="0.52" stop-color="#A6BCC8"/>
+      <stop offset="1" stop-color="#B5C2B7"/>
     </linearGradient>
     <linearGradient id="borderGrad" x1="650" y1="76" x2="1216" y2="564" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#22d3ee" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#10b981" stop-opacity="0.35"/>
+      <stop offset="0" stop-color="#A6BCC8" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#B5C2B7" stop-opacity="0.35"/>
     </linearGradient>
   </defs>
 
   <!-- Canvas -->
-  <rect width="1280" height="640" fill="#07090d"/>
+  <rect width="1280" height="640" fill="#132238"/>
   <rect width="1280" height="640" fill="url(#glowCyan)"/>
   <rect width="1280" height="640" fill="url(#glowEmerald)"/>
 

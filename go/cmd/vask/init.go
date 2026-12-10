@@ -18,6 +18,7 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/theme"
 	"github.com/vask-ai/vask/internal/llm"
 )
 
@@ -259,25 +260,26 @@ func runInitCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
-	fmt.Printf("Saved configuration: %s\n", res.ConfigPath)
-	fmt.Printf("  Provider: %s (%s)\n", res.Profile, res.ProviderKind)
-	fmt.Printf("  Model:    %s\n", res.Model)
+	useColor := theme.UseColor(os.Stdout)
+	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.GlacierSlateBlue, "Saved configuration:"), theme.Fg(useColor, theme.WarmAlabaster, res.ConfigPath))
+	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.MutedSageMist, "Provider:"), res.Profile, res.ProviderKind)
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Model:   "), res.Model)
 	if res.BaseURL != "" {
-		fmt.Printf("  Base URL: %s\n", res.BaseURL)
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Base URL:"), res.BaseURL)
 	}
-	fmt.Printf("  Approval: %s\n", res.ApprovalMode)
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Approval:"), res.ApprovalMode)
 	if res.SecretStored {
-		fmt.Println("  Vault:    API key stored in encrypted vault")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Vault:   "), "API key stored in encrypted vault")
 	}
 	if res.HealthSkip {
-		fmt.Println("  Health:   skipped (--skip-check)")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Health:  "), "skipped (--skip-check)")
 	} else if res.HealthOK {
-		fmt.Printf("  Health:   ok (ttft=%dms total=%dms)\n", res.TTFTMs, res.TotalMs)
+		fmt.Printf("  %s %s (ttft=%dms total=%dms)\n", theme.Fg(useColor, theme.MutedSageMist, "Health:  "), theme.Badge(useColor, theme.WarmAlabaster, theme.ForestMoss, "ok"), res.TTFTMs, res.TotalMs)
 	} else {
 		fmt.Fprintf(os.Stderr, "  Health:   failed (%s)\n", res.HealthError)
 		return 1
 	}
-	fmt.Println("\nNext: run `vask` to launch the interactive workspace, `vask run --list` to view starter commands, or `vask bench` to measure latency.")
+	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask bench`") + " to measure latency.")
 	return 0
 }
 

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"charm.land/lipgloss/v2"
+	"github.com/vask-ai/vask/internal/theme"
 )
 
 // Theme holds adaptive Lip Gloss v2 styles derived via lipgloss.LightDark.
@@ -54,21 +55,22 @@ type Theme struct {
 func newTheme(isDark bool) Theme {
 	ld := lipgloss.LightDark(isDark)
 
-	fg := ld(lipgloss.Color("#1F2328"), lipgloss.Color("#E6EDF3"))
-	muted := ld(lipgloss.Color("#57606A"), lipgloss.Color("#8B949E"))
-	subtle := ld(lipgloss.Color("#6E7781"), lipgloss.Color("#6E7681"))
-	surface := ld(lipgloss.Color("#F6F8FA"), lipgloss.Color("#161B22"))
-	_ = ld(lipgloss.Color("#EAECEF"), lipgloss.Color("#1F242C"))
-	border := ld(lipgloss.Color("#D0D7DE"), lipgloss.Color("#30363D"))
-	accent := ld(lipgloss.Color("#0969DA"), lipgloss.Color("#58A6FF"))
-	green := ld(lipgloss.Color("#1A7F37"), lipgloss.Color("#3FB950"))
-	amber := ld(lipgloss.Color("#9A6700"), lipgloss.Color("#D29922"))
-	red := ld(lipgloss.Color("#CF222E"), lipgloss.Color("#F85149"))
-	purple := ld(lipgloss.Color("#8250DF"), lipgloss.Color("#BC8CFF"))
-	cyan := ld(lipgloss.Color("#0550AE"), lipgloss.Color("#39C5CF"))
-	diffAddBg := ld(lipgloss.Color("#DAFBE1"), lipgloss.Color("#12261E"))
-	diffDelBg := ld(lipgloss.Color("#FFEBE9"), lipgloss.Color("#2A1519"))
-	badgeFg := ld(lipgloss.Color("#FFFFFF"), lipgloss.Color("#0D1117"))
+	fg := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.WarmAlabaster))
+	muted := ld(lipgloss.Color("#47586B"), lipgloss.Color(theme.MutedSageMist))
+	subtle := ld(lipgloss.Color("#5A6B7C"), lipgloss.Color(theme.MutedSageMist))
+	surface := ld(lipgloss.Color(theme.WarmAlabaster), lipgloss.Color(theme.EspressoUmber))
+	border := ld(lipgloss.Color(theme.GlacierSlateBlue), lipgloss.Color(theme.MutedSageMist))
+	accent := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.GlacierSlateBlue))
+	green := ld(lipgloss.Color(theme.ForestMoss), lipgloss.Color(theme.MutedSageMist))
+	amber := ld(lipgloss.Color(theme.EspressoUmber), lipgloss.Color(theme.GlacierSlateBlue))
+	red := ld(lipgloss.Color("#8B3A3A"), lipgloss.Color(theme.DustyRoseQuartz))
+	purple := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.MutedSageMist))
+	cyan := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.GlacierSlateBlue))
+	diffAddBg := ld(lipgloss.Color("#E4ECE6"), lipgloss.Color(theme.ForestMoss))
+	diffDelBg := ld(lipgloss.Color("#F5E4E4"), lipgloss.Color(theme.EspressoUmber))
+	badgeFg := ld(lipgloss.Color(theme.WarmAlabaster), lipgloss.Color(theme.MidnightNavy))
+	sandboxBg := lipgloss.Color(theme.ForestMoss)
+	sandboxFg := lipgloss.Color(theme.WarmAlabaster)
 
 	return Theme{
 		IsDark: isDark,
@@ -81,8 +83,8 @@ func newTheme(isDark bool) Theme {
 			Foreground(accent).
 			Bold(true),
 		BadgeOK: lipgloss.NewStyle().
-			Foreground(badgeFg).
-			Background(green).
+			Foreground(sandboxFg).
+			Background(sandboxBg).
 			Bold(true).
 			Padding(0, 1),
 		BadgeWarn: lipgloss.NewStyle().

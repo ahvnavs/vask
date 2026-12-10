@@ -1,15 +1,15 @@
 :root {
   color-scheme: dark;
-  --bg: #0d1117;
-  --bg-elev: #161b22;
-  --bg-card: #1c222b;
-  --border: #30363d;
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --accent: #58a6ff;
-  --ok: #3fb950;
-  --warn: #d29922;
-  --danger: #f85149;
+  --bg: #132238;
+  --bg-elev: #2C1E16;
+  --bg-card: #2C1E16;
+  --border: rgba(181, 194, 183, 0.28);
+  --text: #F2ECE1;
+  --muted: #B5C2B7;
+  --accent: #A6BCC8;
+  --ok: #1F362B;
+  --warn: #CFA5A5;
+  --danger: #CFA5A5;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }

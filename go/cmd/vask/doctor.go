@@ -18,6 +18,7 @@ import (
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
+	"github.com/vask-ai/vask/internal/theme"
 	"github.com/vask-ai/vask/internal/version"
 )
 
@@ -510,20 +511,27 @@ func detectCPUOnlyInference(ctx context.Context, runningModels []llm.OllamaRunni
 }
 
 func printDoctorReport(r doctorReport) {
-	fmt.Printf("vask:        %s (commit=%s built=%s)\n", r.Client.Version, r.Client.Commit, r.Client.BuildDate)
+	c := theme.UseColor(os.Stdout)
+	lbl := func(s string) string { return theme.Fg(c, theme.MutedSageMist, s) }
+	val := func(s string) string { return theme.Fg(c, theme.WarmAlabaster, s) }
+	okBadge := theme.Badge(c, theme.WarmAlabaster, theme.ForestMoss, "ok")
+	errBadge := theme.Bold(c, theme.DustyRoseQuartz, "error")
+
+	fmt.Printf("%s %s\n", lbl("vask:       "), val(fmt.Sprintf("%s (commit=%s built=%s)", r.Client.Version, r.Client.Commit, r.Client.BuildDate)))
 	if r.Daemon.Running {
 		commitPart := ""
 		if r.Daemon.Commit != "" {
 			commitPart = " commit=" + r.Daemon.Commit
 		}
-		fmt.Printf("vaskd:       running (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)\n",
-			r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
-			r.Daemon.RunnerReady, r.Daemon.SocketPath)
+		fmt.Printf("%s %s\n", lbl("vaskd:      "),
+			theme.Bold(c, theme.GlacierSlateBlue, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
+				r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
+				r.Daemon.RunnerReady, r.Daemon.SocketPath)))
 		if r.Daemon.Error != "" {
-			fmt.Printf("  error:     %s\n", r.Daemon.Error)
+			fmt.Printf("  %s     %s\n", errBadge, theme.Fg(c, theme.DustyRoseQuartz, r.Daemon.Error))
 		}
 	} else {
-		fmt.Printf("vaskd:       stopped (socket=%s)\n", r.Daemon.SocketPath)
+		fmt.Printf("%s %s\n", lbl("vaskd:      "), theme.Fg(c, theme.DustyRoseQuartz, "stopped")+val(fmt.Sprintf(" (socket=%s)", r.Daemon.SocketPath)))
 	}
 
 	if r.Runner.OK {
@@ -531,23 +539,25 @@ func printDoctorReport(r doctorReport) {
 		if r.Runner.Commit != "" {
 			commitPart = " commit=" + r.Runner.Commit
 		}
-		fmt.Printf("vask-runner: ok (version=%s%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)\n",
-			r.Runner.Version, commitPart, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)
+		fmt.Printf("%s %s %s\n", lbl("vask-runner:"), okBadge,
+			val(fmt.Sprintf("(version=%s%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)",
+				r.Runner.Version, commitPart, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)))
 	} else {
-		fmt.Printf("vask-runner: error (%s)\n", r.Runner.Error)
+		fmt.Printf("%s %s (%s)\n", lbl("vask-runner:"), errBadge, theme.Fg(c, theme.DustyRoseQuartz, r.Runner.Error))
 	}
 
-	fmt.Printf("Provider:    profile=%s provider=%s model=%s\n",
-		r.Provider.DefaultProfile, r.Provider.DefaultProvider, r.Provider.DefaultModel)
+	fmt.Printf("%s %s\n", lbl("Provider:   "),
+		val(fmt.Sprintf("profile=%s provider=%s model=%s", r.Provider.DefaultProfile, r.Provider.DefaultProvider, r.Provider.DefaultModel)))
 	if r.Provider.OllamaReachable {
 		placement := "gpu/unknown"
 		if r.Provider.CPUOnly {
 			placement = "CPU-only"
 		}
-		fmt.Printf("Ollama:      reachable at %s (%d model(s), inference=%s)\n",
-			r.Provider.OllamaBaseURL, len(r.Provider.OllamaModels), placement)
+		fmt.Printf("%s %s\n", lbl("Ollama:     "),
+			val(fmt.Sprintf("reachable at %s (%d model(s), inference=%s)", r.Provider.OllamaBaseURL, len(r.Provider.OllamaModels), placement)))
 	} else {
-		fmt.Printf("Ollama:      unreachable at %s (%s)\n", r.Provider.OllamaBaseURL, r.Provider.OllamaError)
+		fmt.Printf("%s %s\n", lbl("Ollama:     "),
+			theme.Fg(c, theme.DustyRoseQuartz, fmt.Sprintf("unreachable at %s (%s)", r.Provider.OllamaBaseURL, r.Provider.OllamaError)))
 	}
 	if len(r.Provider.LocalEngines) > 0 {
 		var engineSummaries []string
