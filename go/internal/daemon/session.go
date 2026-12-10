@@ -24,7 +24,7 @@ import (
 
 const (
 	opQueueCapacity          = 32
-	maxTurnSteps             = 25
+	maxTurnSteps             = 30
 	maxToolOutput            = 64 * 1024
 	maxExecTimeoutMs         = 1800 * 1000
 	maxExecOutputLimit       = 1024 * 1024
@@ -334,9 +334,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	}
 
 	preview := op.prompt
-	if len(preview) > 120 {
-		preview = preview[:120]
+	if a.daemon.redactor != nil {
+		preview = a.daemon.redactor.Redact(preview)
 	}
+	preview = truncateUTF8(preview, 120)
 	_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 		SessionID: a.sessionID,
 		TurnID:    op.turnID,
@@ -366,6 +367,17 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		a.awaitingApproval = false
 		a.mu.Unlock()
 		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+			SessionID: a.sessionID,
+			TurnID:    op.turnID,
+			OpID:      op.opID,
+			Type:      "turn.failed",
+			Payload: map[string]any{
+				"code":      code,
+				"message":   cleanMsg,
+				"retryable": retryable,
+			},
+		})
+		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 			SessionID:    a.sessionID,
 			TurnID:       op.turnID,
 			OpID:         op.opID,
@@ -382,17 +394,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		a.activeTurnID = ""
 		a.activeCancel = nil
 		a.mu.Unlock()
-		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-			SessionID: a.sessionID,
-			TurnID:    op.turnID,
-			OpID:      op.opID,
-			Type:      "turn.failed",
-			Payload: map[string]any{
-				"code":      code,
-				"message":   cleanMsg,
-				"retryable": retryable,
-			},
-		})
 		a.daemon.notifySubagentFinished(context.Background(), a.sessionID, turnStatus, cleanMsg)
 		a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, turnStatus)
 	}
@@ -594,12 +595,19 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 	stepUsedMCP := false
 	stepUsedSubagent := false
 	isLocalProvider := providerName == string(llm.ProviderOpenAICompat) && isLocalOpenAICompatProfile(wsCfg, sess.ProviderProfile)
+	loopGuard := newTurnLoopGuard()
 
 	var finalText string
 	for step := 0; step < maxTurnSteps; step++ {
 		if err := turnCtx.Err(); err != nil {
 			failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 			return
+		}
+
+		if step >= 2 && wsCfg.AutoCompactTokens > 0 && estimateMessagesTokens(messages) > wsCfg.AutoCompactTokens {
+			if compactedMsgs, changed := compactInTurnMessages(messages, wsCfg.AutoCompactTokens); changed {
+				messages = compactedMsgs
+			}
 		}
 
 		toolSel := SelectToolsForTurn(ToolSelectionOptions{
@@ -983,6 +991,16 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, "completed", nil, &doneMs, nil, nil)
 			idleStatus := "idle"
 			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+				SessionID: a.sessionID,
+				TurnID:    op.turnID,
+				OpID:      op.opID,
+				Type:      "turn.completed",
+				Payload: map[string]any{
+					"durationMs": time.Since(turnStart).Milliseconds(),
+					"finalText":  finalText,
+				},
+			})
+			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
 				SessionID:    a.sessionID,
 				TurnID:       op.turnID,
 				OpID:         op.opID,
@@ -999,16 +1017,6 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 			a.activeTurnID = ""
 			a.activeCancel = nil
 			a.mu.Unlock()
-			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-				SessionID: a.sessionID,
-				TurnID:    op.turnID,
-				OpID:      op.opID,
-				Type:      "turn.completed",
-				Payload: map[string]any{
-					"durationMs": time.Since(turnStart).Milliseconds(),
-					"finalText":  finalText,
-				},
-			})
 			a.daemon.notifySubagentFinished(context.Background(), a.sessionID, "completed", finalText)
 			a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, "completed")
 			return
@@ -1023,31 +1031,55 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		}
 
 		classified := make([]classifiedToolCall, len(toolCalls))
+		anyDoomBlocked := false
 		for i, tc := range toolCalls {
 			classified[i] = a.classifyToolCall(sess, tc, effectiveMode, subagentRole, toolSel.ActiveMCPTools, ambigErrors[tc.ID])
+			if blocked, _ := loopGuard.check(classified[i]); blocked {
+				anyDoomBlocked = true
+			}
 		}
 
-		if canParallelizeReadOnlyBatch(classified, sess.ApprovalPolicy) {
-			resMsgs, cancelled := a.executeParallelReadOnlyBatch(turnCtx, sess, op, &runner, classified, subagentRole, wsCfg.Hooks.PostPatch)
+		if !anyDoomBlocked && canParallelizeReadOnlyBatch(classified, sess.ApprovalPolicy) {
+			resMsgs, outcomes, cancelled := a.executeParallelReadOnlyBatch(turnCtx, sess, op, &runner, classified, subagentRole, wsCfg.Hooks.PostPatch)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
+			for i, c := range classified {
+				loopGuard.record(c, outcomes[i])
+			}
+			loopGuard.consecutiveBlocked = 0
 			messages = append(messages, resMsgs...)
 			continue
 		}
 
+		stepHadBlocked := false
 		for _, c := range classified {
 			if turnCtx.Err() != nil {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
-			resMsg, cancelled := a.handleClassifiedToolCall(turnCtx, sess, op, &runner, c, subagentRole, wsCfg.Hooks.PostPatch)
+			if blocked, reason := loopGuard.check(c); blocked {
+				stepHadBlocked = true
+				loopGuard.consecutiveBlocked++
+				resMsg := a.emitBlockedDuplicateTool(op, c, reason)
+				messages = append(messages, resMsg)
+				if loopGuard.consecutiveBlocked >= 4 {
+					failTurn(ipc.CodeInternalError, "stopped turn after repeated identical tool calls without strategy change", false, "failed")
+					return
+				}
+				continue
+			}
+			resMsg, ok, cancelled := a.handleClassifiedToolCall(turnCtx, sess, op, &runner, c, subagentRole, wsCfg.Hooks.PostPatch)
 			if cancelled {
 				failTurn(ipc.CodeExecCancelled, "turn cancelled", true, "cancelled")
 				return
 			}
+			loopGuard.record(c, ok)
 			messages = append(messages, resMsg)
+		}
+		if !stepHadBlocked {
+			loopGuard.consecutiveBlocked = 0
 		}
 	}
 
@@ -1097,9 +1129,9 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 	calls []classifiedToolCall,
 	subagentRole string,
 	postPatchHooks []config.PostPatchHook,
-) ([]llm.Message, bool) {
+) ([]llm.Message, []bool, bool) {
 	if turnCtx.Err() != nil {
-		return nil, true
+		return nil, nil, true
 	}
 
 	for _, c := range calls {
@@ -1199,17 +1231,19 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 	wg.Wait()
 
 	if turnCtx.Err() != nil {
-		return nil, true
+		return nil, nil, true
 	}
 	for _, out := range outcomes {
 		if out.cancelled {
-			return nil, true
+			return nil, nil, true
 		}
 	}
 
 	msgs := make([]llm.Message, 0, len(calls))
+	oks := make([]bool, len(calls))
 	for i, c := range calls {
 		out := outcomes[i]
+		oks[i] = out.ok
 		outputJSON := out.outputJSON
 		if a.daemon.redactor != nil && len(outputJSON) > 0 {
 			outputJSON = a.daemon.redactor.RedactJSON(outputJSON)
@@ -1234,7 +1268,7 @@ func (a *sessionActor) executeParallelReadOnlyBatch(
 		})
 		msgs = append(msgs, toolResultMessage(c.tc, outputJSON, !out.ok))
 	}
-	return msgs, false
+	return msgs, oks, false
 }
 
 func (a *sessionActor) classifyToolCall(
@@ -1313,7 +1347,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 	c classifiedToolCall,
 	subagentRole string,
 	postPatchHooks []config.PostPatchHook,
-) (llm.Message, bool) {
+) (llm.Message, bool, bool) {
 	tc := c.tc
 	cls := c.cls
 	safeArgs := c.safeArgs
@@ -1347,7 +1381,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 				"output":     json.RawMessage(errJSON),
 			},
 		})
-		return toolResultMessage(tc, errJSON, true), false
+		return toolResultMessage(tc, errJSON, true), false, false
 	}
 
 	hasGrant := false
@@ -1449,7 +1483,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 					},
 				})
 			}
-			return llm.Message{}, true
+			return llm.Message{}, false, true
 		}
 
 		a.mu.Lock()
@@ -1486,7 +1520,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 					"output":     json.RawMessage(errJSON),
 				},
 			})
-			return toolResultMessage(tc, errJSON, true), false
+			return toolResultMessage(tc, errJSON, true), false, false
 		}
 	}
 
@@ -1526,7 +1560,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 		turnCtx, sess, op, getRunner, restartRunner, c, subagentRole, postPatchHooks,
 	)
 	if cancelled {
-		return llm.Message{}, true
+		return llm.Message{}, false, true
 	}
 
 	if a.daemon.redactor != nil && len(outputJSON) > 0 {
@@ -1551,7 +1585,7 @@ func (a *sessionActor) handleClassifiedToolCall(
 		Payload:   completedPayload,
 	})
 
-	return toolResultMessage(tc, outputJSON, !ok), false
+	return toolResultMessage(tc, outputJSON, !ok), ok, false
 }
 
 func (a *sessionActor) executeToolCallAction(
@@ -2072,4 +2106,144 @@ func toolResultMessage(tc llm.ToolCall, output json.RawMessage, isError bool) ll
 			},
 		},
 	}
+}
+
+type turnLoopGuard struct {
+	totalCounts        map[string]int
+	failedCounts       map[string]int
+	consecutiveBlocked int
+}
+
+func newTurnLoopGuard() *turnLoopGuard {
+	return &turnLoopGuard{
+		totalCounts:  make(map[string]int),
+		failedCounts: make(map[string]int),
+	}
+}
+
+func (g *turnLoopGuard) signature(c classifiedToolCall) string {
+	var compactBuf bytes.Buffer
+	if len(c.safeArgs) > 0 && json.Compact(&compactBuf, c.safeArgs) == nil {
+		return c.tc.Name + "|" + compactBuf.String()
+	}
+	return c.tc.Name + "|" + strings.TrimSpace(string(c.safeArgs))
+}
+
+func (g *turnLoopGuard) check(c classifiedToolCall) (bool, string) {
+	sig := g.signature(c)
+	if failed := g.failedCounts[sig]; failed >= 2 {
+		return true, fmt.Sprintf(
+			"Doom-loop guard: identical %s call failed %d times in this turn. "+
+				"Change strategy—inspect nearby lines with fs_read, verify path/line numbers or arguments, "+
+				"or explain what is blocking progress instead of repeating the same call.",
+			c.tc.Name, failed,
+		)
+	}
+	if total := g.totalCounts[sig]; total >= 3 {
+		return true, fmt.Sprintf(
+			"Doom-loop guard: identical %s call already executed %d times in this turn. "+
+				"Use the results already obtained or try a different approach.",
+			c.tc.Name, total,
+		)
+	}
+	return false, ""
+}
+
+func (g *turnLoopGuard) record(c classifiedToolCall, ok bool) {
+	sig := g.signature(c)
+	g.totalCounts[sig]++
+	if !ok {
+		g.failedCounts[sig]++
+	} else {
+		delete(g.failedCounts, sig)
+	}
+}
+
+func (a *sessionActor) emitBlockedDuplicateTool(op queuedOp, c classifiedToolCall, reason string) llm.Message {
+	_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+		SessionID: a.sessionID,
+		TurnID:    op.turnID,
+		OpID:      op.opID,
+		Type:      "tool.proposed",
+		Payload: map[string]any{
+			"callId": c.tc.ID,
+			"tool":   c.tc.Name,
+			"tier":   c.cls.Tier,
+			"args":   c.safeArgs,
+		},
+	})
+	errJSON, _ := json.Marshal(map[string]any{"error": reason})
+	_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
+		SessionID: a.sessionID,
+		TurnID:    op.turnID,
+		OpID:      op.opID,
+		Type:      "tool.completed",
+		Payload: map[string]any{
+			"callId":     c.tc.ID,
+			"tool":       c.tc.Name,
+			"ok":         false,
+			"durationMs": 0,
+			"summary":    "duplicate call blocked — change strategy",
+			"output":     json.RawMessage(errJSON),
+		},
+	})
+	return toolResultMessage(c.tc, errJSON, true)
+}
+
+// compactInTurnMessages trims bulky older tool results and assistant text in the middle
+// of an active multi-step turn while preserving system/initial user prompts, recent steps
+// (including thoughtSignatures), and every tool_call/tool_result pairing.
+func compactInTurnMessages(messages []llm.Message, maxTokens int64) ([]llm.Message, bool) {
+	if maxTokens <= 0 || len(messages) <= 8 {
+		return messages, false
+	}
+	const keepTail = 6
+	headProtect := 0
+	for i, m := range messages {
+		if m.Role == llm.RoleUser {
+			headProtect = i + 1
+			break
+		}
+	}
+	tailStart := len(messages) - keepTail
+	if headProtect >= tailStart {
+		return messages, false
+	}
+
+	out := make([]llm.Message, len(messages))
+	copy(out, messages)
+	changed := false
+
+	for i := headProtect; i < tailStart; i++ {
+		m := out[i]
+		parts := append([]llm.Part(nil), m.Parts...)
+		partChanged := false
+		for j := range parts {
+			p := &parts[j]
+			if p.Kind == llm.PartToolResult && p.ToolResult != nil && len(p.ToolResult.Content) > 360 {
+				tr := *p.ToolResult
+				origLen := len(tr.Content)
+				summaryJSON, _ := json.Marshal(map[string]any{
+					"compacted": true,
+					"tool":      tr.Name,
+					"ok":        !tr.IsError,
+					"summary":   fmt.Sprintf("compacted earlier mid-turn output (%d bytes) to stay within context budget; re-read if needed", origLen),
+				})
+				tr.Content = summaryJSON
+				p.ToolResult = &tr
+				partChanged = true
+			} else if m.Role == llm.RoleAssistant && p.Kind == llm.PartText && len(p.Text) > 1000 {
+				p.Text = truncateUTF8(p.Text, 800) + "\n...[compacted earlier step]"
+				partChanged = true
+			}
+		}
+		if partChanged {
+			out[i].Parts = parts
+			changed = true
+			if estimateMessagesTokens(out) <= maxTokens {
+				break
+			}
+		}
+	}
+	return out, changed
 }

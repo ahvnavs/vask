@@ -121,6 +121,8 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		wsRoot = abs
 	}
 
+	bootRes, _ := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+
 	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
@@ -489,6 +491,9 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 						_, _ = os.Stdout.WriteString("\n")
 					}
 					fmt.Fprintf(os.Stderr, "error (%d): %s\n", p.Code, errMsg)
+					if !bootRes.ConfigExists && !cfg.HasProvider && strings.Contains(errMsg, "connection refused") {
+						fmt.Fprintln(os.Stderr, "hint: run `vask init` to configure a cloud or local provider, or export GROQ_API_KEY / GEMINI_API_KEY.")
+					}
 				} else if format == "json" {
 					writeHeadlessJSON(headlessJSONSummary{
 						SessionID: sessID,

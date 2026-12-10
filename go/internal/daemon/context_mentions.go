@@ -30,6 +30,11 @@ type contextMention struct {
 // Email addresses (e.g. user@example.com) are ignored by requiring `@` to be at the start
 // of the prompt or preceded by whitespace / opening punctuation.
 func ExtractContextMentions(prompt string) []contextMention {
+	// When piped stdin is attached as `<stdin>...</stdin>`, do not treat `@tokens` inside
+	// arbitrary log/diff output as workspace file mentions.
+	if idx := strings.Index(prompt, "\n\n<stdin"); idx >= 0 {
+		prompt = prompt[:idx]
+	}
 	if !strings.ContainsRune(prompt, '@') {
 		return nil
 	}
@@ -151,6 +156,9 @@ func ResolveTurnContextMentions(
 	var queue []contextMention
 	seen := make(map[string]bool)
 	for _, att := range attachments {
+		if len(queue) >= maxContextMentions {
+			break
+		}
 		p := strings.TrimSpace(att.Path)
 		if p == "" {
 			continue
@@ -180,13 +188,17 @@ func ResolveTurnContextMentions(
 		return ""
 	}
 
+	const mentionWrapperAllowance = 160
 	var b strings.Builder
 	totalBytes := 0
 	for _, item := range queue {
 		if totalBytes >= maxContextTotalBytes {
 			break
 		}
-		remain := maxContextTotalBytes - totalBytes
+		remain := maxContextTotalBytes - totalBytes - mentionWrapperAllowance
+		if remain <= 0 {
+			break
+		}
 		perCap := maxContextPerFileBytes
 		if remain < perCap {
 			perCap = remain

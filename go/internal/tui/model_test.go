@@ -944,3 +944,158 @@ func TestModelV07ModesHelpOverlayAtCompletionAndCustomCommands(t *testing.T) {
 		t.Fatalf("expected 321ms latency in header after turn.completed")
 	}
 }
+
+func TestModelMultiLinePasteCollapsingNewlineKeysAndPatchDiffPreview(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m = updateModel(t, m, tea.WindowSizeMsg{Width: 110, Height: 40})
+
+	// 1. Large bracketed paste (>= 6 lines) must collapse cleanly without submitting on newline.
+	pasted := strings.Join([]string{
+		"Line 1: Fix auth middleware",
+		"Line 2: Inspect policy.go",
+		"Line 3: Add regression test",
+		"Line 4: Verify CGO_ENABLED=0",
+		"Line 5: Run clippy",
+		"Line 6: Summarize changes",
+	}, "\n")
+	m = updateModel(t, m, tea.PasteMsg{Content: pasted})
+	fb.mu.Lock()
+	subCount := len(fb.submitted)
+	fb.mu.Unlock()
+	if subCount != 0 {
+		t.Fatalf("expected PasteMsg never to submit turn, got %d submission(s)", subCount)
+	}
+	if !strings.Contains(m.ta.Value(), "[Pasted #1 · 6 lines") {
+		t.Fatalf("expected collapsed paste token in composer, got %q", m.ta.Value())
+	}
+	viewStr := stripANSI(m.View().Content)
+	if !strings.Contains(viewStr, "Pasted 1 block(s) · 6 lines") {
+		t.Fatalf("expected paste line-count indicator in composer view, got:\n%s", viewStr)
+	}
+
+	// 2. Shift+Enter and Alt+Enter insert newlines without submitting.
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	m.ta.InsertString("Extra line")
+	fb.mu.Lock()
+	subCount = len(fb.submitted)
+	fb.mu.Unlock()
+	if subCount != 0 {
+		t.Fatalf("expected Shift+Enter / Alt+Enter never to submit, got %d submission(s)", subCount)
+	}
+
+	// 3. Enter expands collapsed paste block back to full multi-line prompt and submits.
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected submitTurnCmd on Enter")
+	}
+	m = updateModel(t, m, cmd())
+	fb.mu.Lock()
+	submitted := append([]ipc.TurnSubmitParams(nil), fb.submitted...)
+	fb.mu.Unlock()
+	if len(submitted) != 1 {
+		t.Fatalf("expected 1 submitted turn, got %d", len(submitted))
+	}
+	if !strings.Contains(submitted[0].Prompt, "Line 1: Fix auth middleware") ||
+		!strings.Contains(submitted[0].Prompt, "Line 6: Summarize changes") ||
+		!strings.Contains(submitted[0].Prompt, "Extra line") {
+		t.Fatalf("expected expanded multi-line prompt on submit, got %q", submitted[0].Prompt)
+	}
+
+	// 4. fs_patch tool card renders live diff preview in transcript.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_diff", "tool.proposed", map[string]any{
+		"callId": "call_patch_preview",
+		"tool":   "fs_patch",
+		"tier":   1,
+		"args": map[string]any{
+			"dryRun": false,
+			"operations": []map[string]any{
+				{
+					"op":   "replace",
+					"path": "policy.go",
+					"hunks": []map[string]any{
+						{"oldStart": 10, "oldLines": 1, "oldText": "return false", "newText": "return true"},
+					},
+				},
+			},
+		},
+	})})
+	m = updateModel(t, m, EventMsg{Event: makeEvent(2, "trn_diff", "tool.completed", map[string]any{
+		"callId":     "call_patch_preview",
+		"tool":       "fs_patch",
+		"ok":         true,
+		"durationMs": 5,
+		"summary":    "patched 1 file(s)",
+	})})
+	tView := stripANSI(m.View().Content)
+	if !strings.Contains(tView, "--- a/policy.go") || !strings.Contains(tView, "-return false") || !strings.Contains(tView, "+return true") {
+		t.Fatalf("expected live fs_patch diff preview in TUI transcript, got:\n%s", tView)
+	}
+
+	// 5. Failed tool.completed surfaces structured output.error details on the tool card.
+	m = updateModel(t, m, EventMsg{Event: makeEvent(3, "trn_diff", "tool.completed", map[string]any{
+		"callId":     "call_doom_blocked",
+		"tool":       "fs_patch",
+		"ok":         false,
+		"durationMs": 0,
+		"summary":    "duplicate call blocked — change strategy",
+		"output":     map[string]any{"error": "Doom-loop guard: identical fs_patch call failed 2 times"},
+	})})
+	tViewErr := stripANSI(m.View().Content)
+	if !strings.Contains(tViewErr, "Doom-loop guard: identical fs_patch call failed 2 times") {
+		t.Fatalf("expected failed tool output error details in TUI transcript, got:\n%s", tViewErr)
+	}
+
+	// 6. ModelsListedMsg formats LocalEngines alongside Ollama.
+	m = updateModel(t, m, ModelsListedMsg{Result: &ipc.ModelsListResult{
+		DefaultProfile: "groq",
+		DefaultModel:   "llama-3.3-70b-versatile",
+		OllamaBaseURL:  "http://127.0.0.1:11434",
+		LocalEngines: []ipc.LocalEngineInfo{
+			{Name: "lmstudio", BaseURL: "http://127.0.0.1:1234/v1", Reachable: true, Models: []string{"qwen2.5-coder-7b"}},
+		},
+	}})
+	tViewModels := stripANSI(m.View().Content)
+	if !strings.Contains(tViewModels, "lmstudio") || !strings.Contains(tViewModels, "qwen2.5-coder-7b") {
+		t.Fatalf("expected LocalEngines in /models notice, got:\n%s", tViewModels)
+	}
+
+	// 7. `/approval auto` auto-approves live Tier 1 subagent approvals while keeping Tier 2 interactive.
+	m.ta.SetValue("/approval auto")
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	autoCmd := m.handleEvent(makeEvent(4, "trn_diff", "subagent.approval_needed", map[string]any{
+		"subagentId":     "sub_1",
+		"childSessionId": "ses_child_1",
+		"subagentRole":   "coder",
+		"approvalId":     "apr_sub_t1",
+		"callId":         "call_sub_t1",
+		"tool":           "fs_patch",
+		"tier":           1,
+		"summary":        "patch child file",
+	}))
+	if autoCmd == nil {
+		t.Fatal("expected auto-approve command for live Tier 1 subagent approval in /approval auto")
+	}
+	_ = autoCmd()
+	fb.mu.Lock()
+	autoCount := len(fb.approvals)
+	fb.mu.Unlock()
+	if autoCount == 0 || fb.approvals[autoCount-1].ApprovalID != "apr_sub_t1" || fb.approvals[autoCount-1].Decision != "allow_session" {
+		t.Fatalf("expected Tier 1 subagent approval auto-decided as allow_session, got %+v", fb.approvals)
+	}
+	t2Cmd := m.handleEvent(makeEvent(5, "trn_diff", "subagent.approval_needed", map[string]any{
+		"subagentId":     "sub_1",
+		"childSessionId": "ses_child_1",
+		"subagentRole":   "coder",
+		"approvalId":     "apr_sub_t2",
+		"callId":         "call_sub_t2",
+		"tool":           "exec_run",
+		"tier":           2,
+		"summary":        "git push",
+	}))
+	if t2Cmd != nil || len(m.pendingApprovals) != 1 || m.pendingApprovals[0].ApprovalID != "apr_sub_t2" {
+		t.Fatalf("expected Tier 2 subagent approval to remain interactive, pending=%+v", m.pendingApprovals)
+	}
+}

@@ -198,9 +198,9 @@ main() {
     esac
 
     printf '\nNext steps:\n'
-    printf '  1. vask init       # Configure provider preset (Groq, Gemini, OpenRouter, OpenAI, Ollama, vLLM) & vault key\n'
-    printf '  2. vask doctor     # Verify Landlock ABI, seccomp-bpf, vask-runner, and discovered models\n'
-    printf '  3. vask            # Launch the interactive TUI (or run: vask bench)\n'
+    printf '  1. vask          # Auto-detects API keys or local engines, or launches 10-second setup\n'
+    printf '  2. vask init     # Explicitly configure a provider preset (Groq, Gemini, OpenRouter, OpenAI, Ollama, vLLM)\n'
+    printf '  3. vask doctor   # Verify Landlock ABI, seccomp-bpf, vask-runner, and discovered models\n'
 }
 
 main "$@"

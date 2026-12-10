@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
@@ -43,6 +44,7 @@ type Options struct {
 	InitialStatus   string
 	InitialLastSeq  int64
 	InitialPending  []ipc.PendingApprovalSummary
+	InitialNotice   string
 }
 
 // Async tea.Msg types emitted by tea.Cmd workers.
@@ -174,6 +176,13 @@ type Model struct {
 	atMatches      []string
 	atMatchIdx     int
 	atPrefix       string
+	pastedBlocks   []pastedBlock
+}
+
+type pastedBlock struct {
+	token   string
+	content string
+	lines   int
 }
 
 // NewModel constructs the Bubble Tea v2 Model for an attached session.
@@ -188,11 +197,11 @@ func NewModel(opts Options) Model {
 
 	ta := textarea.New()
 	ta.Prompt = "› "
-	ta.Placeholder = "Ask vask... (Enter to send, Shift+Enter or Ctrl+J for newline, /help for commands)"
+	ta.Placeholder = "Describe a task or paste a spec... (Enter: send, Shift+Enter/Alt+Enter: newline, /help)"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	ta.SetHeight(3)
-	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "ctrl+j")
+	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
 	ta.SetStyles(textarea.DefaultStyles(hasDark))
 	ta.Focus()
 
@@ -262,6 +271,9 @@ func NewModel(opts Options) Model {
 		height:           32,
 		autoScroll:       true,
 	}
+	if strings.TrimSpace(opts.InitialNotice) != "" {
+		m.transcript.appendNotice(strings.TrimSpace(opts.InitialNotice))
+	}
 	m.resizeLayout()
 	m.refreshViewport()
 	return m
@@ -314,6 +326,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp, cmd = m.vp.Update(msg)
 		m.autoScroll = m.vp.AtBottom()
 		return m, cmd
+
+	case tea.PasteMsg:
+		if len(m.pendingApprovals) == 0 && !m.detaching && !m.showHelpOverlay {
+			m.handlePaste(msg.Content)
+		}
+		return m, nil
 
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
@@ -596,11 +614,12 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "enter":
-		raw := strings.TrimSpace(m.ta.Value())
+		raw := strings.TrimSpace(m.expandPastedBlocks(m.ta.Value()))
 		if raw == "" {
 			return m, nil
 		}
 		m.ta.Reset()
+		m.pastedBlocks = nil
 		m.clearAtCompletion()
 		m.autoScroll = true
 		m.setStatusNotice("")
@@ -611,12 +630,17 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.stepStatus = "submitting..."
 		return m, submitTurnCmd(m.backend, m.sessionID, raw, m.modelOverride, m.mode, m.withMCP, m.toolScope)
 
-	case "shift+enter", "ctrl+j":
+	case "shift+enter", "alt+enter", "ctrl+j":
 		var cmd tea.Cmd
 		m.ta, cmd = m.ta.Update(msg)
 		m.refreshAtSuggestions()
 		m.resizeLayout()
 		return m, cmd
+	}
+
+	if strings.Contains(msg.Text, "\n") || strings.Contains(msg.Text, "\r") {
+		m.handlePaste(msg.Text)
+		return m, nil
 	}
 
 	var cmd tea.Cmd
@@ -884,6 +908,13 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 	}
 	m.transcript.applyEvent(ev)
 
+	wasActive := m.isTurnActive()
+	defer func() {
+		if m.isTurnActive() != wasActive {
+			m.resizeLayout()
+		}
+	}()
+
 	switch ev.Type {
 	case "session.state_changed":
 		var p struct {
@@ -1008,6 +1039,9 @@ func (m *Model) handleEvent(ev ipc.EventEmittedParams) tea.Cmd {
 			if targetSession == "" {
 				targetSession = m.sessionID
 			}
+			if m.approvalMode == "auto" && p.Tier < 2 && ev.Seq > m.replayCutoff {
+				return decideApprovalCmd(m.backend, targetSession, p.ApprovalID, "allow_session")
+			}
 			m.addPendingApproval(ipc.PendingApprovalSummary{
 				ApprovalID:   p.ApprovalID,
 				SessionID:    targetSession,
@@ -1126,6 +1160,44 @@ func (m *Model) isTurnActive() bool {
 	return m.activeTurnID != "" || m.sessionStatus == "running" || m.sessionStatus == "awaiting_approval" || m.stepStatus != ""
 }
 
+func (m *Model) desiredComposerTAHeight() int {
+	lines := m.ta.LineCount()
+	if lines < 3 {
+		return 3
+	}
+	if lines > 6 {
+		return 6
+	}
+	return lines
+}
+
+func (m *Model) composerMetaLine() string {
+	val := m.ta.Value()
+	var parts []string
+	if m.isTurnActive() {
+		label := m.stepStatus
+		if label == "" {
+			label = m.sessionStatus
+		}
+		parts = append(parts, m.sp.View()+" "+label)
+	}
+	activeBlocks := 0
+	pastedLines := 0
+	for _, b := range m.pastedBlocks {
+		if strings.Contains(val, b.token) {
+			activeBlocks++
+			pastedLines += b.lines
+		}
+	}
+	taLines := m.ta.LineCount()
+	if activeBlocks > 0 {
+		parts = append(parts, fmt.Sprintf("Pasted %d block(s) · %d lines · Enter to send", activeBlocks, pastedLines))
+	} else if taLines > 1 {
+		parts = append(parts, fmt.Sprintf("%d lines · Enter to send · Shift+Enter/Alt+Enter for newline", taLines))
+	}
+	return strings.Join(parts, "  ·  ")
+}
+
 func (m *Model) resizeLayout() {
 	if m.width < 20 {
 		m.width = 20
@@ -1134,9 +1206,15 @@ func (m *Model) resizeLayout() {
 		m.height = 10
 	}
 
+	taHeight := m.desiredComposerTAHeight()
+	m.ta.SetHeight(taHeight)
+
 	headerH := 2
 	footerH := 1
-	composerH := 5 // 3-line textarea + rounded border
+	composerH := taHeight + 2 // textarea lines + rounded border
+	if m.composerMetaLine() != "" {
+		composerH++
+	}
 	modalH := 0
 	if len(m.pendingApprovals) > 0 {
 		modalH = 6
@@ -1196,6 +1274,7 @@ func (m Model) View() tea.View {
 	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, sections...))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
+	v.WindowTitle = "vask — " + m.workspaceBase
 	return v
 }
 
@@ -1307,11 +1386,57 @@ func (m Model) renderComposer() string {
 	if boxWidth < 20 {
 		boxWidth = 20
 	}
-	return m.theme.ComposerBox.Width(boxWidth).Render(m.ta.View())
+	body := m.ta.View()
+	if meta := m.composerMetaLine(); meta != "" {
+		body = m.theme.SystemNotice.Render(meta) + "\n" + body
+	}
+	return m.theme.ComposerBox.Width(boxWidth).Render(body)
+}
+
+func (m *Model) handlePaste(raw string) {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	if norm == "" {
+		return
+	}
+	lines := strings.Count(norm, "\n") + 1
+	runes := utf8.RuneCountInString(norm)
+	if lines >= 6 || runes >= 400 {
+		idx := len(m.pastedBlocks) + 1
+		tok := fmt.Sprintf("[Pasted #%d · %d lines · %s]", idx, lines, formatByteCount(len(norm)))
+		m.pastedBlocks = append(m.pastedBlocks, pastedBlock{
+			token:   tok,
+			content: norm,
+			lines:   lines,
+		})
+		m.ta.InsertString(tok)
+	} else {
+		m.ta.InsertString(norm)
+	}
+	m.refreshAtSuggestions()
+	m.resizeLayout()
+}
+
+func (m *Model) expandPastedBlocks(val string) string {
+	if len(m.pastedBlocks) == 0 {
+		return val
+	}
+	expanded := val
+	for _, b := range m.pastedBlocks {
+		expanded = strings.ReplaceAll(expanded, b.token, b.content)
+	}
+	return expanded
+}
+
+func formatByteCount(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	return fmt.Sprintf("%.1f KiB", float64(n)/1024.0)
 }
 
 func (m Model) renderFooter() string {
-	hint := "Enter: send  Tab: @file  Shift+Enter: newline  Esc: cancel  Ctrl+R: reasoning  Ctrl+D: detach  /help"
+	hint := "Enter: send  Tab: @file  Shift/Alt+Enter: newline  Esc: cancel  Ctrl+R: reasoning  Ctrl+D: detach  /help"
 	if m.showHelpOverlay {
 		hint = "Help overlay open — press Esc, Enter, q, or /help to close"
 	} else if !m.autoScroll {
@@ -1337,12 +1462,12 @@ func (m Model) renderHelpOverlay() string {
 		}
 	}
 	b.WriteString("\nKeybindings:\n")
-	b.WriteString("  Tab          Complete @file / @dir/ context mention in composer\n")
-	b.WriteString("  Enter        Submit prompt or slash command\n")
-	b.WriteString("  Shift+Enter  Insert newline (also Ctrl+J)\n")
-	b.WriteString("  Ctrl+R       Toggle collapsible reasoning blocks\n")
-	b.WriteString("  Esc          Cancel active turn (or close overlay)\n")
-	b.WriteString("  Ctrl+D       Detach cleanly without stopping daemon turn\n")
+	b.WriteString("  Tab            Complete @file / @dir/ context mention in composer\n")
+	b.WriteString("  Enter          Submit prompt or slash command\n")
+	b.WriteString("  Shift/Alt+Ent  Insert newline without submitting (also Ctrl+J)\n")
+	b.WriteString("  Ctrl+R         Toggle collapsible reasoning blocks\n")
+	b.WriteString("  Esc            Cancel active turn (or close overlay)\n")
+	b.WriteString("  Ctrl+D         Detach cleanly without stopping active daemon turn\n")
 
 	boxW := m.width - 2
 	if boxW < 24 {
@@ -1529,6 +1654,23 @@ func formatModelsNotice(res *ipc.ModelsListResult) string {
 		}
 	} else {
 		fmt.Fprintf(&b, "\nOllama (%s): unreachable (%s)", res.OllamaBaseURL, res.OllamaError)
+	}
+	if len(res.LocalEngines) > 0 {
+		b.WriteString("\nLocal Engines:")
+		for _, eng := range res.LocalEngines {
+			if eng.Reachable {
+				modelsDesc := "0 listed"
+				if len(eng.Models) > 0 {
+					modelsDesc = strings.Join(eng.Models, ", ")
+					if len(modelsDesc) > 80 {
+						modelsDesc = fmt.Sprintf("%d model(s): %s...", len(eng.Models), modelsDesc[:77])
+					}
+				}
+				fmt.Fprintf(&b, "\n  - %-10s (%s): reachable [%s]", eng.Name, eng.BaseURL, modelsDesc)
+			} else {
+				fmt.Fprintf(&b, "\n  - %-10s (%s): unreachable", eng.Name, eng.BaseURL)
+			}
+		}
 	}
 	if len(res.Profiles) > 0 {
 		b.WriteString("\nProfiles:")

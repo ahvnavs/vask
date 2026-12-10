@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,10 +42,11 @@ type commonOpts struct {
 
 func defaultCommonOpts() commonOpts {
 	return commonOpts{
-		OllamaBaseURL: os.Getenv("VASK_OLLAMA_BASE_URL"),
-		OpenAIBaseURL: os.Getenv("VASK_OPENAI_BASE_URL"),
-		GeminiBaseURL: os.Getenv("VASK_GEMINI_BASE_URL"),
-		setFlags:      make(map[string]bool),
+		AllowEnvFallback: config.HasAnyProviderEnvVar(),
+		OllamaBaseURL:    os.Getenv("VASK_OLLAMA_BASE_URL"),
+		OpenAIBaseURL:    os.Getenv("VASK_OPENAI_BASE_URL"),
+		GeminiBaseURL:    os.Getenv("VASK_GEMINI_BASE_URL"),
+		setFlags:         make(map[string]bool),
 	}
 }
 
@@ -234,7 +237,8 @@ func runCLI(args []string) int {
 				stdinText += "\n\n[stdin truncated at 256 KiB]"
 			}
 			return runHeadless(opts, headlessConfig{
-				Prompt:       stdinText,
+				Prompt:       "",
+				StdinData:    stdinText,
 				StdinLoaded:  true,
 				OutputFormat: *outputFormat,
 				SessionID:    *sessionID,
@@ -297,6 +301,29 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	}
 	if abs, err := filepath.Abs(wsRoot); err == nil {
 		wsRoot = abs
+	}
+
+	bootRes, _ := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+
+	var initialNotice string
+	if bootRes.Bootstrapped {
+		srcDesc := "local engine"
+		if bootRes.Detected.Source == "env" {
+			srcDesc = bootRes.Detected.EnvVar
+		}
+		initialNotice = fmt.Sprintf("First-run setup complete: configured %s (%s) from %s.", bootRes.Detected.Profile, bootRes.Detected.Model, srcDesc)
+		if bootRes.CommandsSeeded > 0 {
+			initialNotice += " Seeded starter commands: /review, /fix, /test, /commit, /explain."
+		}
+	}
+
+	if !bootRes.ConfigExists && !bootRes.Bootstrapped && !cfg.HasProvider && !cfg.HasModel && cfg.SessionID == "" {
+		if handled, exitCode := maybeRunFirstRunOnboarding(opts); handled {
+			if exitCode != 0 {
+				return exitCode
+			}
+			initialNotice = "Setup complete. Paste a task below or press /help to explore commands."
+		}
 	}
 
 	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
@@ -438,6 +465,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		InitialStatus:   attachRes.Status,
 		InitialLastSeq:  attachRes.LastSeq,
 		InitialPending:  attachRes.PendingApprovals,
+		InitialNotice:   initialNotice,
 	})
 
 	prog := tea.NewProgram(m)
@@ -515,49 +543,99 @@ func profileDefaultModel(profile string) string {
 	}
 }
 
+func maybeRunFirstRunOnboarding(opts commonOpts) (handled bool, exitCode int) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return false, 0
+	}
+
+	// If the user already stored a key in the encrypted vault via `vask auth set`, skip setup prompt.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, _, err := connectAndInit(ctx, opts, "vask-onboarding")
+	if err == nil {
+		st, serr := c.AuthStatus(ctx)
+		_ = c.Close()
+		cancel()
+		if serr == nil && len(st.ConfiguredProviders) > 0 {
+			return false, 0
+		}
+	} else {
+		cancel()
+	}
+
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Welcome to vask — a local-first, kernel-sandboxed AI coding agent.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "No provider API key or local inference engine (Ollama, LM Studio, llama.cpp, vLLM)")
+	fmt.Fprintln(os.Stderr, "was detected yet. Vask can set up a free-tier cloud preset (Groq or Google Gemini)")
+	fmt.Fprintln(os.Stderr, "or a local engine in ~10 seconds.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprint(os.Stderr, "Run quick setup now? [Y/n]: ")
+
+	reader := bufio.NewReader(os.Stdin)
+	line, rerr := reader.ReadString('\n')
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return true, 1
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans == "n" || ans == "no" {
+		fmt.Fprintln(os.Stderr)
+		fmt.Fprintln(os.Stderr, "To configure vask at any time:")
+		fmt.Fprintln(os.Stderr, "  1) Guided setup:     vask init")
+		fmt.Fprintln(os.Stderr, "  2) Cloud env key:    export GROQ_API_KEY=...  (or GEMINI_API_KEY=...)")
+		fmt.Fprintln(os.Stderr, "  3) Local inference:  ollama serve")
+		return true, 0
+	}
+
+	code := runInitCmd(opts, nil)
+	return true, code
+}
+
 func printRootUsage() {
-	fmt.Fprint(os.Stderr, `vask — local-first, sandboxed AI coding agent CLI & TUI
+	fmt.Fprint(os.Stderr, `vask — local-first, kernel-sandboxed AI coding agent
+
+Vask separates a Go control plane (vaskd) from an isolated Rust sandbox runner
+(vask-runner) so every file edit and command stays contained and auditable.
 
 Usage:
-  vask [flags]                         Launch interactive Bubble Tea v2 TUI
+  vask [flags]                         Launch interactive terminal workspace
   vask -p "<prompt>" [flags]           Run a single headless turn (reads piped stdin automatically)
-  vask run <command> [args...]         Run a custom markdown prompt from ~/.config/vask/commands/
-  vask index [flags]                   Build or query the local SQLite FTS5 workspace index
-  vask init [flags]                    Interactive setup wizard for cloud/local providers
-  vask bench [flags]                   Benchmark TTFT, tool round-trip latency, and tok/s
+  vask run <command> [args...]         Run a reusable markdown command (/review, /fix, /test, ...)
+  vask index [flags]                   Build or search the local SQLite FTS5 workspace index
+  vask init [flags]                    Configure a cloud or local provider in ~10 seconds
+  vask bench [flags]                   Measure TTFT, tool round-trip latency, and tok/s
   vask sessions [flags]                List persisted sessions
-  vask attach <session-id> [flags]     Attach TUI to an existing session
+  vask attach [session-id] [flags]     Attach TUI to an existing (or latest) session
   vask models [flags]                  List configured profiles and discovered local engines
   vask mcp <list|reload|test|inspect|trust>  Manage, inspect, and trust MCP servers
   vask pack <list|info|install>        Browse and install curated MCP + command packs
-  vask diff <session-id> [flags]       Show unified diff of session workspace edits
-  vask rewind <session-id> [flags]     Revert session workspace edits back N turns
+  vask diff [session-id] [flags]       Show unified diff of session workspace edits
+  vask rewind [session-id] [flags]     Revert session workspace edits back N turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
   vask agents [--session <id>]         List durable background subagents
-  vask schedule <add|list|enable|disable|delete|run>  Manage scheduled jobs
-  vask win-bridge <status|install>     Inspect or install WSL2 Windows GUI MCP bridge
+  vask schedule <add|list|enable|disable|delete|run>  Manage persistent SQLite cron jobs
+  vask win-bridge <status|install>     Inspect or install the WSL2 Windows GUI MCP bridge
   vask doctor [flags]                  Check daemon, sandbox, provider, and MCP health
-  vask web [flags]                     Ensure Web UI is running and print login URL
-  vask acp [flags]                     Run stdio Agent Client Protocol (ACP) bridge
-  vask auth <set|status|lock|unlock>   Manage encrypted provider secrets
+  vask web [flags]                     Start the localhost Web UI and print a one-time login link
+  vask acp [flags]                     Run the stdio Agent Client Protocol (ACP) bridge
+  vask auth <set|status|lock|unlock>   Manage encrypted provider credentials
 
 Common Flags:
   --socket <path>             vaskd Unix domain socket path
-  --ollama-base-url <url>     Base URL for local Ollama model discovery/API
-  --openai-base-url <url>     Base URL for OpenAI-compatible provider
-  --gemini-base-url <url>     Base URL for native Gemini provider
-  --provider <name>           Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only)
+  --ollama-base-url <url>     Base URL for local Ollama discovery and inference
+  --openai-base-url <url>     Base URL for an OpenAI-compatible provider
+  --gemini-base-url <url>     Base URL for the native Google Gemini API
+  --provider <name>           Provider or profile (groq|gemini|openrouter|openai|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only)
   --model <name>              Model name override
   --mode <mode>               Agent mode: code|plan|architect|ask (default: code)
-  --approval <ask|auto>       Approval policy (default: ask)
+  --approval <ask|auto>       Approval policy (default: ask; Elevated actions always prompt)
   --with-mcp                  Attach configured MCP tool schemas on every turn
   --tool-scope <mode>         Tool schema scope: core_tools_first|core|all
   --session <id>              Attach to an existing session ID
   --after-seq <N>             Replay events after sequence number N
   --output-format <fmt>       Headless output format: text|json|ndjson
   --quiet                     Suppress progress messages on stderr in text mode
-  --no-autostart              Fail if vaskd is not already running
-  --allow-degraded-sandbox    Allow degraded sandbox when Landlock/seccomp is absent
+  --no-autostart              Fail instead of auto-starting vaskd
+  --allow-degraded-sandbox    Allow degraded execution when kernel Landlock/seccomp is absent
   --version                   Print version and exit
   --health                    Print health status and exit
 `)

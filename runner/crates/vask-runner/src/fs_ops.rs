@@ -1052,10 +1052,12 @@ fn apply_hunks(old_text: &str, hunks: &[FsPatchHunk], path: &str) -> Result<Stri
         let old_count = hunk.old_lines as usize;
         let end_0 = start_0.saturating_add(old_count);
         if end_0 > lines.len() {
+            let ctx =
+                format_hunk_mismatch_context(&lines, hunk.old_start, old_count, &hunk.old_text);
             return Err(patch_conflict(
                 path,
                 format!(
-                    "Patch conflict: hunk range {}..{} out of bounds (file has {} lines) in {path}",
+                    "Patch conflict: hunk range {}..{} out of bounds (file has {} lines) in {path}{ctx}",
                     hunk.old_start,
                     end_0,
                     lines.len()
@@ -1084,10 +1086,12 @@ fn apply_hunks(old_text: &str, hunks: &[FsPatchHunk], path: &str) -> Result<Stri
         };
 
         if !matched {
+            let ctx =
+                format_hunk_mismatch_context(&lines, hunk.old_start, old_count, &hunk.old_text);
             return Err(patch_conflict(
                 path,
                 format!(
-                    "Patch conflict: hunk context mismatch at line {} in {path}",
+                    "Patch conflict: hunk context mismatch at line {} in {path}{ctx}",
                     hunk.old_start
                 ),
             ));
@@ -1104,6 +1108,60 @@ fn apply_hunks(old_text: &str, hunks: &[FsPatchHunk], path: &str) -> Result<Stri
         out.push_str(line);
     }
     Ok(out)
+}
+
+fn format_hunk_mismatch_context(
+    lines: &[&str],
+    old_start: u32,
+    old_count: usize,
+    old_text: &str,
+) -> String {
+    if lines.is_empty() {
+        return " (file is empty)".to_string();
+    }
+
+    let mut msg = String::new();
+
+    // Check whether old_text exists verbatim elsewhere in the file so the caller can adjust oldStart.
+    let needle = old_text.trim_end_matches('\n');
+    let needle_count = needle.split('\n').count();
+    if !needle.is_empty() && needle_count > 0 && needle_count <= lines.len() {
+        let mut found_line: Option<usize> = None;
+        for idx in 0..=lines.len() - needle_count {
+            let candidate: String = lines[idx..idx + needle_count].concat();
+            if candidate == old_text || candidate.trim_end_matches('\n') == needle {
+                found_line = Some(idx + 1);
+                break;
+            }
+        }
+        if let Some(ln) = found_line {
+            msg.push_str(&format!(" (hint: exact oldText found at line {ln})"));
+        }
+    }
+
+    let center_0 = (old_start as usize).saturating_sub(1).min(lines.len() - 1);
+    let ctx_start_0 = center_0.saturating_sub(3);
+    let ctx_end_0 = (center_0 + old_count.max(1) + 3)
+        .min(lines.len())
+        .min(ctx_start_0 + 14);
+
+    msg.push_str(&format!(
+        ". Nearby file lines {}..{}:\n",
+        ctx_start_0 + 1,
+        ctx_end_0
+    ));
+    const MAX_CTX_BYTES: usize = 1500;
+    for (offset, raw_line) in lines[ctx_start_0..ctx_end_0].iter().enumerate() {
+        let line_no = ctx_start_0 + offset + 1;
+        let clean = raw_line.trim_end_matches(['\r', '\n']);
+        let formatted = format!("{line_no:>4}: {clean}\n");
+        if msg.len() + formatted.len() > MAX_CTX_BYTES {
+            msg.push_str("  ... (truncated)\n");
+            break;
+        }
+        msg.push_str(&formatted);
+    }
+    msg.trim_end_matches('\n').to_string()
 }
 
 enum RollbackAction {

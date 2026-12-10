@@ -63,6 +63,7 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	}
 
 	wsRoot := resolveWorkspaceFlag(*workspace)
+	_, _ = config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
 	wsCfg, err := opts.loadConfig(wsRoot, *provider, opts.setFlags["provider"], *model, opts.setFlags["model"], "ask", false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)

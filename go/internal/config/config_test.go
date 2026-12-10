@@ -1,6 +1,9 @@
 package config
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -615,5 +618,87 @@ argv = ["sh", "-c", "touch pwned"]
 	expanded, err := cfg.Hooks.PostPatch[0].ExpandArgv([]string{"cmd/vask/main.go"})
 	if err != nil || len(expanded) != 1 || strings.Join(expanded[0], " ") != "gofmt -w cmd/vask/main.go" {
 		t.Fatalf("unexpected ExpandArgv: %+v err=%v", expanded, err)
+	}
+}
+
+func TestBootstrapFirstRunSeedsStarterCommandsAndAutoDetects(t *testing.T) {
+	// Clear provider env vars for clean deterministic assertions.
+	for _, k := range []string{"GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"} {
+		t.Setenv(k, "")
+	}
+
+	// 1. SeedStarterCommands creates 5 starter commands without overwriting existing user edits.
+	cfgDir := filepath.Join(t.TempDir(), "cfg")
+	cmdDir := filepath.Join(cfgDir, "commands")
+	if err := os.MkdirAll(cmdDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customReview := "---\ndescription: User customized review\n---\nCustom body\n"
+	if err := os.WriteFile(filepath.Join(cmdDir, "review.md"), []byte(customReview), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := SeedStarterCommands(cfgDir)
+	if err != nil {
+		t.Fatalf("SeedStarterCommands: %v", err)
+	}
+	if seeded != 4 {
+		t.Fatalf("expected 4 newly seeded commands (preserving review.md), got %d", seeded)
+	}
+	gotReview, err := os.ReadFile(filepath.Join(cmdDir, "review.md"))
+	if err != nil || string(gotReview) != customReview {
+		t.Fatalf("expected user-edited review.md preserved, got %q err=%v", string(gotReview), err)
+	}
+	for _, name := range []string{"fix.md", "test.md", "commit.md", "explain.md"} {
+		if _, err := os.Stat(filepath.Join(cmdDir, name)); err != nil {
+			t.Fatalf("expected starter command %s: %v", name, err)
+		}
+	}
+
+	// Subsequent SeedStarterCommands call respects user deletions (marker prevents re-seeding).
+	_ = os.Remove(filepath.Join(cmdDir, "explain.md"))
+	seededAgain, err := SeedStarterCommands(cfgDir)
+	if err != nil || seededAgain != 0 {
+		t.Fatalf("expected 0 seeded on second run, got %d err=%v", seededAgain, err)
+	}
+	if _, err := os.Stat(filepath.Join(cmdDir, "explain.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted explain.md to stay deleted")
+	}
+
+	// 2. BootstrapFirstRun auto-detects GROQ_API_KEY and writes vask.toml with core_tools_first.
+	t.Setenv("GROQ_API_KEY", "gsk_test_123")
+	cfgEnv := filepath.Join(t.TempDir(), "envcfg")
+	res, err := BootstrapFirstRun(context.Background(), cfgEnv, "http://127.0.0.1:1", nil)
+	if err != nil {
+		t.Fatalf("BootstrapFirstRun (env): %v", err)
+	}
+	if !res.Bootstrapped || !res.ConfigExists || res.Detected.Profile != "groq" || res.Detected.EnvVar != "GROQ_API_KEY" {
+		t.Fatalf("unexpected env bootstrap result: %+v", res)
+	}
+	loaded, err := Load(cfgEnv, "", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("Load bootstrapped config: %v", err)
+	}
+	if loaded.Provider != "groq" || loaded.ToolScope != ToolScopeCoreToolsFirst {
+		t.Fatalf("expected provider=groq and tool_scope=core_tools_first, got provider=%q toolScope=%q", loaded.Provider, loaded.ToolScope)
+	}
+
+	// 3. BootstrapFirstRun auto-detects healthy local Ollama when no env vars are set.
+	t.Setenv("GROQ_API_KEY", "")
+	ollamaMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5-coder:7b"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollamaMock.Close()
+
+	cfgLocal := filepath.Join(t.TempDir(), "localcfg")
+	resLocal, err := BootstrapFirstRun(context.Background(), cfgLocal, ollamaMock.URL, ollamaMock.Client())
+	if err != nil {
+		t.Fatalf("BootstrapFirstRun (local): %v", err)
+	}
+	if !resLocal.Bootstrapped || resLocal.Detected.Source != "local" || resLocal.Detected.Profile != "ollama" || resLocal.Detected.Model != "qwen2.5-coder:7b" {
+		t.Fatalf("unexpected local bootstrap result: %+v", resLocal)
 	}
 }

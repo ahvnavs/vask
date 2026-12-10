@@ -33,7 +33,7 @@
         <div class="brand-row">
           <span class="brand-dot"></span>
           <span class="brand-name">vask</span>
-          <span id="daemon-version" class="badge badge-muted">v0.3</span>
+          <span id="daemon-version" class="badge badge-muted">v0.6.0</span>
         </div>
         <button id="refresh-sessions-btn" class="btn btn-ghost btn-sm" title="Refresh sessions">Refresh</button>
       </div>
@@ -79,7 +79,10 @@
       </header>
 
       <div id="transcript" class="transcript">
-        <div class="empty-state muted">Select or create a session to begin.</div>
+        <div class="empty-state muted">
+          <strong>Vask isolates every edit and command inside a kernel sandbox.</strong><br>
+          Select an existing session on the left, or create a new session to inspect files, apply atomic patches, and review diffs.
+        </div>
       </div>
 
       <section id="approval-banner" class="approval-banner hidden" aria-live="polite">
@@ -93,12 +96,12 @@
           <button id="approve-once-btn" class="btn btn-primary btn-sm">Allow once</button>
           <button id="approve-session-btn" class="btn btn-secondary btn-sm">Allow session</button>
           <button id="deny-btn" class="btn btn-danger btn-sm">Deny</button>
-          <span id="tier2-note" class="muted hidden">Session grant disabled on Tier 2</span>
+          <span id="tier2-note" class="muted hidden">Session grant disabled on Elevated actions (Tier 2)</span>
         </div>
       </section>
 
       <form id="composer-form" class="composer">
-        <textarea id="prompt-input" rows="3" placeholder="Ask vask... Use @file or @dir/ for context (Enter to send, Shift+Enter for newline)"></textarea>
+        <textarea id="prompt-input" rows="3" placeholder="Describe a task or paste a spec... Use @file or @dir/ for context (Enter: send, Shift+Enter/Alt+Enter: newline)"></textarea>
         <div class="composer-actions">
           <select id="mode-select" title="Agent mode">
             <option value="code">mode: code</option>

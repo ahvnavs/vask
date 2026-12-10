@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/store"
@@ -404,7 +405,12 @@ func (d *Daemon) sessionRewind(ctx context.Context, params ipc.SessionRewindPara
 		}
 	}
 
-	if err := d.store.MarkTurnFileSnapshotsRewound(ctx, params.SessionID, rewoundTurnIDs); err != nil {
+	// Once FSPatch succeeds on disk, persist snapshot state and rewind event on a detached
+	// bounded context so client timeouts cannot create disk/DB split-brain.
+	persistCtx, persistCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer persistCancel()
+
+	if err := d.store.MarkTurnFileSnapshotsRewound(persistCtx, params.SessionID, rewoundTurnIDs); err != nil {
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
@@ -416,13 +422,13 @@ func (d *Daemon) sessionRewind(ctx context.Context, params ipc.SessionRewindPara
 		DeletedFiles:  deletedFiles,
 	}
 	if actor != nil {
-		_, err = actor.emitEvent(ctx, store.AppendEventInput{
+		_, err = actor.emitEvent(persistCtx, store.AppendEventInput{
 			SessionID: params.SessionID,
 			Type:      "session.rewound",
 			Payload:   evPayload,
 		})
 	} else {
-		_, err = d.store.AppendEvent(ctx, store.AppendEventInput{
+		_, err = d.store.AppendEvent(persistCtx, store.AppendEventInput{
 			SessionID: params.SessionID,
 			Type:      "session.rewound",
 			Payload:   evPayload,

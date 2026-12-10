@@ -216,6 +216,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 		fmt.Fprintf(os.Stderr, "failed to save config: %v\n", err)
 		return 1
 	}
+	_, _ = config.SeedStarterCommands(cfgDir)
 
 	res := initResult{
 		ConfigPath:   tomlPath,
@@ -276,7 +277,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 		fmt.Fprintf(os.Stderr, "  Health:   failed (%s)\n", res.HealthError)
 		return 1
 	}
-	fmt.Println("\nNext: run `vask` to start interactive TUI or `vask bench` to benchmark latency.")
+	fmt.Println("\nNext: run `vask` to launch the interactive workspace, `vask run --list` to view starter commands, or `vask bench` to measure latency.")
 	return 0
 }
 

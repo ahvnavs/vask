@@ -92,6 +92,10 @@ func updateInitTOML(existing, profile, model, baseURL, approval string) string {
 		topPart = upsertTopLevelKey(topPart, "model", strconv.Quote(model))
 	}
 	topPart = upsertTopLevelKey(topPart, "approval_mode", strconv.Quote(approval))
+	if strings.TrimSpace(norm) == "" {
+		topPart = upsertTopLevelKey(topPart, "tool_scope", strconv.Quote(DefaultToolScope))
+		topPart = upsertTopLevelKey(topPart, "expose_mcp_tools", strconv.Quote(DefaultExposeMCPTools))
+	}
 	if profile == "ollama" && baseURL != "" {
 		topPart = upsertTopLevelKey(topPart, "ollama_base_url", strconv.Quote(llm.NormalizeOllamaBaseURL(baseURL)))
 	}

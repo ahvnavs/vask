@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/store"
 )
 
@@ -529,5 +530,77 @@ func TestPreviousTurnToolUsageAndGreetingCacheStability(t *testing.T) {
 	}, nil)
 	if len(sel.Tools) != 6 {
 		t.Fatalf("expected 6 core tools retained on mid-session greeting, got %d", len(sel.Tools))
+	}
+}
+
+func TestTurnLoopGuardAndMidTurnCompaction(t *testing.T) {
+	// 1. Verify turnLoopGuard blocks identical repeated failing calls after 2 failures.
+	g := newTurnLoopGuard()
+	call := classifiedToolCall{
+		tc:       llm.ToolCall{ID: "c1", Name: "fs_patch"},
+		safeArgs: json.RawMessage(`{"operations": [{"op":"replace","path":"a.go"}]}`),
+	}
+	if blocked, _ := g.check(call); blocked {
+		t.Fatal("first call should not be blocked")
+	}
+	g.record(call, false)
+	if blocked, _ := g.check(call); blocked {
+		t.Fatal("second call should not be blocked")
+	}
+	g.record(call, false)
+	blocked, reason := g.check(call)
+	if !blocked || !strings.Contains(reason, "Doom-loop guard") {
+		t.Fatalf("expected 3rd identical failing call to be blocked by doom-loop guard, got blocked=%v reason=%q", blocked, reason)
+	}
+
+	// 2. Verify compactInTurnMessages preserves head user prompt, recent 6 messages, and tool pairing.
+	bigOut := json.RawMessage(fmt.Sprintf(`{"content":%q}`, strings.Repeat("x", 2000)))
+	msgs := []llm.Message{
+		llm.TextMessage(llm.RoleSystem, "sys"),
+		llm.TextMessage(llm.RoleUser, "initial prompt"),
+	}
+	for i := 0; i < 6; i++ {
+		cid := fmt.Sprintf("call_%d", i)
+		msgs = append(msgs,
+			llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{{Kind: llm.PartToolCall, ToolCall: &llm.ToolCall{ID: cid, Name: "fs_read"}}}},
+			llm.Message{Role: llm.RoleToolResult, Parts: []llm.Part{{Kind: llm.PartToolResult, ToolResult: &llm.ToolResult{CallID: cid, Name: "fs_read", Content: bigOut}}}},
+		)
+	}
+	compacted, changed := compactInTurnMessages(msgs, 500)
+	if !changed {
+		t.Fatal("expected mid-turn compaction to trigger")
+	}
+	if len(compacted) != len(msgs) {
+		t.Fatalf("expected message count preserved (%d vs %d)", len(compacted), len(msgs))
+	}
+	// Earlier tool result (index 3) should be compacted, while tail (last 6 messages) stays verbatim.
+	if !strings.Contains(string(compacted[3].Parts[0].ToolResult.Content), `"compacted":true`) {
+		t.Fatalf("expected middle tool result compacted, got %s", string(compacted[3].Parts[0].ToolResult.Content))
+	}
+	lastIdx := len(compacted) - 1
+	if string(compacted[lastIdx].Parts[0].ToolResult.Content) != string(bigOut) {
+		t.Fatalf("expected recent tail tool result preserved verbatim")
+	}
+
+	// 3. Verify consecutiveBlocked is not cleared inside record() by a companion tool call.
+	g.consecutiveBlocked = 2
+	g.record(classifiedToolCall{tc: llm.ToolCall{ID: "c2", Name: "fs_list"}, safeArgs: json.RawMessage(`{"path":"."}`)}, true)
+	if g.consecutiveBlocked != 2 {
+		t.Fatalf("expected consecutiveBlocked to stay 2 across companion call, got %d", g.consecutiveBlocked)
+	}
+
+	// 4. Verify compactInTurnMessages stops once messages fit under maxTokens.
+	beforeAll := estimateMessagesTokens(msgs)
+	targetBudget := beforeAll - 200
+	partialCompacted, partialChanged := compactInTurnMessages(msgs, targetBudget)
+	if !partialChanged {
+		t.Fatal("expected partial mid-turn compaction to trigger")
+	}
+	if estimateMessagesTokens(partialCompacted) > targetBudget {
+		t.Fatalf("expected compacted tokens <= %d, got %d", targetBudget, estimateMessagesTokens(partialCompacted))
+	}
+	// Last middle tool result (index 7) should remain uncompacted since compacting index 3 already brought total under budget.
+	if strings.Contains(string(partialCompacted[7].Parts[0].ToolResult.Content), `"compacted":true`) {
+		t.Fatalf("expected compactInTurnMessages to stop once under budget, but index 7 was compacted")
 	}
 }

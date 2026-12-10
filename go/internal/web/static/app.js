@@ -141,7 +141,7 @@
       apiFetch("/api/models", { method: "GET" }).catch(() => null),
     ]);
     state.status = status;
-    el.daemonVersion.textContent = "v" + (status.daemonVersion || "0.3");
+    el.daemonVersion.textContent = "v" + (status.daemonVersion || "0.6.0");
     if (status.defaultWorkspace && !el.newWsInput.value) {
       el.newWsInput.value = status.defaultWorkspace;
     }
@@ -403,6 +403,7 @@
               tool: p.tool || "tool",
               tier: p.tier ?? 0,
               args: p.args ? JSON.stringify(p.args) : "",
+              diffPreview: extractPatchDiffPreview(p.tool, p.args),
               status: "proposed",
               output: "",
               summary: "",
@@ -626,7 +627,7 @@
     if (state.entries.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state muted";
-      empty.textContent = "Session ready. Submit a prompt below.";
+      empty.textContent = "Session ready. Paste a prompt or task below, or use @file for workspace context.";
       el.transcript.appendChild(empty);
       return;
     }
@@ -684,6 +685,20 @@
         hdr.appendChild(title);
         hdr.appendChild(meta);
         card.appendChild(hdr);
+
+        if (Array.isArray(tc.diffPreview) && tc.diffPreview.length > 0) {
+          const diffEl = document.createElement("div");
+          diffEl.className = "diff-block";
+          for (const line of tc.diffPreview) {
+            const row = document.createElement("div");
+            if (line.startsWith("+") && !line.startsWith("+++")) row.className = "diff-add";
+            else if (line.startsWith("-") && !line.startsWith("---")) row.className = "diff-del";
+            else if (line.startsWith("@@")) row.className = "diff-hunk";
+            row.textContent = line;
+            diffEl.appendChild(row);
+          }
+          card.appendChild(diffEl);
+        }
 
         if (tc.output) {
           const pre = document.createElement("pre");
@@ -1105,8 +1120,39 @@
     }
   });
 
+  function extractPatchDiffPreview(tool, args) {
+    if (tool !== "fs_patch" || !args || !Array.isArray(args.operations)) return [];
+    const out = [];
+    const maxLines = 16;
+    const add = (line) => {
+      if (out.length < maxLines) out.push(line);
+    };
+    for (const op of args.operations) {
+      if (out.length >= maxLines) break;
+      if (op.op === "create") {
+        add(`+++ b/${op.path} (new file)`);
+        if (typeof op.content === "string") {
+          for (const l of op.content.replace(/\n$/, "").split("\n")) add("+" + l);
+        }
+      } else if (op.op === "replace") {
+        add(`--- a/${op.path}`);
+        add(`+++ b/${op.path}`);
+        for (const h of op.hunks || []) {
+          add(`@@ -${h.oldStart || 1},${h.oldLines || 0} @@`);
+          if (h.oldText) for (const l of h.oldText.replace(/\n$/, "").split("\n")) add("-" + l);
+          if (h.newText) for (const l of h.newText.replace(/\n$/, "").split("\n")) add("+" + l);
+        }
+      } else if (op.op === "delete") {
+        add(`--- a/${op.path} (deleted)`);
+      } else if (op.op === "rename") {
+        add(`rename ${op.path} -> ${op.newPath || ""}`);
+      }
+    }
+    return out;
+  }
+
   el.promptInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       el.composerForm.requestSubmit();
     }

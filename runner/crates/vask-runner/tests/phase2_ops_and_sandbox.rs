@@ -1051,3 +1051,91 @@ fn nested_git_patch_and_exec_cwd_inside_git_are_denied() {
         );
     }
 }
+
+#[test]
+fn fs_patch_mismatch_includes_nearby_lines_and_relocated_line_hint() {
+    let tw = TempWorkspace::new("patch-hint");
+    fs::write(
+        tw.ws.join("sample.txt"),
+        "alpha\nbeta\ngamma\ntarget_line\ndelta\nepsilon\n",
+    )
+    .unwrap();
+
+    let resps = run_session(vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(2),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_mismatch_hint".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Replace {
+                        path: "sample.txt".to_string(),
+                        expected_sha256: None,
+                        hunks: vec![FsPatchHunk {
+                            old_start: 2,
+                            old_lines: 1,
+                            old_text: "target_line".to_string(),
+                            new_text: "updated_line".to_string(),
+                        }],
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ]);
+
+    assert_eq!(resps.len(), 2);
+    let err = resps[1].error.as_ref().expect("expected patch conflict");
+    assert_eq!(err.code, CODE_PATCH_CONFLICT);
+    assert!(
+        err.message.contains("hint: exact oldText found at line 4"),
+        "expected relocated line hint, got: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("2: beta") && err.message.contains("4: target_line"),
+        "expected nearby numbered context lines, got: {}",
+        err.message
+    );
+
+    // Multi-line old_text with mismatched old_lines still locates the exact line.
+    let resps_multi = run_session(vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(2),
+            "fs.patch",
+            Some(
+                serde_json::to_value(FsPatchParams {
+                    call_id: "c_mismatch_multiline".to_string(),
+                    dry_run: false,
+                    operations: vec![FsPatchOperation::Replace {
+                        path: "sample.txt".to_string(),
+                        expected_sha256: None,
+                        hunks: vec![FsPatchHunk {
+                            old_start: 1,
+                            old_lines: 1,
+                            old_text: "target_line\ndelta".to_string(),
+                            new_text: "updated_a\nupdated_b".to_string(),
+                        }],
+                    }],
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+    ]);
+    let err_multi = resps_multi[1]
+        .error
+        .as_ref()
+        .expect("expected patch conflict");
+    assert!(
+        err_multi
+            .message
+            .contains("hint: exact oldText found at line 4"),
+        "expected relocated multi-line hint even when oldLines=1, got: {}",
+        err_multi.message
+    );
+}

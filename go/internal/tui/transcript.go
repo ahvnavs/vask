@@ -35,6 +35,7 @@ type toolCardState struct {
 	Tool           string
 	Tier           int
 	ArgsSummary    string
+	DiffPreview    []string
 	SandboxProfile string
 	Status         string // "proposed", "running", "completed", "failed", "denied"
 	ExitCode       *int
@@ -231,6 +232,7 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 					Tool:        p.Tool,
 					Tier:        p.Tier,
 					ArgsSummary: summarizeToolArgs(p.Tool, p.Args),
+					DiffPreview: extractPatchDiffPreview(p.Tool, p.Args),
 					Status:      "proposed",
 				}
 				t.toolsByCallID[p.CallID] = tc
@@ -239,6 +241,8 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 					TurnID: ev.TurnID,
 					Tool:   tc,
 				})
+			} else if len(tc.DiffPreview) == 0 {
+				tc.DiffPreview = extractPatchDiffPreview(p.Tool, p.Args)
 			}
 		}
 
@@ -292,12 +296,13 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 
 	case "tool.completed":
 		var p struct {
-			CallID     string `json:"callId"`
-			Tool       string `json:"tool"`
-			OK         bool   `json:"ok"`
-			ExitCode   *int   `json:"exitCode"`
-			DurationMs int64  `json:"durationMs"`
-			Summary    string `json:"summary"`
+			CallID     string          `json:"callId"`
+			Tool       string          `json:"tool"`
+			OK         bool            `json:"ok"`
+			ExitCode   *int            `json:"exitCode"`
+			DurationMs int64           `json:"durationMs"`
+			Summary    string          `json:"summary"`
+			Output     json.RawMessage `json:"output"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil && p.CallID != "" {
 			tc := t.toolsByCallID[p.CallID]
@@ -316,6 +321,15 @@ func (t *transcript) applyEvent(ev ipc.EventEmittedParams) {
 			tc.ExitCode = p.ExitCode
 			tc.DurationMs = p.DurationMs
 			tc.Summary = p.Summary
+			if !p.OK && tc.Output.Len() == 0 && len(p.Output) > 0 {
+				var errPayload struct {
+					Error string `json:"error"`
+				}
+				if json.Unmarshal(p.Output, &errPayload) == nil && strings.TrimSpace(errPayload.Error) != "" &&
+					strings.TrimSpace(errPayload.Error) != strings.TrimSpace(p.Summary) {
+					appendBoundedOutput(tc, errPayload.Error)
+				}
+			}
 			switch {
 			case p.OK:
 				tc.Status = "completed"
@@ -631,7 +645,7 @@ func summarizeToolArgs(tool string, raw json.RawMessage) string {
 
 func (t *transcript) render(theme Theme, width int, showReasoning bool) string {
 	if len(t.entries) == 0 {
-		return theme.SystemNotice.Render("Ready. Type a prompt and press Enter, or /help for commands.")
+		return theme.SystemNotice.Render("Vask is ready. Paste a task or prompt below and press Enter, or type /help for commands.")
 	}
 	if width < 20 {
 		width = 20
@@ -774,6 +788,27 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 	var lines []string
 	lines = append(lines, header)
 
+	if len(tc.DiffPreview) > 0 {
+		innerW := width - 4
+		if innerW < 16 {
+			innerW = 16
+		}
+		for _, dl := range tc.DiffPreview {
+			switch {
+			case strings.HasPrefix(dl, "--- "), strings.HasPrefix(dl, "+++ "):
+				lines = append(lines, theme.DiffHeader.Render(dl))
+			case strings.HasPrefix(dl, "@@"):
+				lines = append(lines, theme.DiffHunk.Render(dl))
+			case strings.HasPrefix(dl, "+"):
+				lines = append(lines, theme.DiffAdd.Width(innerW).Render(dl))
+			case strings.HasPrefix(dl, "-"):
+				lines = append(lines, theme.DiffDel.Width(innerW).Render(dl))
+			default:
+				lines = append(lines, theme.DiffContext.Render(dl))
+			}
+		}
+	}
+
 	if out := strings.TrimRight(tc.Output.String(), "\n"); out != "" {
 		lines = append(lines, theme.ToolOutput.Render(out))
 		if tc.OutputTrimmed {
@@ -803,4 +838,95 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:14]
+}
+
+func extractPatchDiffPreview(tool string, raw json.RawMessage) []string {
+	if tool != "fs_patch" || len(raw) == 0 {
+		return nil
+	}
+	var args struct {
+		DryRun     bool `json:"dryRun"`
+		Operations []struct {
+			Op      string  `json:"op"`
+			Path    string  `json:"path"`
+			NewPath *string `json:"newPath"`
+			Content *string `json:"content"`
+			Hunks   []struct {
+				OldStart int    `json:"oldStart"`
+				OldLines int    `json:"oldLines"`
+				OldText  string `json:"oldText"`
+				NewText  string `json:"newText"`
+			} `json:"hunks"`
+		} `json:"operations"`
+	}
+	if json.Unmarshal(raw, &args) != nil || len(args.Operations) == 0 {
+		return nil
+	}
+
+	const maxLines = 16
+	var out []string
+	addLine := func(s string) bool {
+		if len(out) >= maxLines {
+			return false
+		}
+		if len(s) > 160 {
+			s = truncateUTF8Bytes(s, 157) + "..."
+		}
+		out = append(out, s)
+		return true
+	}
+
+	for _, op := range args.Operations {
+		if len(out) >= maxLines {
+			break
+		}
+		switch op.Op {
+		case "create":
+			if !addLine("+++ b/" + op.Path + " (new file)") {
+				break
+			}
+			if op.Content != nil {
+				for _, l := range strings.Split(strings.TrimRight(*op.Content, "\n"), "\n") {
+					if !addLine("+" + l) {
+						break
+					}
+				}
+			}
+		case "replace":
+			if !addLine("--- a/" + op.Path) || !addLine("+++ b/"+op.Path) {
+				break
+			}
+			for _, h := range op.Hunks {
+				if !addLine(fmt.Sprintf("@@ -%d,%d @@", h.OldStart, h.OldLines)) {
+					break
+				}
+				if h.OldText != "" {
+					for _, l := range strings.Split(strings.TrimRight(h.OldText, "\n"), "\n") {
+						if !addLine("-" + l) {
+							break
+						}
+					}
+				}
+				if h.NewText != "" {
+					for _, l := range strings.Split(strings.TrimRight(h.NewText, "\n"), "\n") {
+						if !addLine("+" + l) {
+							break
+						}
+					}
+				}
+			}
+		case "delete":
+			_ = addLine("--- a/" + op.Path + " (deleted)")
+		case "rename":
+			dst := ""
+			if op.NewPath != nil {
+				dst = *op.NewPath
+			}
+			_ = addLine(fmt.Sprintf("rename %s -> %s", op.Path, dst))
+		}
+	}
+	if len(out) >= maxLines {
+		out[maxLines-1] = "... (diff preview truncated; run /diff for full diff)"
+	}
+	return out
 }

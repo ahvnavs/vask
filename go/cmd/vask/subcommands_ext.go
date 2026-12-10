@@ -19,6 +19,7 @@ import (
 
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/commands"
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/packs"
 )
@@ -61,6 +62,7 @@ func runRunCmd(opts commonOpts, args []string) int {
 
 	wsRoot := resolveWorkspaceFlag("")
 	cfgDir := opts.resolvedConfigDir()
+	_, _ = config.SeedStarterCommands(cfgDir)
 
 	if *listOnly {
 		list, warnings := commands.Discover(cfgDir, wsRoot)
@@ -487,8 +489,9 @@ func runInteractiveMCPInspector(c *client.Client, ws string, srv *ipc.MCPServerI
 				continue
 			}
 			rawArgStr := "{}"
-			if idx := strings.Index(line, fields[1]); idx >= 0 {
-				rest := strings.TrimSpace(line[idx+len(fields[1]):])
+			afterCmd := strings.Index(line, fields[0]) + len(fields[0])
+			if relIdx := strings.Index(line[afterCmd:], fields[1]); relIdx >= 0 {
+				rest := strings.TrimSpace(line[afterCmd+relIdx+len(fields[1]):])
 				if rest != "" {
 					rawArgStr = rest
 				}
@@ -534,8 +537,11 @@ func resolveInspectorTool(tools []ipc.MCPToolInfo, selector string) *ipc.MCPTool
 }
 
 func runPackCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask pack <list|info|install> [pack] [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]

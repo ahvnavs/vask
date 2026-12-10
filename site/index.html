@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>vask — Clean-Room, Sandboxed AI Coding Agent Platform</title>
-  <meta name="description" content="Local-first AI coding agent built with a zero-CGo Go control plane (vaskd + vask) and a Rust Linux Landlock + seccomp-bpf sandbox runner (vask-runner).">
+  <title>vask — Local-First, Kernel-Sandboxed AI Coding Agent</title>
+  <meta name="description" content="Vask separates a zero-CGo Go control daemon (vaskd) from an OS-enforced Rust sandbox runner (vask-runner) for fast, auditable coding workflows across cloud and local LLMs.">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -16,7 +16,8 @@
         <span class="version-pill">v0.6.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#features">Features</a>
+        <a href="#watch-vask">Workflows</a>
+        <a href="#features">Capabilities</a>
         <a href="#architecture">Architecture</a>
         <a href="#config-generator">Config</a>
         <a href="docs.html">Documentation</a>
@@ -31,24 +32,25 @@
       <div class="container hero-grid">
         <div>
           <div class="hero-badges">
-            <span class="pill pill-cyan">v0.6.0 · Zero-CGo Go + Rust 2024</span>
+            <span class="pill pill-cyan">Zero-CGo Go + Rust 2024</span>
             <span class="pill pill-emerald">Landlock + seccomp-bpf</span>
             <span class="pill">MIT Licensed</span>
           </div>
           <h1>
-            Deterministic Agent Control.<br>
-            <span class="gradient-text">Kernel-Enforced Sandbox.</span>
+            Paste a Task.<br>
+            <span class="gradient-text">Ship Inside a Kernel Sandbox.</span>
           </h1>
           <p class="lead">
-            <strong>vask</strong> separates control-plane policy, encrypted credentials, and SQLite event state
-            inside headless <code>vaskd</code> from an untrusted Rust sandbox runner (<code>vask-runner</code>)
-            — delivering 1–3s multi-tool turns across cloud and local LLMs with zero ambient host access.
+            <strong>Vask</strong> isolates every file edit and shell command inside an OS-enforced Rust sandbox
+            (<code>vask-runner</code>), while credentials, SQLite session state, and policy live inside a separate
+            Go control daemon (<code>vaskd</code>). Users can paste complete multi-paragraph specifications on launch
+            and watch Vask inspect, patch, verify, and summarize with zero ambient host access.
           </p>
 
           <div class="hero-actions">
-            <a href="docs.html#quickstart" class="btn btn-primary">Read Quickstart</a>
-            <a href="#config-generator" class="btn">Generate vask.toml</a>
-            <a href="docs.html#security" class="btn">Security Model</a>
+            <a href="docs.html#quickstart" class="btn btn-primary">Install in 30 Seconds</a>
+            <a href="#watch-vask" class="btn">Watch Vask Work</a>
+            <a href="docs.html#security" class="btn">Safety Tiers</a>
           </div>
 
           <div class="install-box" aria-label="Install commands">
@@ -75,7 +77,7 @@
               <span class="tl"></span>
             </div>
             <div class="tab-bar" style="border:0;padding:0;background:transparent;">
-              <button type="button" class="tab-btn active" data-term-tab="sandbox">Sandboxed Turn</button>
+              <button type="button" class="tab-btn active" data-term-tab="sandbox">First Launch</button>
               <button type="button" class="tab-btn" data-term-tab="sync">TUI + Web + ACP</button>
               <button type="button" class="tab-btn" data-term-tab="wsl">WSL2 Win Bridge</button>
             </div>
@@ -83,85 +85,140 @@
           </div>
           <div class="terminal-body" id="hero-terminal-body"></div>
           <div class="terminal-statusbar">
-            <span>Landlock ABI 7 · seccomp-bpf · RO .git</span>
+            <span>Landlock + seccomp-bpf · RO .git</span>
             <span>XChaCha20 Vault · SQLite WAL</span>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- Paste & Watch Vask Work -->
+    <section id="watch-vask">
+      <div class="container">
+        <div class="section-header">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>Paste &amp; Watch Vask Work</div>
+          <h2>From Multi-Line Prompt to Verified Diff</h2>
+          <p class="lead">
+            Select a scenario below to see how Vask executes multi-step engineering tasks across terminal,
+            read-only planning, Unix pipe automation, and WSL2 desktop inspection.
+          </p>
+        </div>
+
+        <div class="workflow-panel">
+          <div class="workflow-tabs">
+            <div class="workflow-tab-list" role="tablist" aria-label="Demo scenarios">
+              <button type="button" class="tab-btn active" data-wf-tab="fix">Fix a Bug</button>
+              <button type="button" class="tab-btn" data-wf-tab="plan">Plan an Architecture</button>
+              <button type="button" class="tab-btn" data-wf-tab="pipe">Automate via Pipe</button>
+              <button type="button" class="tab-btn" data-wf-tab="win">Inspect Windows GUI</button>
+            </div>
+            <span class="terminal-title" id="wf-meta-badge">Mode: code · Safety: Tier 0/1</span>
+          </div>
+
+          <div class="workflow-body">
+            <div class="workflow-pane">
+              <div class="workflow-pane-title">1. Pasted Input</div>
+              <pre class="workflow-prompt" id="wf-prompt"></pre>
+            </div>
+            <div class="workflow-pane">
+              <div class="workflow-pane-title">2. Sandboxed Execution &amp; Verified Output</div>
+              <div class="workflow-steps" id="wf-steps"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tiers-grid" aria-label="Safety tiers summary">
+          <div class="tier-card">
+            <span class="tier-badge tier-0" style="align-self:flex-start;">READ-ONLY · TIER 0</span>
+            <h3>Explore Safely</h3>
+            <p>Directory listing, file reads, regex search, and SQLite FTS5 code search run automatically inside the workspace, up to 4 calls in parallel.</p>
+          </div>
+          <div class="tier-card">
+            <span class="tier-badge tier-1" style="align-self:flex-start;">WORKSPACE EDIT · TIER 1</span>
+            <h3>Modify &amp; Test</h3>
+            <p>Atomic file patches (with <code>.git</code> protected read-only) and sandboxed builds or tests with network egress blocked. Prompts once or per session.</p>
+          </div>
+          <div class="tier-card">
+            <span class="tier-badge tier-2" style="align-self:flex-start;">ELEVATED ACTION · TIER 2</span>
+            <h3>Explicit Confirmation</h3>
+            <p>Network access, <code>.git</code> commits or pushes, external host paths, and GUI clicks or typing always require explicit one-time approval.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Bento Features -->
-    <section id="features">
+    <section id="features" style="border-top: 1px solid var(--border-subtle);">
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Capabilities</div>
-          <h2>Engineered for Speed, Durability &amp; Containment</h2>
-          <p class="lead">Every boundary in vask is enforced in deterministic Go and Rust code — never by trusting prompt instructions alone.</p>
+          <h2>Built for Autonomous Speed and Deterministic Containment</h2>
+          <p class="lead">Vask enforces every boundary in compiled Go and Rust code rather than relying on model instructions alone.</p>
         </div>
 
         <div class="bento-grid">
           <article class="bento-card">
-            <span class="card-tag">Kernel Isolation</span>
-            <h3>OS-Enforced Sandbox</h3>
+            <span class="card-tag">Paste-and-Do Workspace</span>
+            <h3>Zero-Config Launch &amp; Multi-Line Paste</h3>
             <p>
-              <code>vask-runner</code> handles bounded workspace FS operations via <code>openat2(RESOLVE_BENEATH)</code>
-              and <code>O_NOFOLLOW</code>, then forks a fresh child per <code>exec.run</code> with Landlock rules,
+              On first launch, Vask seeds starter commands (<code>/review</code>, <code>/fix</code>, <code>/test</code>,
+              <code>/commit</code>, <code>/explain</code>), detects environment API keys or local engines, and handles
+              large multi-paragraph pastes without premature submission.
+            </p>
+            <div class="card-meta">vask · vask init · vask run</div>
+          </article>
+
+          <article class="bento-card">
+            <span class="card-tag">Kernel Isolation</span>
+            <h3>OS-Enforced Rust Sandbox</h3>
+            <p>
+              <code>vask-runner</code> resolves workspace paths with <code>openat2(RESOLVE_BENEATH)</code> and
+              <code>O_NOFOLLOW</code>, then forks a fresh child per command with Landlock rules,
               <code>seccomp-bpf</code> socket denial, <code>env_clear()</code>, and read-only <code>.git</code>.
             </p>
-            <div class="card-meta">crates/vask-sandbox · fail-closed default</div>
+            <div class="card-meta">vask-runner · fail-closed default</div>
           </article>
 
           <article class="bento-card">
             <span class="card-tag">Low Latency</span>
-            <h3>1–3s Cloud &amp; Local LLM Routing</h3>
+            <h3>1–3s Cloud &amp; Local Routing</h3>
             <p>
-              Shared HTTP/2 keep-alive transports eliminate step-2+ TLS handshakes, byte-identical static system prefixes
-              maximize KV-cache hits, and safe Tier 0 calls (<code>fs.read</code>, <code>fs.list</code>, <code>fs.search</code>)
-              run concurrently up to 4 workers in deterministic order.
+              Shared HTTP/2 keep-alive transports eliminate repeat TLS handshakes, stable system prefixes maximize
+              KV-cache hits, and parallel Read-Only tool batches keep multi-step turns responsive.
             </p>
             <div class="card-meta">Groq · Gemini · OpenRouter · OpenAI · Ollama · vLLM</div>
           </article>
 
           <article class="bento-card">
             <span class="card-tag">Client-Daemon Parity</span>
-            <h3>3 Synchronized Frontends</h3>
+            <h3>Three Synchronized Interfaces</h3>
             <p>
-              <code>vaskd</code> owns every active turn and event stream in SQLite WAL. Attach concurrently from the
-              Bubble Tea v2 TUI, embedded localhost Web UI (<code>vask web</code>), or IDE editors via <code>vask acp</code>
+              <code>vaskd</code> persists every turn and tool event in SQLite WAL. Users can attach from the
+              Bubble Tea v2 terminal UI, localhost Web UI (<code>vask web</code>), or editors via <code>vask acp</code>
               with lossless <code>afterSeq</code> catch-up.
             </p>
             <div class="card-meta">0600 UDS + SO_PEERCRED · zero-TUI vaskd</div>
           </article>
 
           <article class="bento-card">
-            <span class="card-tag">Resilient Execution</span>
-            <h3>Durable Subagents &amp; SQLite Cron</h3>
+            <span class="card-tag">Resilient Autonomy</span>
+            <h3>Checkpoints, Subagents &amp; Cron</h3>
             <p>
-              Terminal close or SSH disconnects never abort active turns. Coordinator/worker subagents run in isolated
-              git worktrees, while 5-field cron schedules and timers persist in SQLite and pause safely on Tier 2 prompts.
+              Terminal close or SSH drops never interrupt active turns. Users can inspect turn diffs (<code>vask diff</code>),
+              rewind edits (<code>vask rewind</code>), spawn scoped subagents, and schedule SQLite cron jobs.
             </p>
-            <div class="card-meta">vask agents · vask schedule · vask rewind</div>
+            <div class="card-meta">vask diff · vask rewind · vask agents · vask schedule</div>
           </article>
 
           <article class="bento-card">
             <span class="card-tag">Extensibility</span>
-            <h3>MCP Inspector, Packs &amp; Custom Flows</h3>
+            <h3>MCP Inspector, Packs &amp; Win Bridge</h3>
             <p>
-              Connect stdio and Streamable HTTP MCP servers with <code>vault:</code> secret injection, inspect tool schemas via
-              <code>vask mcp inspect</code>, install curated ecosystem packs (<code>vask pack install</code>), run
-              <code>/mode plan</code> + SQLite FTS5 RAG, and pipe UNIX diffs straight into <code>vask -p</code>.
+              Connect stdio and HTTP MCP servers with <code>vault:</code> secret injection, test tools with
+              <code>vask mcp inspect</code>, install offline packs (<code>vask pack install</code>), search via
+              SQLite FTS5 (<code>vask index</code>), or inspect Windows apps from WSL2.
             </p>
-            <div class="card-meta">vask mcp inspect · vask pack · vask index · /mode</div>
-          </article>
-
-          <article class="bento-card">
-            <span class="card-tag">Desktop Integration</span>
-            <h3>WSL2-to-Windows UI Bridge</h3>
-            <p>
-              Launch pure-Rust <code>vask-win-bridge.exe</code> over native WSL2 stdio pipes with zero open Windows TCP ports.
-              Enforces a hardcoded terminal/shell/password-manager blocklist, <code>IsPassword</code> redaction, and Tier 1/Tier 2 UI gating.
-            </p>
-            <div class="card-meta">vask win-bridge install · UI Automation</div>
+            <div class="card-meta">vask mcp inspect · vask pack · vask win-bridge</div>
           </article>
         </div>
       </div>
@@ -174,7 +231,7 @@
           <div class="eyebrow"><span class="eyebrow-dot"></span>Process Architecture</div>
           <h2>Strict Two-Binary Go + Rust Trust Boundary</h2>
           <p class="lead">
-            <code>vaskd</code> never imports TUI packages and never executes workspace code directly.
+            <code>vaskd</code> never imports terminal UI libraries and never executes untrusted workspace code directly.
             <code>vask-runner</code> never holds API keys, vault keyfiles, or host environment secrets.
           </p>
         </div>
@@ -196,7 +253,7 @@
             <!-- Client boxes -->
             <rect x="30" y="64" width="203" height="68" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
             <text x="44" y="90" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask TUI / CLI</text>
-            <text x="44" y="112" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Bubble Tea v2 · -p headless</text>
+            <text x="44" y="112" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Bubble Tea v2 · -p pipes</text>
 
             <rect x="30" y="148" width="203" height="68" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
             <text x="44" y="174" fill="#eef2f7" font-family="sans-serif" font-size="14" font-weight="700">vask web (Local SPA)</text>
@@ -208,12 +265,12 @@
 
             <!-- vaskd inner boxes -->
             <rect x="315" y="62" width="310" height="54" rx="8" fill="#101622" stroke="rgba(34,211,238,0.28)" />
-            <text x="331" y="85" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">Session Actor &amp; Parallel Tier 0 Dispatch</text>
-            <text x="331" y="103" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Tier 0/1/2 policy · approvals · subagents</text>
+            <text x="331" y="85" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">Session Actor &amp; Safety Tier Gate</text>
+            <text x="331" y="103" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="11">Read-Only · Edit · Elevated · Subagents</text>
 
             <rect x="315" y="128" width="150" height="62" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
             <text x="329" y="153" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">SQLite WAL</text>
-            <text x="329" y="172" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">modernc.org/sqlite</text>
+            <text x="329" y="172" fill="#98a4b8" font-family="ui-monospace, monospace" font-size="10.5">events · FTS5 · jobs</text>
 
             <rect x="475" y="128" width="150" height="62" rx="8" fill="#101622" stroke="rgba(255,255,255,0.12)" />
             <text x="489" y="153" fill="#eef2f7" font-family="sans-serif" font-size="13" font-weight="700">AEAD Vault</text>
@@ -259,10 +316,10 @@
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Configuration Studio</div>
-          <h2>Interactive <code>vask.toml</code> Generator</h2>
+          <h2>Generate a Validated <code>vask.toml</code></h2>
           <p class="lead">
-            Pick a fast cloud or local provider preset, configure approval and MCP exposure behavior,
-            and copy a validated <code>~/.config/vask/vask.toml</code> plus onboarding command.
+            Choose a cloud or local provider preset, configure approval behavior and tool scoping,
+            and copy a ready-to-use <code>~/.config/vask/vask.toml</code> along with its setup command.
           </p>
         </div>
 
@@ -286,14 +343,14 @@
             <div class="field">
               <label for="gen-model">Default Model</label>
               <input id="gen-model" class="input" type="text" value="llama-3.3-70b-versatile">
-              <small>Override at runtime with <code>vask --model &lt;id&gt;</code> or <code>/model</code> in the TUI.</small>
+              <small>Override per session with <code>vask --model &lt;id&gt;</code> or <code>/model</code> in the TUI.</small>
             </div>
 
             <div class="field">
-              <label for="gen-approval">Tier 1 Approval Mode</label>
+              <label for="gen-approval">Workspace Edit Approval</label>
               <select id="gen-approval">
-                <option value="ask">ask — Prompt before workspace writes &amp; commands (Recommended)</option>
-                <option value="auto">auto — Auto-allow Tier 1 workspace writes (Tier 2 always prompts)</option>
+                <option value="ask">ask — Confirm workspace edits and commands (Recommended)</option>
+                <option value="auto">auto — Auto-allow Workspace Edits (Elevated actions always prompt)</option>
               </select>
             </div>
 
@@ -301,7 +358,7 @@
               <label for="gen-tool-scope">Tool Scope</label>
               <select id="gen-tool-scope">
                 <option value="core_tools_first">core_tools_first — Compact core schema, MCP on demand</option>
-                <option value="core">core — Core workspace &amp; shell tools only</option>
+                <option value="core">core — Core workspace and shell tools only</option>
                 <option value="all">all — Include full MCP tool schemas on turn 1</option>
               </select>
             </div>
@@ -309,7 +366,7 @@
             <div class="field">
               <label for="gen-expose-mcp">Lazy MCP Exposure</label>
               <select id="gen-expose-mcp">
-                <option value="auto">auto — Reveal MCP tools only when relevant / /mcp on</option>
+                <option value="auto">auto — Reveal MCP tools when relevant or via /mcp on</option>
                 <option value="always">always — Always advertise configured MCP tools</option>
                 <option value="never">never — Disable external MCP schema exposure</option>
               </select>
@@ -350,12 +407,12 @@
       <div class="container">
         <div class="callout" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem;padding:1.5rem;">
           <div>
-            <strong style="font-size:1.05rem;">Ready for the full reference?</strong>
+            <strong style="font-size:1.05rem;">Explore the Goal-Oriented Documentation</strong>
             <div style="color:var(--text-secondary);margin-top:0.25rem;">
-              Explore CLI flags, TUI slash commands, Landlock + seccomp threat mitigations, MCP integrations, and 1–3s latency tuning.
+              Walk through 30-second installation, multi-line paste workflows, provider presets, safety tiers, and MCP packs.
             </div>
           </div>
-          <a href="docs.html" class="btn btn-primary">Open Documentation Hub &rarr;</a>
+          <a href="docs.html" class="btn btn-primary">Open Documentation &rarr;</a>
         </div>
       </div>
     </section>
@@ -363,7 +420,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>vask · Clean-room Go + Rust AI coding agent · MIT License</div>
+      <div>vask · Local-first Go + Rust AI coding agent · MIT License</div>
       <div class="footer-links">
         <a href="docs.html">Docs</a>
         <a href="docs.html#security">Security</a>

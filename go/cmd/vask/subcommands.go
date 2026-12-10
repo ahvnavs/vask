@@ -111,13 +111,24 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	})
 
 	pos := fs.Args()
-	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(os.Stderr, "usage: vask attach <session-id> [--after-seq N]")
+	var sessID string
+	if len(pos) > 1 {
+		fmt.Fprintln(os.Stderr, "usage: vask attach [session-id] [--after-seq N]")
 		return 2
+	}
+	if len(pos) == 1 {
+		sessID = strings.TrimSpace(pos[0])
+	} else {
+		resolvedID, rerr := resolveLatestSessionID(opts, resolveWorkspaceFlag(""))
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "%v (usage: vask attach <session-id> [--after-seq N])\n", rerr)
+			return 2
+		}
+		sessID = resolvedID
 	}
 
 	return runInteractiveTUI(opts, interactiveConfig{
-		SessionID:    pos[0],
+		SessionID:    sessID,
 		AfterSeq:     *afterSeq,
 		Approval:     *approval,
 		HasApproval:  opts.setFlags["approval"],
@@ -127,9 +138,16 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	})
 }
 
+func isHelpArg(arg string) bool {
+	return arg == "-h" || arg == "--help" || arg == "help"
+}
+
 func runDaemonCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask daemon <start|stop|status> [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]
@@ -214,8 +232,11 @@ func runDaemonCmd(opts commonOpts, args []string) int {
 }
 
 func runAuthCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask auth <set|status|lock|unlock> [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]
@@ -572,8 +593,8 @@ func runDiffCmd(opts commonOpts, args []string) int {
 	}
 
 	pos := fs.Args()
-	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(os.Stderr, "usage: vask diff <session-id> [--max-bytes N] [--json]")
+	if len(pos) > 1 {
+		fmt.Fprintln(os.Stderr, "usage: vask diff [session-id] [--max-bytes N] [--json]")
 		return 2
 	}
 
@@ -587,8 +608,20 @@ func runDiffCmd(opts commonOpts, args []string) int {
 	}
 	defer c.Close()
 
+	sessID := ""
+	if len(pos) == 1 {
+		sessID = strings.TrimSpace(pos[0])
+	} else {
+		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "%v (usage: vask diff <session-id> [--max-bytes N] [--json])\n", rerr)
+			return 2
+		}
+		sessID = resolvedID
+	}
+
 	res, err := c.SessionDiff(ctx, ipc.SessionDiffParams{
-		SessionID: pos[0],
+		SessionID: sessID,
 		MaxBytes:  *maxBytes,
 	})
 	if err != nil {
@@ -641,8 +674,8 @@ func runRewindCmd(opts commonOpts, args []string) int {
 	}
 
 	pos := fs.Args()
-	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(os.Stderr, "usage: vask rewind <session-id> [--turns N] [--force] [--json]")
+	if len(pos) > 1 {
+		fmt.Fprintln(os.Stderr, "usage: vask rewind [session-id] [--turns N] [--force] [--json]")
 		return 2
 	}
 
@@ -656,8 +689,20 @@ func runRewindCmd(opts commonOpts, args []string) int {
 	}
 	defer c.Close()
 
+	sessID := ""
+	if len(pos) == 1 {
+		sessID = strings.TrimSpace(pos[0])
+	} else {
+		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "%v (usage: vask rewind <session-id> [--turns N] [--force] [--json])\n", rerr)
+			return 2
+		}
+		sessID = resolvedID
+	}
+
 	res, err := c.SessionRewind(ctx, ipc.SessionRewindParams{
-		SessionID: pos[0],
+		SessionID: sessID,
 		Turns:     *turns,
 		Force:     *force,
 	})
@@ -693,9 +738,40 @@ func resolveWorkspaceFlag(workspace string) string {
 	return ws
 }
 
+func resolveLatestSessionID(opts commonOpts, wsRoot string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, _, err := connectAndInit(ctx, opts, "vask-cli")
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	return resolveLatestSessionIDWithClient(ctx, c, wsRoot)
+}
+
+func resolveLatestSessionIDWithClient(ctx context.Context, c *client.Client, wsRoot string) (string, error) {
+	list, err := c.SessionList(ctx, ipc.SessionListParams{Limit: 50})
+	if err != nil {
+		return "", fmt.Errorf("session.list failed: %w", err)
+	}
+	if len(list.Sessions) == 0 {
+		return "", errors.New("no sessions found")
+	}
+	canonWS := config.CanonicalWorkspaceRoot(wsRoot)
+	for _, s := range list.Sessions {
+		if canonWS != "" && config.CanonicalWorkspaceRoot(s.WorkspaceRoot) == canonWS {
+			return s.SessionID, nil
+		}
+	}
+	return list.Sessions[0].SessionID, nil
+}
+
 func runMCPCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask mcp <list|reload|test|inspect|trust|untrust> [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]
@@ -963,6 +1039,7 @@ func runWebCmd(opts commonOpts, args []string) int {
 		opts.setFlags[f.Name] = true
 	})
 
+	_, _ = config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
 	targetAddr := strings.TrimSpace(*addr)
 	if targetAddr == "" {
 		if cfg, err := config.Load(opts.resolvedConfigDir(), "", config.CLIOverrides{}); err == nil && strings.TrimSpace(cfg.WebAddr) != "" {
@@ -1049,6 +1126,8 @@ func runACPCmd(opts commonOpts, args []string) int {
 	if abs, err := filepath.Abs(cwd); err == nil {
 		cwd = abs
 	}
+
+	_, _ = config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
 
 	effProvider := *provider
 	effModel := *model
@@ -1154,8 +1233,11 @@ func runAgentsCmd(opts commonOpts, args []string) int {
 }
 
 func runScheduleCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask schedule <add|list|enable|disable|delete|run> [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]
@@ -1372,8 +1454,11 @@ or build natively on Windows:
   cargo build --release --manifest-path runner/Cargo.toml --bin vask-win-bridge`
 
 func runWinBridgeCmd(opts commonOpts, args []string) int {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask win-bridge <status|install> [flags]")
+		if len(args) > 0 && isHelpArg(args[0]) {
+			return 0
+		}
 		return 2
 	}
 	sub := args[0]

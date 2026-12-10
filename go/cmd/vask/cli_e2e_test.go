@@ -1481,4 +1481,33 @@ func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
 	if !strings.Contains(callOut, `"42"`) && !strings.Contains(callOut, `42`) {
 		t.Fatalf("expected 42 in mcp inspect --call output:\n%s", callOut)
 	}
+
+	// 6. Verify `vask run --list` auto-seeds starter commands (/review, /fix, /test, /commit, /explain) on fresh configDir.
+	freshCfg := filepath.Join(tmp, "fresh_cfg")
+	runListOut, runListErr, err := runVask("", "run", "--list", "--config-dir", freshCfg)
+	if err != nil {
+		t.Fatalf("vask run --list failed: %v\nout=%s\nerr=%s", err, runListOut, runListErr)
+	}
+	for _, starter := range []string{"/review", "/fix", "/test", "/commit", "/explain"} {
+		if !strings.Contains(runListOut, starter) {
+			t.Fatalf("expected starter command %s in vask run --list output:\n%s", starter, runListOut)
+		}
+	}
+
+	// 7. Verify `vask diff` without explicit session-id defaults cleanly to the latest workspace session.
+	diffDefaultOut, diffDefaultErr, err := runVask("", "diff", "--socket", sockPath, "--no-autostart")
+	if err != nil {
+		t.Fatalf("vask diff (default latest session) failed: %v\nout=%s\nerr=%s", err, diffDefaultOut, diffDefaultErr)
+	}
+
+	// 8. Verify --help on subcommand dispatchers exits 0 with clear usage text.
+	for _, sub := range []string{"daemon", "auth", "mcp", "pack", "schedule", "win-bridge"} {
+		_, hErr, err := runVask("", sub, "--help")
+		if err != nil {
+			t.Fatalf("vask %s --help failed: %v\nerr=%s", sub, err, hErr)
+		}
+		if !strings.Contains(hErr, "usage: vask "+sub) {
+			t.Fatalf("expected usage line for vask %s --help, got:\n%s", sub, hErr)
+		}
+	}
 }
