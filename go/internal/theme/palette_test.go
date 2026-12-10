@@ -24,25 +24,25 @@ func TestCanonicalPaletteHexValidity(t *testing.T) {
 }
 
 func TestSemanticRoles(t *testing.T) {
-	if BgPrimary != MidnightNavy {
-		t.Fatalf("BgPrimary = %q, want %q", BgPrimary, MidnightNavy)
+	if BgPrimary != MidnightNavy || CanvasBg != MidnightNavy || AccentPrimaryFg != MidnightNavy || DangerFillFg != MidnightNavy {
+		t.Fatalf("MidnightNavy semantic roles mismatch")
 	}
-	if BgElevated != EspressoUmber {
-		t.Fatalf("BgElevated = %q, want %q", BgElevated, EspressoUmber)
+	if BgElevated != EspressoUmber || SurfaceBg != EspressoUmber {
+		t.Fatalf("EspressoUmber semantic roles mismatch")
 	}
-	if BgSandbox != ForestMoss || Success != ForestMoss || DiffAdd != ForestMoss {
+	if BgSandbox != ForestMoss || Success != ForestMoss || DiffAdd != ForestMoss || SuccessFill != ForestMoss {
 		t.Fatal("ForestMoss semantic roles mismatch")
 	}
-	if FgPrimary != WarmAlabaster {
-		t.Fatalf("FgPrimary = %q, want %q", FgPrimary, WarmAlabaster)
+	if FgPrimary != WarmAlabaster || TextPrimary != WarmAlabaster || SuccessFg != WarmAlabaster {
+		t.Fatalf("WarmAlabaster semantic roles mismatch")
 	}
-	if Accent != GlacierSlateBlue || Tier1 != GlacierSlateBlue {
+	if Accent != GlacierSlateBlue || Tier1 != GlacierSlateBlue || AccentPrimaryBg != GlacierSlateBlue || BorderFocus != GlacierSlateBlue {
 		t.Fatal("GlacierSlateBlue semantic roles mismatch")
 	}
-	if FgSecondary != MutedSageMist || Tier0 != MutedSageMist {
+	if FgSecondary != MutedSageMist || Tier0 != MutedSageMist || TextSecondary != MutedSageMist || BorderSubtle != MutedSageMist {
 		t.Fatal("MutedSageMist semantic roles mismatch")
 	}
-	if Warning != DustyRoseQuartz || Danger != DustyRoseQuartz || DiffDel != DustyRoseQuartz || Tier2 != DustyRoseQuartz {
+	if Warning != DustyRoseQuartz || Danger != DustyRoseQuartz || DiffDel != DustyRoseQuartz || Tier2 != DustyRoseQuartz || DangerFg != DustyRoseQuartz || DangerFill != DustyRoseQuartz {
 		t.Fatal("DustyRoseQuartz semantic roles mismatch")
 	}
 }

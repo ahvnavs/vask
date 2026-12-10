@@ -226,7 +226,7 @@ h3 {
 }
 
 .gradient-text {
-  background: linear-gradient(120deg, #ffffff 10%, #22d3ee 60%, #10b981 95%);
+  background: linear-gradient(120deg, #F2ECE1 10%, #A6BCC8 60%, #B5C2B7 95%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

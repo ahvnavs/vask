@@ -67,7 +67,6 @@ func newTheme(isDark bool) Theme {
 	purple := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.MutedSageMist))
 	cyan := ld(lipgloss.Color(theme.MidnightNavy), lipgloss.Color(theme.GlacierSlateBlue))
 	diffAddBg := ld(lipgloss.Color("#E4ECE6"), lipgloss.Color(theme.ForestMoss))
-	diffDelBg := ld(lipgloss.Color("#F5E4E4"), lipgloss.Color(theme.EspressoUmber))
 	badgeFg := ld(lipgloss.Color(theme.WarmAlabaster), lipgloss.Color(theme.MidnightNavy))
 	sandboxBg := lipgloss.Color(theme.ForestMoss)
 	sandboxFg := lipgloss.Color(theme.WarmAlabaster)
@@ -160,7 +159,7 @@ func newTheme(isDark bool) Theme {
 			Italic(true),
 		ApprovalModal: lipgloss.NewStyle().
 			Border(lipgloss.ThickBorder()).
-			BorderForeground(amber).
+			BorderForeground(red).
 			Background(surface).
 			Foreground(fg).
 			Padding(0, 1),
@@ -182,6 +181,7 @@ func newTheme(isDark bool) Theme {
 		ComposerBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(border).
+			Background(surface).
 			Padding(0, 1),
 		StatusBar: lipgloss.NewStyle().
 			Foreground(amber),
@@ -198,8 +198,7 @@ func newTheme(isDark bool) Theme {
 			Foreground(green).
 			Background(diffAddBg),
 		DiffDel: lipgloss.NewStyle().
-			Foreground(red).
-			Background(diffDelBg),
+			Foreground(red),
 		DiffContext: lipgloss.NewStyle().
 			Foreground(muted),
 		HelpModal: lipgloss.NewStyle().

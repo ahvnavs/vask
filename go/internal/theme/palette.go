@@ -26,6 +26,20 @@ const (
 
 // Semantic role mappings.
 const (
+	CanvasBg        = MidnightNavy
+	SurfaceBg       = EspressoUmber
+	AccentPrimaryBg = GlacierSlateBlue
+	AccentPrimaryFg = MidnightNavy
+	SuccessFill     = ForestMoss
+	SuccessFg       = WarmAlabaster
+	DangerFg        = DustyRoseQuartz
+	DangerFill      = DustyRoseQuartz
+	DangerFillFg    = MidnightNavy
+	TextPrimary     = WarmAlabaster
+	TextSecondary   = MutedSageMist
+	BorderSubtle    = MutedSageMist
+	BorderFocus     = GlacierSlateBlue
+
 	BgPrimary   = MidnightNavy
 	BgElevated  = EspressoUmber
 	BgSandbox   = ForestMoss
