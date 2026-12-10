@@ -18,8 +18,12 @@ var completionCommonFlags = []string{
 }
 
 func runCompletionCmd(_ commonOpts, args []string) int {
-	if len(args) != 1 {
+	if len(args) != 1 || isHelpArg(args[0]) {
 		fmt.Fprintln(os.Stderr, "usage: vask completion <bash|zsh|fish>")
+		if (len(args) == 1 && isHelpArg(args[0])) ||
+			(len(args) == 2 && isCompletionShell(args[0]) && isHelpArg(args[1])) {
+			return 0
+		}
 		return 2
 	}
 	shell := strings.ToLower(strings.TrimSpace(args[0]))
@@ -36,6 +40,15 @@ func runCompletionCmd(_ commonOpts, args []string) int {
 	default:
 		fmt.Fprintf(os.Stderr, "unknown shell %q\nusage: vask completion <bash|zsh|fish>\n", args[0])
 		return 2
+	}
+}
+
+func isCompletionShell(shell string) bool {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "bash", "zsh", "fish":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -753,6 +754,47 @@ func TestBootstrapFirstRunDetectsMistralTogetherFireworks(t *testing.T) {
 			}
 			if res.Detected.Profile != tc.preset {
 				t.Errorf("Detected.Profile = %q, want %q", res.Detected.Profile, tc.preset)
+			}
+		})
+	}
+}
+
+type localProbeTransport func(*http.Request) (*http.Response, error)
+
+func (probe localProbeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return probe(req)
+}
+
+func TestBootstrapAllConfiguredProvidersAndUsableLocalEngines(t *testing.T) {
+	for _, spec := range envDetectionOrder {
+		t.Setenv(spec.EnvVar, "")
+	}
+	for _, spec := range envDetectionOrder {
+		t.Run(spec.Preset, func(t *testing.T) {
+			t.Setenv(spec.EnvVar, "bootstrap-test-secret")
+			configDir := t.TempDir()
+			res, err := BootstrapFirstRun(t.Context(), configDir, "", nil)
+			if err != nil || !res.Bootstrapped || res.Detected.Profile != spec.Preset {
+				t.Fatalf("bootstrap = %+v, %v", res, err)
+			}
+			raw, err := os.ReadFile(res.ConfigPath)
+			if err != nil || strings.Contains(string(raw), "bootstrap-test-secret") {
+				t.Fatalf("bootstrap did not preserve credential isolation: err=%v", err)
+			}
+		})
+	}
+	for name, port := range map[string]string{"ollama": "11434", "lmstudio": "1234", "llamacpp": "8080", "vllm": "8000"} {
+		t.Run(name, func(t *testing.T) {
+			probe := &http.Client{Transport: localProbeTransport(func(req *http.Request) (*http.Response, error) {
+				body := `{"models":[],"data":[]}`
+				if req.URL.Port() == port {
+					body = `{"models":[{"name":"usable-model"}],"data":[{"id":"usable-model"}]}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			detected, ok := AutoDetectProvider(t.Context(), "", probe)
+			if !ok || detected.Profile != name || detected.Model != "usable-model" {
+				t.Fatalf("detected = %+v, ok=%v", detected, ok)
 			}
 		})
 	}

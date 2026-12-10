@@ -5,7 +5,8 @@ use crate::ipc::{
     CODE_SANDBOX_UNAVAILABLE, ERR_NAME_PROTOCOL_MISMATCH, ERR_NAME_SANDBOX_UNAVAILABLE,
     ExecCancelParams, ExecRunParams, Frame, FrameError, FrameKind, FsListParams, FsPatchParams,
     FsReadParams, FsSearchParams, InitializeRunnerParams, InitializeRunnerResult, PROTOCOL_VERSION,
-    RpcError, RpcId, RunnerCapabilities, RunnerPingResult, read_ndjson_frame, write_ndjson_frame,
+    RpcError, RpcId, RunnerCapabilities, RunnerPingResult, encode_ndjson_line, read_ndjson_frame,
+    write_ndjson_frame,
 };
 use crate::path_guard::WorkspaceRoot;
 use serde_json::json;
@@ -86,7 +87,7 @@ impl RunnerServer {
                     {
                         let write_res = {
                             let mut guard = shared_writer.lock().unwrap_or_else(|e| e.into_inner());
-                            write_ndjson_frame(&mut *guard, &resp)
+                            write_response(&mut *guard, &resp)
                         };
                         if let Err(err) = write_res {
                             if err.kind() == io::ErrorKind::BrokenPipe {
@@ -393,4 +394,29 @@ fn is_compatible_major(peer: &str, current: &str) -> bool {
     !peer_minor.is_empty()
         && peer_minor.chars().all(|c| c.is_ascii_digit())
         && peer_major == cur_major
+}
+
+fn write_response<W: Write>(writer: &mut W, response: &Frame) -> io::Result<()> {
+    let encoded = match encode_ndjson_line(response) {
+        Ok(encoded) => encoded,
+        Err(FrameError::TooLarge) => {
+            let error = FrameError::TooLarge.to_rpc_error();
+            let fallback = Frame::error_response(response.id.clone(), error.clone())
+                .and_then(|frame| encode_ndjson_line(&frame))
+                .or_else(|_| {
+                    Frame::error_response(RpcId::Null, error)
+                        .and_then(|frame| encode_ndjson_line(&frame))
+                });
+            fallback
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("{err:?}")))?
+        }
+        Err(err) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{err:?}"),
+            ));
+        }
+    };
+    writer.write_all(&encoded)?;
+    writer.flush()
 }

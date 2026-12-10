@@ -18,7 +18,12 @@ fn main() -> ExitCode {
             eprintln!("vask-win-bridge: non-UTF-8 CLI argument rejected");
             return ExitCode::from(2);
         };
-        if arg == "--version" {
+        if arg == "--help" || arg == "-h" {
+            println!(
+                "Usage: vask-win-bridge [--allow-processes <process,...>] [--health | --version]\n\nWithout a reporting flag, serve MCP over stdin/stdout."
+            );
+            return ExitCode::SUCCESS;
+        } else if arg == "--version" {
             show_version = true;
         } else if arg == "--health" {
             show_health = true;

@@ -110,8 +110,8 @@ func (a *sessionActor) runPostPatchHooks(
 					chunkStr = a.daemon.redactor.Redact(chunkStr)
 				}
 				outMu.Lock()
-				if outBuf.Len() < 8*1024 {
-					outBuf.WriteString(chunkStr)
+				if space := 8*1024 - outBuf.Len(); space > 0 {
+					outBuf.WriteString(truncateUTF8(chunkStr, space))
 				}
 				outMu.Unlock()
 			})
@@ -122,6 +122,9 @@ func (a *sessionActor) runPostPatchHooks(
 			outMu.Unlock()
 
 			cmdLabel := strings.Join(argv, " ")
+			if a.daemon.redactor != nil {
+				cmdLabel = a.daemon.redactor.Redact(cmdLabel)
+			}
 			var exitCode *int
 			ok := false
 			if rerr != nil {

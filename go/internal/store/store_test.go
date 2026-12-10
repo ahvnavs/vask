@@ -580,3 +580,31 @@ func TestStoreSubagentsSchedulesAndRestartRecovery(t *testing.T) {
 		t.Fatalf("DeleteSchedule = (%v, %v)", ok, err)
 	}
 }
+
+func TestScheduleClaimDisassociatesPreviousRun(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	previous, running := "previous-session", "running"
+	sched := Schedule{
+		ID: "schedule", Name: "Audit schedule", WorkspaceRoot: t.TempDir(),
+		CronExpr: "@every 5m", Prompt: "Review updates", Enabled: true, NextRunAt: 100,
+		LastSessionID: &previous, LastStatus: &running,
+	}
+	if err := st.CreateSchedule(ctx, sched); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.ClaimDueSchedule(ctx, sched.ID, 100, 101, 200); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err := st.UpdateScheduleStatusBySession(ctx, previous, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetSchedule(ctx, sched.ID)
+	if err != nil || got.LastSessionID != nil || got.LastStatus == nil || *got.LastStatus != "running" {
+		t.Fatalf("previous session changed newly claimed schedule: %+v, %v", got, err)
+	}
+}

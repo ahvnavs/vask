@@ -82,7 +82,7 @@ func NewRouter(cfg RouterConfig) *Router {
 
 	if cfg.AllowEnvFallback && red != nil {
 		for _, envName := range KnownSecretEnvVars() {
-			if val := os.Getenv(envName); val != "" {
+			if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
 				red.Track(val)
 			}
 		}
@@ -412,7 +412,7 @@ func (r *Router) resolveAPIKey(kind ProviderKind, secretKeys []string, envVar st
 		}
 	}
 	if !localOnly && r.allowEnvFallback && envVar != "" {
-		if val := os.Getenv(envVar); val != "" {
+		if val := strings.TrimSpace(os.Getenv(envVar)); val != "" {
 			if r.redactor != nil {
 				r.redactor.Track(val)
 			}

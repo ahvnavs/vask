@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/spinner"
@@ -19,6 +20,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/vask-ai/vask/internal/commands"
 	"github.com/vask-ai/vask/internal/config"
@@ -110,13 +112,16 @@ type (
 		Err    error
 	}
 	WorkspaceFilesLoadedMsg struct {
-		Files []string
+		Files     []string
+		Workspace string
 	}
 	CustomCommandsLoadedMsg struct {
-		Commands []commands.Command
+		Commands  []commands.Command
+		Workspace string
 	}
 	MCPCountLoadedMsg struct {
-		Count int
+		Count     int
+		Workspace string
 	}
 	DetachedMsg struct {
 		Err error
@@ -170,6 +175,7 @@ type Model struct {
 	lastPrintedStart     int
 	showReasoning        bool
 	showHelpOverlay      bool
+	helpOffset           int
 	statusNotice         string
 	detaching            bool
 	clipboardPasteID     uint64
@@ -181,6 +187,7 @@ type Model struct {
 	sessionsList        []ipc.SessionSummary
 	sessionsFilter      string
 	sessionsSelected    int
+	sessionSwitch       *sessionSwitch
 
 	customCommands []commands.Command
 	workspaceFiles []string
@@ -388,16 +395,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKeyPress(msg)
 
 	case EventMsg:
+		if sid := msg.Event.SessionID; sid != "" && sid != m.sessionID {
+			if m.sessionSwitch != nil && sid == m.sessionSwitch.targetID {
+				// The attach response precedes replay on the wire, but its
+				// command can reach Update after the first event. Pause the
+				// event pump until the new session is installed.
+				m.sessionSwitch.first = &msg
+				return m, nil
+			}
+			return m, m.nextEvent()
+		}
 		cmd := m.handleEvent(msg.Event)
 		var print tea.Cmd
 		if msg.Event.Type == "turn.completed" || msg.Event.Type == "turn.failed" {
 			print = m.flushTranscript()
 		}
 		m.refreshViewport()
-		if m.backend != nil && m.backend.Events() != nil {
-			cmd = tea.Batch(cmd, waitForEventCmd(m.backend.Events()))
-		}
-		return m, tea.Sequence(print, cmd)
+		return m, tea.Sequence(print, tea.Batch(cmd, m.nextEvent()))
 
 	case StreamClosedMsg:
 		m.connStatus = "disconnected"
@@ -460,15 +474,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case sessionSwitchedMsg:
-		if msg.Err != nil {
-			m.transcript.appendError(0, "Failed to switch session: "+msg.Err.Error())
-		} else {
-			m.sessionID = msg.SessionID
-			m.sessionsOverlayOpen = false
-			m.setStatusNotice("Switched to session " + shortID(msg.SessionID))
+		if m.sessionSwitch == nil || m.sessionSwitch.targetID != msg.Target.SessionID {
+			return m, nil
 		}
-		m.refreshViewport()
-		return m, nil
+		first := m.sessionSwitch.first
+		m.sessionSwitch = nil
+		if m.detaching {
+			return m, nil
+		}
+		if msg.Err != nil {
+			m.setStatusNotice("Switch failed: " + terminalText(msg.Err.Error()))
+			if first != nil {
+				return m, m.nextEvent()
+			}
+			return m, nil
+		}
+		oldID := m.sessionID
+		print := m.flushTranscript()
+		m.installSession(msg.Target, msg.Result)
+		cmd := tea.Batch(
+			detachPreviousSessionCmd(m.backend, oldID),
+			loadCustomCommandsCmd(m.configDir, m.workspaceRoot),
+			scanWorkspaceFilesCmd(m.workspaceRoot),
+			loadMCPCountCmd(m.backend, m.workspaceRoot),
+		)
+		if first != nil {
+			updated, next := m.Update(*first)
+			return updated, tea.Sequence(print, tea.Batch(cmd, next))
+		}
+		return m, tea.Sequence(print, cmd)
 
 	case ModelsListedMsg:
 		if msg.Err != nil {
@@ -500,15 +534,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case MCPCountLoadedMsg:
-		m.activeMCPCount = msg.Count
+		if msg.Workspace == m.workspaceRoot {
+			m.activeMCPCount = msg.Count
+		}
 		return m, nil
 
 	case WorkspaceFilesLoadedMsg:
-		m.workspaceFiles = msg.Files
+		if msg.Workspace == m.workspaceRoot {
+			m.workspaceFiles = msg.Files
+		}
 		return m, nil
 
 	case CustomCommandsLoadedMsg:
-		m.customCommands = msg.Commands
+		if msg.Workspace == m.workspaceRoot {
+			m.customCommands = msg.Commands
+		}
 		return m, nil
 
 	case SessionCompactedMsg:
@@ -595,6 +635,58 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) nextEvent() tea.Cmd {
+	if m.backend == nil || m.backend.Events() == nil {
+		return nil
+	}
+	return waitForEventCmd(m.backend.Events())
+}
+
+func (m *Model) installSession(target ipc.SessionSummary, snapshot *ipc.SessionAttachResult) {
+	m.sessionID = target.SessionID
+	if target.WorkspaceRoot != "" {
+		m.workspaceRoot = target.WorkspaceRoot
+		m.workspaceBase = filepath.Base(target.WorkspaceRoot)
+	}
+	m.providerProfile, m.model, m.modelOverride = snapshot.ProviderProfile, snapshot.Model, ""
+	m.mode, _ = config.NormalizeMode(snapshot.Mode)
+	if m.mode == "" {
+		m.mode = config.ModeCode
+	}
+	m.modeExplicit = false
+	m.approvalMode = normalizeApprovalMode(snapshot.ApprovalPolicy)
+	m.daemonAuto = m.approvalMode == "auto"
+	m.sessionStatus = snapshot.Status
+	m.lastSeq, m.replayCutoff = 0, snapshot.LastSeq
+	m.pendingApprovals = append([]ipc.PendingApprovalSummary(nil), snapshot.PendingApprovals...)
+	m.toolNamesByCall = make(map[string]string)
+	m.finishedTurns = make(map[string]bool)
+	m.activeTurnID, m.stepStatus = "", ""
+	m.lastLatencyMs, m.activeMCPCount = 0, 0
+	m.sandboxDegraded, m.degradedCaps = false, nil
+	m.transcript = newTranscript()
+	m.printedEntries, m.lastPrintedStart = 0, 0
+	m.workspaceFiles, m.customCommands = nil, nil
+	m.acItems = nil
+	m.clearAtCompletion()
+	m.ta.Reset()
+	m.pastedBlocks = nil
+	m.sessionsOverlayOpen = false
+	m.setStatusNotice("Switched to session " + shortID(m.sessionID))
+	m.refreshViewport()
+}
+
+func detachPreviousSessionCmd(backend DaemonBackend, id string) tea.Cmd {
+	return func() tea.Msg {
+		if backend != nil && id != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = backend.SessionDetach(ctx, id)
+		}
+		return nil
+	}
+}
+
 func (m *Model) setStatusNotice(notice string) {
 	wasEmpty := m.statusNotice == ""
 	isEmpty := notice == ""
@@ -605,13 +697,18 @@ func (m *Model) setStatusNotice(notice string) {
 }
 
 func (m Model) composerAcceptsPaste() bool {
-	return len(m.pendingApprovals) == 0 && !m.detaching && !m.showHelpOverlay && !m.sessionsOverlayOpen
+	return len(m.pendingApprovals) == 0 && !m.detaching && m.sessionSwitch == nil && !m.showHelpOverlay && !m.sessionsOverlayOpen
 }
 
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
-	if m.sessionsOverlayOpen && k != "ctrl+c" && k != "ctrl+d" {
-		return m.handleSessionsOverlayKey(msg)
+	if k != "ctrl+c" && k != "ctrl+d" {
+		if m.sessionSwitch != nil || m.detaching {
+			return m, nil
+		}
+		if m.sessionsOverlayOpen {
+			return m.handleSessionsOverlayKey(msg)
+		}
 	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
@@ -628,16 +725,29 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "pgup":
+		if m.showHelpOverlay {
+			m.helpOffset = max(0, m.helpOffset-m.helpPageSize())
+			return m, nil
+		}
 		m.vp.PageUp()
 		return m, nil
 
 	case "pgdown":
+		if m.showHelpOverlay {
+			m.helpOffset = min(max(0, len(m.helpLines())-m.helpPageSize()), m.helpOffset+m.helpPageSize())
+			return m, nil
+		}
 		m.vp.PageDown()
 		return m, nil
 
 	case "esc":
 		if m.showHelpOverlay {
 			m.showHelpOverlay = false
+			m.resizeLayout()
+			return m, nil
+		}
+		if len(m.acItems) > 0 && !m.acDismissed {
+			m.acDismissed = true
 			m.resizeLayout()
 			return m, nil
 		}
@@ -707,9 +817,6 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "down":
 			m.acIndex = (m.acIndex + 1) % len(m.acItems)
-			return m, nil
-		case "esc":
-			m.acDismissed = true
 			return m, nil
 		}
 	}
@@ -787,6 +894,7 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 	switch cmdName {
 	case "/help":
 		m.showHelpOverlay = !m.showHelpOverlay
+		m.helpOffset = 0
 		if m.showHelpOverlay {
 			list, _ := commands.Discover(m.configDir, m.workspaceRoot)
 			m.customCommands = list
@@ -838,7 +946,7 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 	case "/mcp":
 		sub := strings.ToLower(strings.TrimSpace(arg))
 		switch sub {
-		case "":
+		case "", "list":
 			m.transcript.appendNotice("Inspecting MCP servers...")
 			m.refreshViewport()
 			return m, listMCPCmd(m.backend, m.workspaceRoot)
@@ -857,7 +965,7 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		default:
-			m.transcript.appendNotice("Usage: /mcp [reload|on|off]")
+			m.transcript.appendNotice("Usage: /mcp [list|reload|on|off]")
 			m.refreshViewport()
 			return m, nil
 		}
@@ -961,10 +1069,10 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 	case "/approval":
 		switch strings.ToLower(arg) {
 		case "ask", "auto":
-			m.approvalMode = strings.ToLower(arg)
-			if m.approvalMode == "ask" && m.daemonAuto {
-				m.transcript.appendNotice("Approval mode badge set to ask (note: session was created on daemon with --approval auto; Tier 1 tools execute automatically in this session).")
+			if strings.EqualFold(arg, "ask") && m.daemonAuto {
+				m.transcript.appendNotice("This session grants Tier 1 automatically. Create a new session with --approval ask to require confirmation.")
 			} else {
+				m.approvalMode = strings.ToLower(arg)
 				m.transcript.appendNotice(fmt.Sprintf("Approval mode set to %s (Tier 2 elevated actions always require manual approval).", m.approvalMode))
 			}
 		default:
@@ -979,7 +1087,7 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		if m.showReasoning {
 			state = "expanded"
 		}
-		m.transcript.appendNotice("Reasoning blocks " + state + ".")
+		m.setStatusNotice("Reasoning blocks " + state + ".")
 		m.refreshViewport()
 		return m, nil
 
@@ -1610,15 +1718,13 @@ func formatByteCount(n int) string {
 func (m Model) renderFooter() string {
 	hint := "Enter send · Alt+C copy · Esc cancel · /help"
 	if m.showHelpOverlay {
-		hint = "Help overlay open — press Esc, Enter, q, or /help to close"
+		hint = "PgUp/PgDn scroll · Esc closes help"
 	}
 	return m.theme.FooterHint.Width(m.width).Render(hint)
 }
 
-func (m Model) renderHelpOverlay() string {
+func (m Model) helpLines() []string {
 	var b strings.Builder
-	b.WriteString(m.theme.HeaderModel.Render("vask Interactive Reference"))
-	b.WriteString("\n\n")
 	b.WriteString(helpText())
 	if len(m.customCommands) > 0 {
 		b.WriteString("\n\nCustom Commands (~/.config/vask/commands & .vask/commands):\n")
@@ -1641,12 +1747,22 @@ func (m Model) renderHelpOverlay() string {
 	b.WriteString("  Esc            Cancel active turn (or close overlay)\n")
 	b.WriteString("  Ctrl+D         Detach cleanly without stopping active daemon turn\n")
 
-	boxW := m.width - 2
-	if boxW < 24 {
-		boxW = 24
-	}
-	content := m.theme.HelpModal.Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
-	return content
+	return strings.Split(ansi.Wrap(terminalText(strings.TrimRight(b.String(), "\n")), max(12, m.width-6), ""), "\n")
+}
+
+func (m Model) helpPageSize() int {
+	chrome := lipgloss.Height(m.renderHeader()) + lipgloss.Height(m.renderComposer()) +
+		lipgloss.Height(m.renderFooter()) + 6
+	return max(1, m.height-chrome)
+}
+
+func (m Model) renderHelpOverlay() string {
+	lines := m.helpLines()
+	page := m.helpPageSize()
+	start := min(m.helpOffset, max(0, len(lines)-page))
+	title := m.theme.HeaderModel.Render("vask Interactive Reference")
+	content := title + "\n\n" + strings.Join(lines[start:min(start+page, len(lines))], "\n")
+	return m.theme.HelpModal.Width(max(18, m.width-2)).Render(content)
 }
 
 func (m Model) renderCompletionBar() string {
@@ -1730,11 +1846,23 @@ func (m *Model) refreshAtSuggestions() {
 	m.atMatchIdx = 0
 }
 
+func formatMention(path string) string {
+	if strings.ContainsAny(path, ",;)]}\"'`<>") || strings.IndexFunc(path, unicode.IsSpace) >= 0 ||
+		strings.HasSuffix(path, "!") || strings.HasSuffix(path, "?") || strings.HasSuffix(path, ".") || strings.HasSuffix(path, ":") {
+		return "@" + strconv.Quote(path)
+	}
+	return "@" + path
+}
+
 func (m *Model) handleAtTabComplete() bool {
 	val := m.ta.Value()
 	atIdx, _, ok := extractTrailingAtPrefix(val)
 	if !ok {
-		return false
+		previous := formatMention(m.atPrefix)
+		if len(m.atMatches) == 0 || !strings.HasSuffix(val, previous) {
+			return false
+		}
+		atIdx = len(val) - len(previous)
 	}
 	if len(m.atMatches) == 0 {
 		m.refreshAtSuggestions()
@@ -1744,7 +1872,7 @@ func (m *Model) handleAtTabComplete() bool {
 	}
 	chosen := m.atMatches[m.atMatchIdx%len(m.atMatches)]
 	m.atMatchIdx = (m.atMatchIdx + 1) % len(m.atMatches)
-	nextVal := val[:atIdx] + "@" + chosen
+	nextVal := val[:atIdx] + formatMention(chosen)
 	m.ta.SetValue(nextVal)
 	m.ta.MoveToEnd()
 	m.atPrefix = chosen
@@ -2024,33 +2152,33 @@ func formatCustomCommandsNotice(list []commands.Command, warnings []string) stri
 func loadMCPCountCmd(b DaemonBackend, workspaceRoot string) tea.Cmd {
 	return func() tea.Msg {
 		if b == nil {
-			return MCPCountLoadedMsg{Count: 0}
+			return MCPCountLoadedMsg{Workspace: workspaceRoot, Count: 0}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		res, err := b.MCPList(ctx, ipc.MCPListParams{WorkspaceRoot: workspaceRoot})
 		if err != nil || res == nil {
-			return MCPCountLoadedMsg{Count: 0}
+			return MCPCountLoadedMsg{Workspace: workspaceRoot, Count: 0}
 		}
-		return MCPCountLoadedMsg{Count: countConnectedMCP(res.Servers)}
+		return MCPCountLoadedMsg{Workspace: workspaceRoot, Count: countConnectedMCP(res.Servers)}
 	}
 }
 
 func loadCustomCommandsCmd(configDir, workspaceRoot string) tea.Cmd {
 	return func() tea.Msg {
 		list, _ := commands.Discover(configDir, workspaceRoot)
-		return CustomCommandsLoadedMsg{Commands: list}
+		return CustomCommandsLoadedMsg{Workspace: workspaceRoot, Commands: list}
 	}
 }
 
 func scanWorkspaceFilesCmd(workspaceRoot string) tea.Cmd {
 	return func() tea.Msg {
 		if strings.TrimSpace(workspaceRoot) == "" {
-			return WorkspaceFilesLoadedMsg{}
+			return WorkspaceFilesLoadedMsg{Workspace: workspaceRoot}
 		}
 		absRoot, err := filepath.Abs(workspaceRoot)
 		if err != nil {
-			return WorkspaceFilesLoadedMsg{}
+			return WorkspaceFilesLoadedMsg{Workspace: workspaceRoot}
 		}
 		var files []string
 		const maxFiles = 400
@@ -2088,7 +2216,7 @@ func scanWorkspaceFilesCmd(workspaceRoot string) tea.Cmd {
 			return nil
 		})
 		sort.Strings(files)
-		return WorkspaceFilesLoadedMsg{Files: files}
+		return WorkspaceFilesLoadedMsg{Workspace: workspaceRoot, Files: files}
 	}
 }
 

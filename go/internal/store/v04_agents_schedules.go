@@ -529,7 +529,7 @@ func (s *Store) ClaimDueSchedule(ctx context.Context, id string, expectedNextRun
 
 	res, err := s.writerDB.ExecContext(ctx, `
 		UPDATE schedules
-		SET last_run_at = ?, next_run_at = ?, last_status = 'running'
+		SET last_run_at = ?, next_run_at = ?, last_session_id = NULL, last_status = 'running'
 		WHERE id = ? AND enabled = 1 AND next_run_at = ?`,
 		nowUnixMs, newNextRunAt, id, expectedNextRunAt,
 	)
@@ -583,14 +583,14 @@ func (s *Store) RecordScheduleTrigger(ctx context.Context, id string, lastRunAt 
 	if lastRunAt > 0 {
 		res, err = s.writerDB.ExecContext(ctx, `
 			UPDATE schedules
-			SET last_run_at = ?, last_session_id = COALESCE(?, last_session_id), last_status = ?
+			SET last_run_at = ?, last_session_id = ?, last_status = ?
 			WHERE id = ?`,
 			lastRunAt, sessNull, lastStatus, id,
 		)
 	} else {
 		res, err = s.writerDB.ExecContext(ctx, `
 			UPDATE schedules
-			SET last_session_id = COALESCE(?, last_session_id), last_status = ?
+			SET last_session_id = ?, last_status = ?
 			WHERE id = ?`,
 			sessNull, lastStatus, id,
 		)

@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"errors"
 	"github.com/vask-ai/vask/internal/ipc"
+	"strconv"
 )
 
 func TestClientConcurrentCallsAndBoundedEventOverflow(t *testing.T) {
@@ -91,7 +93,28 @@ func TestClientConcurrentCallsAndBoundedEventOverflow(t *testing.T) {
 		t.Fatalf("expected dropped events > 0 when event channel was unconsumed")
 	}
 
-	// Concurrent pings should succeed cleanly even with full event channel.
+	read := 0
+	events := c.Events()
+	for {
+		select {
+		case _, ok := <-events:
+			if !ok {
+				events = nil
+			} else {
+				read++
+			}
+		case <-ctx.Done():
+			t.Fatal("event overflow left the consumer blocked")
+		}
+		if events == nil {
+			break
+		}
+	}
+	if read != eventChannelCapacity {
+		t.Fatalf("drained %d events, want %d", read, eventChannelCapacity)
+	}
+
+	// Concurrent pings should succeed cleanly after closing the event feed.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -208,5 +231,55 @@ func TestEnsureDaemonRunningNoAutostartAndAutostartLifecycle(t *testing.T) {
 	statusAfter := GetDaemonStatus(ctx, sockPath)
 	if statusAfter.Running {
 		t.Fatalf("expected daemon to be stopped, got %+v", statusAfter)
+	}
+}
+
+func TestStopDaemonRefusesUnverifiedPID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent.sock")
+	process := exec.Command("sleep", "20")
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = process.Process.Kill()
+		_ = process.Wait()
+	}()
+	if err := os.WriteFile(PIDPath(path), []byte(strconv.Itoa(process.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, _, err := StopDaemon(t.Context(), path); stopped || err == nil {
+		t.Fatalf("unverified daemon stop = %v, %v", stopped, err)
+	}
+}
+
+func TestAutostartLockRespectsContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vaskd.sock")
+	unlock, err := acquireAutostartLock(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if second, err := acquireAutostartLock(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		if second != nil {
+			second()
+		}
+		t.Fatalf("competing autostart lock error = %v", err)
+	}
+}
+
+func TestStaleSocketCleanupRefusesLiveListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vaskd.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if removed, err := RemoveStaleDaemonSocket(t.Context(), path); removed || err == nil {
+		t.Fatalf("removed=%v, err=%v for live socket", removed, err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("live socket was modified: %v, %v", info, err)
 	}
 }

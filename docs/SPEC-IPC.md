@@ -283,8 +283,8 @@ Every session state transition uses one canonical envelope:
 | `tool.completed` | `{ "callId", "tool"?, "ok": bool, "exitCode"?: int, "durationMs": int, "summary", "output"?: object }` | Tool finished |
 | `runner.restarted` | `{ "workspaceRoot" }` | Long-lived workspace `vask-runner` respawned after unexpected exit |
 | `turn.usage` | `{ "inputTokens", "outputTokens", "cachedTokens", "provider", "model" }` | Token usage accounting |
-| `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly |
-| `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted |
+| `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly. The session snapshot is idle when this event is published. |
+| `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted. The session snapshot is idle when this event is published for the active turn. |
 | `session.compacted` | `{ "compactedThroughSeq", "summary", "estimatedTokensBefore", "estimatedTokensAfter" }` | Older turns compacted into summary while preserving immutable event log |
 | `session.rewound` | `{ "rewoundTurns", "targetTurnId"?, "rewoundToSeq", "restoredFiles"?, "deletedFiles"? }` | Active LLM context and workspace edits rewound to checkpoint |
 | `subagent.started` | `{ "subagentId", "parentTurnId", "childSessionId", "role", "goal" }` | Child subagent session started for parent turn |
@@ -424,6 +424,8 @@ Emitted if Landlock, `seccomp`, or egress rules block an attempted syscall or pa
 | LLM provider stream idle | `60s` between chunks | `300s` | Retry per backoff policy or emit `turn.failed` |
 
 ### Backpressure
+
+A synchronous runner response that would exceed the frame limit returns `ERR_FRAME_TOO_LARGE` for the request. The runner can accept the next frame on the same connection.
 - `vask-runner` enforces `maxOutputBytes` per `exec.run` and drops excess output after setting `outputTruncated: true` rather than exhausting daemon RAM.
 - `vaskd` uses bounded per-client outbound queues (`256` events). If a slow GUI/TUI client falls behind, `vaskd` disconnects it cleanly; the client reconnects with `session.attach(afterSeq)` to catch up from SQLite.
 

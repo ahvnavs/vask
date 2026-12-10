@@ -21,13 +21,13 @@ type ScheduleSpec struct {
 	interval time.Duration
 	isCron   bool
 
-	minutes  [60]bool
-	hours    [24]bool
-	dom      [32]bool // 1..31
-	months   [13]bool // 1..12
-	dow      [7]bool  // 0..6 (0=Sun)
-	domWild  bool
-	dowWild  bool
+	minutes [60]bool
+	hours   [24]bool
+	dom     [32]bool // 1..31
+	months  [13]bool // 1..12
+	dow     [7]bool  // 0..6 (0=Sun)
+	domWild bool
+	dowWild bool
 }
 
 var monthNames = map[string]int{
@@ -212,7 +212,8 @@ func (s *ScheduleSpec) Next(after time.Time) time.Time {
 
 	loc := after.Location()
 	t := after.Truncate(time.Minute).Add(time.Minute)
-	limit := after.Add(4 * 366 * 24 * time.Hour)
+	// A non-leap century can leave eight years between February 29ths.
+	limit := after.AddDate(8, 0, 1)
 
 	for !t.After(limit) {
 		if !s.months[int(t.Month())] {
@@ -223,11 +224,9 @@ func (s *ScheduleSpec) Next(after time.Time) time.Time {
 			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
 			continue
 		}
-		if !s.hours[t.Hour()] {
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
-			continue
-		}
-		if !s.minutes[t.Minute()] {
+		if !s.hours[t.Hour()] || !s.minutes[t.Minute()] {
+			// Advance in elapsed time so a skipped local hour cannot map
+			// back to the same instant during a DST transition.
 			t = t.Add(time.Minute)
 			continue
 		}
@@ -446,7 +445,9 @@ func (d *Daemon) triggerSchedule(ctx context.Context, sched store.Schedule, nowM
 	if recordRunTime {
 		runTs = nowMs
 	}
-	_ = d.store.RecordScheduleTrigger(context.Background(), sched.ID, runTs, sess.SessionID, "running")
+	if err := d.store.RecordScheduleTrigger(ctx, sched.ID, runTs, sess.SessionID, "running"); err != nil {
+		return "", "", ipc.NewRPCError(ipc.CodeInternalError, "record schedule trigger: "+err.Error())
+	}
 
 	subRes, rpcErr := d.submitTurn(ctx, ipc.TurnSubmitParams{
 		SessionID: sess.SessionID,

@@ -33,6 +33,8 @@
 
 ---
 
+Daemon startup and doctor cleanup refuse to unlink regular files, symlinks, and live endpoints at the socket path. The stop command verifies the Unix peer UID and PID and sends its signal through a Linux process descriptor.
+
 ## 2. Prompt-Injection Mitigations
 
 1. **Deterministic Policy Gate**: The LLM only *proposes* tool calls (`tool.proposed`). `vaskd` classifies the call independently using normalized tool names, resolved paths, parsed `argv`, and network flags.

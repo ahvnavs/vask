@@ -56,15 +56,22 @@ func runBenchCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
 	if *runs < 1 {
-		*runs = 1
+		fmt.Fprintln(os.Stderr, "--runs must be at least 1")
+		return 2
 	}
 
 	wsRoot := resolveWorkspaceFlag(*workspace)
-	_, _ = config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	if _, err := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil); err != nil {
+		fmt.Fprintf(os.Stderr, "first-run setup failed: %v\n", err)
+		return 1
+	}
 	wsCfg, err := opts.loadConfig(wsRoot, *provider, opts.setFlags["provider"], *model, opts.setFlags["model"], "ask", false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)

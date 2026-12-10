@@ -35,6 +35,7 @@ type headlessConfig struct {
 	HasModel     bool
 	Mode         string
 	HasMode      bool
+	CommandMode  string
 	Approval     string
 	HasApproval  bool
 	WithMCP      bool
@@ -101,6 +102,14 @@ func combinePromptWithStdin(prompt, stdinText string, truncated bool) string {
 	return trimmedPrompt + "\n\n" + header + "\n" + trimmedStdin + "\n</stdin>"
 }
 
+func modeForCommand(current, command string, explicit bool) string {
+	mode, ok := config.NormalizeMode(command)
+	if command == "" || !ok || explicit || (config.IsReadOnlyMode(current) && !config.IsReadOnlyMode(mode)) {
+		return current
+	}
+	return mode
+}
+
 func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	format := strings.ToLower(strings.TrimSpace(cfg.OutputFormat))
 	switch format {
@@ -121,7 +130,11 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		wsRoot = abs
 	}
 
-	bootRes, _ := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	bootRes, err := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "first-run setup failed: %v\n", err)
+		return 1
+	}
 
 	wsCfg, err := opts.loadConfig(wsRoot, cfg.Provider, cfg.HasProvider, cfg.Model, cfg.HasModel, cfg.Approval, cfg.HasApproval)
 	if err != nil {
@@ -194,6 +207,7 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 	sessID := cfg.SessionID
 	var afterSeq int64
 	if sessID == "" {
+		mode = modeForCommand(mode, cfg.CommandMode, cfg.HasMode)
 		cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
 		created, err := c.SessionCreate(cctx, ipc.SessionCreateParams{
 			WorkspaceRoot:   wsRoot,
@@ -225,6 +239,15 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 			return 1
 		}
 		afterSeq = probe.LastSeq
+		if !cfg.HasMode && probe.Mode != "" {
+			mode = probe.Mode
+		}
+		mode = modeForCommand(mode, cfg.CommandMode, cfg.HasMode)
+		if storedApproval, ok := normalizeCLIApproval(probe.ApprovalPolicy); ok && probe.ApprovalPolicy != "" &&
+			cfg.HasApproval && storedApproval != approvalPolicy {
+			fmt.Fprintf(os.Stderr, "session uses approval policy %s; start a new session to use --approval %s\n", storedApproval, approvalPolicy)
+			return 2
+		}
 	}
 
 	sub := true
@@ -312,7 +335,9 @@ func runHeadless(opts commonOpts, cfg headlessConfig) int {
 		case ev, ok := <-c.Events():
 			if !ok {
 				errMsg := "daemon connection closed before turn completed"
-				if err := c.Err(); err != nil && !errors.Is(err, context.Canceled) {
+				if c.DroppedEvents() > 0 {
+					errMsg = fmt.Sprintf("event stream fell behind; use vask attach %s to recover the transcript", sessID)
+				} else if err := c.Err(); err != nil && !errors.Is(err, context.Canceled) {
 					errMsg = fmt.Sprintf("daemon connection closed: %v", err)
 				}
 				fmt.Fprintln(os.Stderr, errMsg)

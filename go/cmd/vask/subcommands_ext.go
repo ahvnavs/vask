@@ -62,7 +62,17 @@ func runRunCmd(opts commonOpts, args []string) int {
 
 	wsRoot := resolveWorkspaceFlag("")
 	cfgDir := opts.resolvedConfigDir()
-	_, _ = config.SeedStarterCommands(cfgDir)
+	if *listOnly && rejectExtraArgs(fs) {
+		return 2
+	}
+	if *asJSON && !*listOnly {
+		fmt.Fprintln(os.Stderr, "--json requires --list; use --output-format json to run a command")
+		return 2
+	}
+	if _, err := config.SeedStarterCommands(cfgDir); err != nil {
+		fmt.Fprintf(os.Stderr, "seed starter commands: %v\n", err)
+		return 1
+	}
 
 	if *listOnly {
 		list, warnings := commands.Discover(cfgDir, wsRoot)
@@ -138,13 +148,6 @@ func runRunCmd(opts commonOpts, args []string) int {
 	}
 
 	expandedPrompt := cmdDef.Expand(combinedInput)
-	effMode := *mode
-	hasMode := opts.setFlags["mode"]
-	if !hasMode && cmdDef.Mode != "" {
-		effMode = cmdDef.Mode
-		hasMode = true
-	}
-
 	return runHeadless(opts, headlessConfig{
 		Prompt:       expandedPrompt,
 		StdinLoaded:  true,
@@ -154,8 +157,9 @@ func runRunCmd(opts commonOpts, args []string) int {
 		HasProvider:  opts.setFlags["provider"],
 		Model:        *model,
 		HasModel:     opts.setFlags["model"],
-		Mode:         effMode,
-		HasMode:      hasMode,
+		Mode:         *mode,
+		HasMode:      opts.setFlags["mode"],
+		CommandMode:  cmdDef.Mode,
 		Approval:     *approval,
 		HasApproval:  opts.setFlags["approval"],
 		WithMCP:      *withMCP,
@@ -189,6 +193,9 @@ func runIndexCmd(opts commonOpts, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if rejectExtraArgs(fs) {
 		return 2
 	}
 
@@ -284,6 +291,10 @@ func runMCPInspectCmd(opts commonOpts, args []string) int {
 	pos := fs.Args()
 	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
 		fmt.Fprintln(os.Stderr, "usage: vask mcp inspect <server> [--tool <name>] [--call <tool> --args '<json>'] [-i] [--json]")
+		return 2
+	}
+	if (*interactive || *interactiveShort) && *asJSON {
+		fmt.Fprintln(os.Stderr, "--json cannot be combined with interactive MCP inspection")
 		return 2
 	}
 	target := strings.TrimSpace(pos[0])
@@ -575,6 +586,9 @@ func runPackCmd(opts commonOpts, args []string) int {
 
 	switch sub {
 	case "list":
+		if rejectExtraArgs(fs) {
+			return 2
+		}
 		catalog := packs.Catalog()
 		if *asJSON {
 			enc := json.NewEncoder(os.Stdout)

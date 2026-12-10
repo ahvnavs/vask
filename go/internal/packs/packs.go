@@ -1,6 +1,8 @@
 package packs
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -177,36 +179,30 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 		})
 	}
 
-	cmdDir := filepath.Join(configDir, "commands")
 	if len(pack.Commands) > 0 {
-		if err := os.MkdirAll(cmdDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create commands dir %s: %w", cmdDir, err)
+		if err := os.MkdirAll(configDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create pack config directory: %w", err)
 		}
-	}
-	for _, cmd := range pack.Commands {
-		dstPath := filepath.Join(cmdDir, cmd.Name+".md")
-		_, statErr := os.Stat(dstPath)
-		existed := statErr == nil
-		if existed && !opts.OverwriteCommands {
+		root, err := os.OpenRoot(configDir)
+		if err != nil {
+			return nil, fmt.Errorf("open pack config directory: %w", err)
+		}
+		defer root.Close()
+		if err := root.MkdirAll("commands", 0o700); err != nil {
+			return nil, fmt.Errorf("create pack commands directory: %w", err)
+		}
+		for _, cmd := range pack.Commands {
+			dst := filepath.Join("commands", cmd.Name+".md")
+			status, err := installCommandTemplate(root, dst, cmd.Content, opts.OverwriteCommands)
+			if err != nil {
+				return nil, fmt.Errorf("write command %s: %w", dst, err)
+			}
 			res.Commands = append(res.Commands, InstalledCommandStatus{
 				Name:   cmd.Name,
-				Path:   dstPath,
-				Status: "skipped_existing",
+				Path:   filepath.Join(configDir, dst),
+				Status: status,
 			})
-			continue
 		}
-		if err := os.WriteFile(dstPath, []byte(strings.TrimSpace(cmd.Content)+"\n"), 0o600); err != nil {
-			return nil, fmt.Errorf("write command %s: %w", dstPath, err)
-		}
-		status := "installed"
-		if existed {
-			status = "updated"
-		}
-		res.Commands = append(res.Commands, InstalledCommandStatus{
-			Name:   cmd.Name,
-			Path:   dstPath,
-			Status: status,
-		})
 	}
 
 	for _, pr := range prereqs {
@@ -225,6 +221,41 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 	}
 
 	return res, nil
+}
+
+func installCommandTemplate(root *os.Root, dst, content string, overwrite bool) (string, error) {
+	_, statErr := root.Lstat(dst)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return "", statErr
+	}
+	if statErr == nil && !overwrite {
+		return "skipped_existing", nil
+	}
+	tmp := filepath.Join("commands", ".pack-"+rand.Text())
+	file, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer root.Remove(tmp)
+	_, writeErr := file.WriteString(strings.TrimSpace(content) + "\n")
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return "", err
+	}
+	if !overwrite {
+		if err := root.Link(tmp, dst); errors.Is(err, os.ErrExist) {
+			return "skipped_existing", nil
+		} else if err != nil {
+			return "", err
+		}
+		return "installed", nil
+	}
+	if err := root.Rename(tmp, dst); err != nil {
+		return "", err
+	}
+	if statErr == nil {
+		return "updated", nil
+	}
+	return "installed", nil
 }
 
 var builtinCatalog = []Pack{

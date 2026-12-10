@@ -265,6 +265,41 @@ func (a *sessionActor) emitEvent(ctx context.Context, in store.AppendEventInput)
 	return a.daemon.store.AppendEvent(ctx, in)
 }
 
+// Publish terminal events only after the session row is idle. Keep the actor
+// locked until the accompanying state event is recorded so a client reacting
+// to completion can start maintenance against the complete timeline.
+func (a *sessionActor) finishTurn(op queuedOp, eventType, reason string, payload map[string]any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ctx := context.Background()
+	idle := "idle"
+	from := "running"
+	if a.awaitingApproval {
+		from = "awaiting_approval"
+	}
+	a.awaitingApproval = false
+	a.activeTurnID = ""
+	a.activeCancel = nil
+	_, _ = a.emitEvent(ctx, store.AppendEventInput{
+		SessionID:    a.sessionID,
+		TurnID:       op.turnID,
+		OpID:         op.opID,
+		Type:         eventType,
+		UpdateStatus: &idle,
+		ClearTurnID:  true,
+		Payload:      payload,
+	})
+	_, _ = a.emitEvent(ctx, store.AppendEventInput{
+		SessionID:    a.sessionID,
+		TurnID:       op.turnID,
+		OpID:         op.opID,
+		Type:         "session.state_changed",
+		UpdateStatus: &idle,
+		ClearTurnID:  true,
+		Payload:      map[string]any{"from": from, "to": idle, "reason": reason},
+	})
+}
+
 func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queuedOp) {
 	turnStart := time.Now()
 	nowMs := turnStart.UnixMilli()
@@ -359,42 +394,11 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		doneMs := time.Now().UnixMilli()
 		_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, turnStatus, nil, &doneMs, &code, &cleanMsg)
 
-		idleStatus := "idle"
-		a.mu.Lock()
-		fromStatus := "running"
-		if a.awaitingApproval {
-			fromStatus = "awaiting_approval"
-		}
-		a.awaitingApproval = false
-		a.mu.Unlock()
-		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-			SessionID: a.sessionID,
-			TurnID:    op.turnID,
-			OpID:      op.opID,
-			Type:      "turn.failed",
-			Payload: map[string]any{
-				"code":      code,
-				"message":   cleanMsg,
-				"retryable": retryable,
-			},
+		a.finishTurn(op, "turn.failed", turnStatus, map[string]any{
+			"code":      code,
+			"message":   cleanMsg,
+			"retryable": retryable,
 		})
-		_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-			SessionID:    a.sessionID,
-			TurnID:       op.turnID,
-			OpID:         op.opID,
-			Type:         "session.state_changed",
-			UpdateStatus: &idleStatus,
-			ClearTurnID:  true,
-			Payload: map[string]any{
-				"from":   fromStatus,
-				"to":     "idle",
-				"reason": turnStatus,
-			},
-		})
-		a.mu.Lock()
-		a.activeTurnID = ""
-		a.activeCancel = nil
-		a.mu.Unlock()
 		a.daemon.notifySubagentFinished(context.Background(), a.sessionID, turnStatus, cleanMsg)
 		a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, turnStatus)
 	}
@@ -1008,34 +1012,10 @@ func (a *sessionActor) executeTurn(daemonCtx, turnCtx context.Context, op queued
 		if len(toolCalls) == 0 {
 			doneMs := time.Now().UnixMilli()
 			_ = a.daemon.store.UpdateTurnStatus(context.Background(), op.turnID, "completed", nil, &doneMs, nil, nil)
-			idleStatus := "idle"
-			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-				SessionID: a.sessionID,
-				TurnID:    op.turnID,
-				OpID:      op.opID,
-				Type:      "turn.completed",
-				Payload: map[string]any{
-					"durationMs": time.Since(turnStart).Milliseconds(),
-					"finalText":  finalText,
-				},
+			a.finishTurn(op, "turn.completed", "turn_completed", map[string]any{
+				"durationMs": time.Since(turnStart).Milliseconds(),
+				"finalText":  finalText,
 			})
-			_, _ = a.emitEvent(context.Background(), store.AppendEventInput{
-				SessionID:    a.sessionID,
-				TurnID:       op.turnID,
-				OpID:         op.opID,
-				Type:         "session.state_changed",
-				UpdateStatus: &idleStatus,
-				ClearTurnID:  true,
-				Payload: map[string]any{
-					"from":   "running",
-					"to":     "idle",
-					"reason": "turn_completed",
-				},
-			})
-			a.mu.Lock()
-			a.activeTurnID = ""
-			a.activeCancel = nil
-			a.mu.Unlock()
 			a.daemon.notifySubagentFinished(context.Background(), a.sessionID, "completed", finalText)
 			a.daemon.notifyScheduleSessionStatus(context.Background(), a.sessionID, "completed")
 			return

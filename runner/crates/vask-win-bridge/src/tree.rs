@@ -118,12 +118,13 @@ pub fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
+    let suffix = if max_bytes >= 3 { "..." } else { "" };
+    let mut end = max_bytes - suffix.len();
+    while !s.is_char_boundary(end) {
         end -= 1;
     }
     let mut out = s[..end].to_string();
-    out.push_str("...");
+    out.push_str(suffix);
     out
 }
 
@@ -253,5 +254,17 @@ mod tests {
                 max_nodes: MAX_ALLOWED_NODES
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::truncate_utf8;
+
+    #[test]
+    fn truncated_utf8_includes_ellipsis_in_byte_budget() {
+        assert_eq!(truncate_utf8("éééé", 7), "éé...");
+        assert_eq!(truncate_utf8("éé", 2), "é");
+        assert_eq!(truncate_utf8("éé", 1), "");
     }
 }

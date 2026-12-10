@@ -141,3 +141,21 @@ func TestRedactorScrubsVaultSecretsAndPatterns(t *testing.T) {
 		t.Fatalf("RedactJSON produced invalid JSON: %s", string(cleanJSON))
 	}
 }
+
+func TestVaultRejectsInvalidKDFBeforeDerivingKey(t *testing.T) {
+	env := vaultEnvelope{
+		Version: 1, Mode: ModePassphrase,
+		KDF: &kdfParams{Algo: "argon2id", Time: 0, MemoryKiB: argonMemory, Threads: 0},
+	}
+	dir := t.TempDir()
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, vaultFileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, nil); !errors.Is(err, ErrVaultCorrupt) {
+		t.Fatalf("open with invalid KDF = %v, want ErrVaultCorrupt", err)
+	}
+}

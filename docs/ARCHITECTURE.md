@@ -47,6 +47,8 @@ Every interactive session is hosted inside `vaskd`, not inside the terminal proc
 
 ---
 
+When a terminal client cannot keep up with its bounded event buffer, its event stream closes explicitly. The client can reconnect from its last processed sequence, and the connection can still carry ordinary RPC replies.
+
 ## 3. Event-Loop Lifecycle (`Op` Queue -> `Event` Stream -> SQLite)
 
 Each session runs an isolated single-writer actor loop inside `vaskd` to eliminate lock contention and race conditions across concurrent clients.

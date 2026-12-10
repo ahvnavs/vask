@@ -111,6 +111,7 @@ func SeedStarterCommands(configDir string) (int, error) {
 		_, werr := f.WriteString(spec.Content)
 		cerr := f.Close()
 		if werr != nil {
+			_ = os.Remove(target)
 			return seeded, fmt.Errorf("write %s: %w", spec.Filename, werr)
 		}
 		if cerr != nil {
@@ -119,9 +120,15 @@ func SeedStarterCommands(configDir string) (int, error) {
 		seeded++
 	}
 
-	// Best-effort marker so deleted starter commands stay deleted if the user removes them.
-	_ = os.WriteFile(markerPath, []byte("v1\n"), 0o600)
-	return seeded, nil
+	// Leave existing markers intact, including one created by another process.
+	marker, err := os.OpenFile(markerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return seeded, nil
+	}
+	if err != nil {
+		return seeded, fmt.Errorf("mark starter commands seeded: %w", err)
+	}
+	return seeded, marker.Close()
 }
 
 // DetectedProvider describes an auto-detected cloud environment key or local inference engine.
@@ -199,7 +206,7 @@ func AutoDetectProvider(ctx context.Context, ollamaBaseURL string, probeClient *
 
 	for _, name := range localDetectionOrder {
 		eng, ok := byName[name]
-		if !ok || !eng.Reachable {
+		if !ok || !eng.Reachable || len(eng.Models) == 0 {
 			continue
 		}
 		preset, _ := llm.LookupPreset(name)

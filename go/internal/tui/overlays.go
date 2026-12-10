@@ -7,23 +7,33 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/vask-ai/vask/internal/ipc"
 )
 
 type sessionSwitchedMsg struct {
-	SessionID string
-	Err       error
+	Target ipc.SessionSummary
+	Result *ipc.SessionAttachResult
+	Err    error
 }
 
-func switchSessionCmd(backend DaemonBackend, sessionID string) tea.Cmd {
+type sessionSwitch struct {
+	targetID string
+	first    *EventMsg
+}
+
+func switchSessionCmd(backend DaemonBackend, target ipc.SessionSummary) tea.Cmd {
 	return func() tea.Msg {
 		if backend == nil {
-			return sessionSwitchedMsg{SessionID: sessionID}
+			return sessionSwitchedMsg{Target: target, Err: fmt.Errorf("daemon is disconnected")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := backend.SessionAttach(ctx, ipc.SessionAttachParams{SessionID: sessionID})
-		return sessionSwitchedMsg{SessionID: sessionID, Err: err}
+		result, err := backend.SessionAttach(ctx, ipc.SessionAttachParams{SessionID: target.SessionID})
+		if err == nil && result == nil {
+			err = fmt.Errorf("daemon returned no session")
+		}
+		return sessionSwitchedMsg{Target: target, Result: result, Err: err}
 	}
 }
 
@@ -62,7 +72,14 @@ func (m Model) handleSessionsOverlayKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		return m, nil
 	case "enter":
 		if len(filtered) > 0 && m.sessionsSelected < len(filtered) {
-			target := filtered[m.sessionsSelected].SessionID
+			target := filtered[m.sessionsSelected]
+			if target.SessionID == m.sessionID {
+				m.sessionsOverlayOpen = false
+				return m, nil
+			}
+			m.sessionSwitch = &sessionSwitch{targetID: target.SessionID}
+			m.clipboardPasteID++
+			m.setStatusNotice("Attaching to session " + shortID(target.SessionID) + "…")
 			return m, switchSessionCmd(m.backend, target)
 		}
 		return m, nil
@@ -97,11 +114,9 @@ func (m Model) renderSessionsOverlay() string {
 	if len(filtered) == 0 {
 		b.WriteString("  (no matching sessions)\n")
 	} else {
-		limit := len(filtered)
-		if limit > 12 {
-			limit = 12
-		}
-		for i := 0; i < limit; i++ {
+		limit := min(len(filtered), max(1, min(12, m.height-15)))
+		start := max(0, min(m.sessionsSelected-limit+1, len(filtered)-limit))
+		for i := start; i < start+limit; i++ {
 			s := filtered[i]
 			cursor := "  "
 			if i == m.sessionsSelected {
@@ -111,10 +126,11 @@ func (m Model) renderSessionsOverlay() string {
 			if title == "" {
 				title = "(untitled)"
 			}
-			b.WriteString(fmt.Sprintf("%s%s  [%s]  %s\n", cursor, shortID(s.SessionID), s.WorkspaceRoot, title))
+			row := fmt.Sprintf("%s%s  [%s]  %s", cursor, shortID(s.SessionID), terminalText(s.WorkspaceRoot), terminalText(title))
+			b.WriteString(ansi.Truncate(row, max(10, m.width-6), "…") + "\n")
 		}
 	}
-	return m.theme.HelpModal.Width(max(40, m.width-2)).Render(strings.TrimRight(b.String(), "\n"))
+	return m.theme.HelpModal.Width(max(18, m.width-2)).Render(strings.TrimRight(b.String(), "\n"))
 }
 
 var builtinSlashAutocomplete = []autocompleteItem{
@@ -124,12 +140,10 @@ var builtinSlashAutocomplete = []autocompleteItem{
 	{Text: "/mode", Desc: "Switch mode (code|plan|architect|ask)"},
 	{Text: "/approval", Desc: "Switch approval policy (ask|auto)"},
 	{Text: "/mcp", Desc: "Inspect or reload MCP servers"},
-	{Text: "/pack", Desc: "List or install curated packs"},
 	{Text: "/commands", Desc: "List custom slash commands"},
 	{Text: "/diff", Desc: "Show workspace diff"},
 	{Text: "/copy", Desc: "Copy the latest assistant response"},
 	{Text: "/rewind", Desc: "Rewind last turn"},
-	{Text: "/clear", Desc: "Clear transcript"},
 	{Text: "/quit", Desc: "Detach and exit TUI"},
 }
 
@@ -147,32 +161,17 @@ var subcommandAutocomplete = map[string][]autocompleteItem{
 	},
 	"/mcp": {
 		{Text: "/mcp list", Desc: "List configured MCP servers"},
-		{Text: "/mcp tools", Desc: "List MCP tools"},
 		{Text: "/mcp reload", Desc: "Reload MCP servers"},
+		{Text: "/mcp on", Desc: "Expose MCP tool schemas"},
+		{Text: "/mcp off", Desc: "Restore lazy tool selection"},
 	},
-	"/pack": {
-		{Text: "/pack list", Desc: "List curated packs"},
-		{Text: "/pack info", Desc: "Inspect a pack"},
-		{Text: "/pack install", Desc: "Install a pack"},
-	},
-}
-
-var flagAutocomplete = []autocompleteItem{
-	{Text: "--provider", Desc: "Provider or profile"},
-	{Text: "--model", Desc: "Model name override"},
-	{Text: "--mode", Desc: "Execution mode"},
-	{Text: "--approval", Desc: "Approval policy"},
-	{Text: "--tool-scope", Desc: "Tool schema scope"},
-	{Text: "--output-format", Desc: "Headless output format"},
-	{Text: "--with-mcp", Desc: "Attach MCP schemas"},
-	{Text: "--fix", Desc: "Safe remediation"},
 }
 
 func (m *Model) refreshAutocomplete() {
 	val := m.ta.Value()
 	m.acItems = nil
 	m.acIndex = 0
-	if val == "" {
+	if val == "" || m.ta.Line() != 0 || m.ta.Column() != len([]rune(val)) {
 		return
 	}
 
@@ -204,17 +203,12 @@ func (m *Model) refreshAutocomplete() {
 		return
 	}
 
-	// Flags: --...
+	// Only slash commands with flags should suggest flags in the composer.
 	fields := strings.Fields(val)
-	if len(fields) > 0 {
+	if len(fields) > 1 && fields[0] == "/rewind" {
 		last := fields[len(fields)-1]
-		if strings.HasPrefix(last, "--") && !strings.HasSuffix(val, " ") {
-			for _, it := range flagAutocomplete {
-				if strings.HasPrefix(it.Text, last) {
-					m.acItems = append(m.acItems, it)
-				}
-			}
-			return
+		if strings.HasSuffix(val, last) && strings.HasPrefix(last, "-") && strings.HasPrefix("--force", last) {
+			m.acItems = append(m.acItems, autocompleteItem{Text: "--force", Desc: "Confirm overwriting conflicting changes"})
 		}
 	}
 }
@@ -226,7 +220,7 @@ func (m *Model) acceptAutocomplete() {
 	chosen := m.acItems[m.acIndex].Text
 	val := m.ta.Value()
 	if strings.HasPrefix(chosen, "--") {
-		idx := strings.LastIndex(val, "--")
+		idx := strings.LastIndexAny(val, " \t") + 1
 		if idx >= 0 {
 			m.ta.SetValue(val[:idx] + chosen + " ")
 		}
@@ -240,11 +234,9 @@ func (m *Model) acceptAutocomplete() {
 
 func (m Model) renderAutocompletePopup() string {
 	var b strings.Builder
-	limit := len(m.acItems)
-	if limit > 6 {
-		limit = 6
-	}
-	for i := 0; i < limit; i++ {
+	limit := min(len(m.acItems), 6)
+	start := max(0, min(m.acIndex-limit+1, len(m.acItems)-limit))
+	for i := start; i < start+limit; i++ {
 		it := m.acItems[i]
 		cursor := "  "
 		if i == m.acIndex {

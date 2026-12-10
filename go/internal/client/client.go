@@ -88,7 +88,8 @@ func (c *Client) SocketPath() string {
 }
 
 // Events returns the bounded channel of incoming `event.emitted` notifications.
-// The channel is closed when the socket reader exits.
+// The channel closes when the socket reader exits or when the client falls
+// behind. The caller can reconnect from its last sequence after an overflow.
 func (c *Client) Events() <-chan ipc.EventEmittedParams {
 	return c.events
 }
@@ -127,7 +128,12 @@ func (c *Client) closeTransport() {
 
 func (c *Client) readLoop() {
 	defer c.wg.Done()
-	defer close(c.events)
+	eventsClosed := false
+	defer func() {
+		if !eventsClosed {
+			close(c.events)
+		}
+	}()
 	defer c.closeTransport()
 
 	for {
@@ -142,12 +148,18 @@ func (c *Client) readLoop() {
 			if frame.Method == "event.emitted" {
 				var ev ipc.EventEmittedParams
 				if json.Unmarshal(frame.Params, &ev) == nil {
+					if eventsClosed {
+						c.droppedEvents.Add(1)
+						continue
+					}
 					select {
 					case c.events <- ev:
 					case <-c.done:
 						return
 					default:
 						c.droppedEvents.Add(1)
+						eventsClosed = true
+						close(c.events)
 					}
 				}
 			}

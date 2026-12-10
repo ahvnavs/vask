@@ -134,6 +134,9 @@ func Open(configDir string, redactor *Redactor) (*Vault, error) {
 		}
 		return v, nil
 	case ModePassphrase:
+		if _, err := passphraseSalt(&env); err != nil {
+			return nil, err
+		}
 		v.mode = ModePassphrase
 		v.locked = true
 		if hasEnvPass && envPass != "" {
@@ -344,13 +347,23 @@ func (v *Vault) unlockWithKeyfile(env *vaultEnvelope) error {
 	return nil
 }
 
-func (v *Vault) unlockWithPassphrase(env *vaultEnvelope, passphrase string) error {
-	if env.KDF == nil || env.KDF.Algo != "argon2id" {
-		return fmt.Errorf("%w: missing argon2id parameters", ErrVaultCorrupt)
+func passphraseSalt(env *vaultEnvelope) ([]byte, error) {
+	kdf := env.KDF
+	if kdf == nil || kdf.Algo != "argon2id" || kdf.Time != argonTime ||
+		kdf.MemoryKiB != argonMemory || kdf.Threads != argonThreads {
+		return nil, fmt.Errorf("%w: invalid v1 Argon2id parameters", ErrVaultCorrupt)
 	}
-	salt, err := base64.StdEncoding.DecodeString(env.KDF.SaltB64)
-	if err != nil || len(salt) == 0 {
-		return fmt.Errorf("%w: invalid salt", ErrVaultCorrupt)
+	salt, err := base64.StdEncoding.DecodeString(kdf.SaltB64)
+	if err != nil || len(salt) != saltSize {
+		return nil, fmt.Errorf("%w: invalid salt", ErrVaultCorrupt)
+	}
+	return salt, nil
+}
+
+func (v *Vault) unlockWithPassphrase(env *vaultEnvelope, passphrase string) error {
+	salt, err := passphraseSalt(env)
+	if err != nil {
+		return err
 	}
 	key := argon2.IDKey([]byte(passphrase), salt, env.KDF.Time, env.KDF.MemoryKiB, env.KDF.Threads, keySize)
 	plain, err := openEnvelope(key, env)

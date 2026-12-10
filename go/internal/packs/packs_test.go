@@ -149,3 +149,28 @@ func TestDBPackListInfoAndInstall(t *testing.T) {
 		t.Errorf("existing user command was overwritten: got %q", string(gotBytes))
 	}
 }
+
+func TestPackOverwriteDoesNotFollowExistingTemplateSymlink(t *testing.T) {
+	dir := t.TempDir()
+	cmdDir := filepath.Join(dir, "commands")
+	if err := os.Mkdir(cmdDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "personal.md")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cmdDir, "review.md")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(dir, "git-dev", InstallOptions{OverwriteCommands: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "keep" {
+		t.Fatalf("symlink target modified: %q, %v", got, err)
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("command was not replaced by a regular file: %v, %v", info, err)
+	}
+}

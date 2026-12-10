@@ -417,6 +417,14 @@ func TestV02CompactionPreservesToolPairsAndThoughtSignature(t *testing.T) {
 		return e.Type == "turn.completed" && e.TurnID == t2.TurnID
 	})
 
+	// The terminal notification is a reliable barrier for maintenance.
+	noSub := false
+	var snapshot ipc.SessionAttachResult
+	c1.call(t, "session.attach", ipc.SessionAttachParams{SessionID: sessRes.SessionID, Subscribe: &noSub}, &snapshot)
+	if snapshot.Status != "idle" {
+		t.Fatalf("session was %q after the completed notification", snapshot.Status)
+	}
+
 	// Compact older turns via session.compact.
 	var compRes ipc.SessionCompactResult
 	c1.call(t, "session.compact", ipc.SessionCompactParams{SessionID: sessRes.SessionID}, &compRes)

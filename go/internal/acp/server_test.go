@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"errors"
 	"github.com/vask-ai/vask/internal/ipc"
 )
 
@@ -353,4 +354,54 @@ func indexStr(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestServeCancellationWhileEditorKeepsInputOpen(t *testing.T) {
+	editor, stdin := io.Pipe()
+	defer stdin.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, err := NewServer(editor, io.Discard, Config{
+		Connect: func(context.Context) (DaemonClient, error) {
+			return nil, errors.New("idle bridge should not connect")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ACP Serve blocked with an open idle stdin after cancellation")
+	}
+}
+
+type failingACPInput struct{ err error }
+
+func (f failingACPInput) Read([]byte) (int, error) { return 0, f.err }
+
+func TestServeReturnsPermanentInputError(t *testing.T) {
+	want := errors.New("stdin interrupted by a transport failure")
+	srv, err := NewServer(failingACPInput{want}, io.Discard, Config{
+		Connect: func(context.Context) (DaemonClient, error) { return nil, want },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, want) {
+			t.Fatalf("Serve error = %v, want %v", err, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ACP repeatedly retried a permanent input error")
+	}
 }

@@ -39,6 +39,9 @@ func runSessionsCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -121,8 +124,8 @@ func runAttachCmd(opts commonOpts, args []string) int {
 	} else {
 		resolvedID, rerr := resolveLatestSessionID(opts, resolveWorkspaceFlag(""))
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "%v (usage: vask attach <session-id> [--after-seq N])\n", rerr)
-			return 2
+			fmt.Fprintf(os.Stderr, "cannot attach to latest session: %v\n", rerr)
+			return 1
 		}
 		sessID = resolvedID
 	}
@@ -136,6 +139,14 @@ func runAttachCmd(opts commonOpts, args []string) int {
 		ToolScope:    *toolScope,
 		HasToolScope: opts.setFlags["tool-scope"],
 	})
+}
+
+func rejectExtraArgs(fs *flag.FlagSet) bool {
+	if fs.NArg() == 0 {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "%s does not take positional arguments; see %s --help\n", fs.Name(), fs.Name())
+	return true
 }
 
 func isHelpArg(arg string) bool {
@@ -158,6 +169,9 @@ func runDaemonCmd(opts commonOpts, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if rejectExtraArgs(fs) {
 		return 2
 	}
 
@@ -273,6 +287,21 @@ func runAuthCmd(opts commonOpts, args []string) int {
 		opts.setFlags[f.Name] = true
 	})
 
+	switch sub {
+	case "set":
+		if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask auth set <provider>  (secret is read from hidden TTY prompt or stdin, never CLI flags)")
+			return 2
+		}
+	case "status", "lock", "unlock":
+		if rejectExtraArgs(fs) {
+			return 2
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown auth command %q; see vask auth --help\n", sub)
+		return 2
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -285,12 +314,7 @@ func runAuthCmd(opts commonOpts, args []string) int {
 
 	switch sub {
 	case "set":
-		pos := fs.Args()
-		if len(pos) != 1 {
-			fmt.Fprintln(os.Stderr, "usage: vask auth set <provider>  (secret is read from hidden TTY prompt or stdin, never CLI flags)")
-			return 2
-		}
-		key := canonicalSecretKey(pos[0])
+		key := canonicalSecretKey(fs.Arg(0))
 		secret, err := readSecretSecure(fmt.Sprintf("Enter secret for %s: ", key))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to read secret: %v\n", err)
@@ -473,6 +497,9 @@ func runModelsCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
@@ -621,7 +648,7 @@ func runDiffCmd(opts commonOpts, args []string) int {
 		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
 		if rerr != nil {
 			fmt.Fprintf(os.Stderr, "%v (usage: vask diff <session-id> [--max-bytes N] [--json])\n", rerr)
-			return 2
+			return 1
 		}
 		sessID = resolvedID
 	}
@@ -702,7 +729,7 @@ func runRewindCmd(opts commonOpts, args []string) int {
 		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
 		if rerr != nil {
 			fmt.Fprintf(os.Stderr, "%v (usage: vask rewind <session-id> [--turns N] [--force] [--json])\n", rerr)
-			return 2
+			return 1
 		}
 		sessID = resolvedID
 	}
@@ -817,6 +844,10 @@ func runMCPCmd(opts commonOpts, args []string) int {
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
+
+	if (sub == "list" || sub == "reload") && rejectExtraArgs(fs) {
+		return 2
+	}
 
 	ws := resolveWorkspaceFlag(*workspace)
 	cfgDir := opts.resolvedConfigDir()
@@ -1041,6 +1072,9 @@ func runWebCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
@@ -1121,6 +1155,9 @@ func runACPCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
@@ -1133,18 +1170,24 @@ func runACPCmd(opts commonOpts, args []string) int {
 		cwd = abs
 	}
 
-	_, _ = config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	if _, err := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil); err != nil {
+		fmt.Fprintf(os.Stderr, "first-run setup failed: %v\n", err)
+		return 1
+	}
 
 	effProvider := *provider
 	effModel := *model
 	effApproval := *approval
-	if wsCfg, cfgErr := opts.loadConfig(cwd, *provider, opts.setFlags["provider"], *model, opts.setFlags["model"], *approval, opts.setFlags["approval"]); cfgErr == nil {
-		if !opts.setFlags["provider"] {
-			effProvider = wsCfg.Provider
-		}
-		if !opts.setFlags["approval"] {
-			effApproval = wsCfg.ApprovalMode
-		}
+	wsCfg, cfgErr := opts.loadConfig(cwd, *provider, opts.setFlags["provider"], *model, opts.setFlags["model"], *approval, opts.setFlags["approval"])
+	if cfgErr != nil {
+		fmt.Fprintf(os.Stderr, "config error: %v\n", cfgErr)
+		return 2
+	}
+	if !opts.setFlags["provider"] {
+		effProvider = wsCfg.Provider
+	}
+	if !opts.setFlags["approval"] {
+		effApproval = wsCfg.ApprovalMode
 	}
 	profile, resolvedModel := resolveProviderAndModel(effProvider, effModel)
 	approvalPolicy, ok := normalizeCLIApproval(effApproval)
@@ -1190,6 +1233,9 @@ func runAgentsCmd(opts commonOpts, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if rejectExtraArgs(fs) {
 		return 2
 	}
 
@@ -1288,6 +1334,29 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 		return 2
 	}
 
+	switch sub {
+	case "add":
+		if rejectExtraArgs(fs) {
+			return 2
+		}
+		if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" {
+			fmt.Fprintln(os.Stderr, "usage: vask schedule add --name <name> --cron \"<expr>\" --workspace <dir> --prompt \"<prompt>\" [--approval ask|auto]")
+			return 2
+		}
+	case "list":
+		if rejectExtraArgs(fs) {
+			return 2
+		}
+	case "enable", "disable", "delete", "run":
+		if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+			fmt.Fprintf(os.Stderr, "usage: vask schedule %s <schedule-id> [--json]\n", sub)
+			return 2
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown schedule command %q; see vask schedule --help\n", sub)
+		return 2
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -1300,10 +1369,6 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 
 	switch sub {
 	case "add":
-		if strings.TrimSpace(*name) == "" || strings.TrimSpace(*cronExpr) == "" || strings.TrimSpace(*prompt) == "" {
-			fmt.Fprintln(os.Stderr, "usage: vask schedule add --name <name> --cron \"<expr>\" --workspace <dir> --prompt \"<prompt>\" [--approval ask|auto]")
-			return 2
-		}
 		ws := resolveWorkspaceFlag(*workspace)
 		res, err := c.ScheduleCreate(ctx, ipc.ScheduleCreateParams{
 			Name:          strings.TrimSpace(*name),
@@ -1360,14 +1425,9 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 		return 0
 
 	case "enable", "disable":
-		pos := fs.Args()
-		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-			fmt.Fprintf(os.Stderr, "usage: vask schedule %s <schedule-id> [--json]\n", sub)
-			return 2
-		}
 		enabled := sub == "enable"
 		res, err := c.ScheduleToggle(ctx, ipc.ScheduleToggleParams{
-			ID:      strings.TrimSpace(pos[0]),
+			ID:      strings.TrimSpace(fs.Arg(0)),
 			Enabled: enabled,
 		})
 		if err != nil {
@@ -1384,12 +1444,7 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 		return 0
 
 	case "delete":
-		pos := fs.Args()
-		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-			fmt.Fprintln(os.Stderr, "usage: vask schedule delete <schedule-id> [--json]")
-			return 2
-		}
-		res, err := c.ScheduleDelete(ctx, strings.TrimSpace(pos[0]))
+		res, err := c.ScheduleDelete(ctx, strings.TrimSpace(fs.Arg(0)))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "schedule.delete failed: %v\n", err)
 			return 1
@@ -1404,12 +1459,7 @@ func runScheduleCmd(opts commonOpts, args []string) int {
 		return 0
 
 	case "run":
-		pos := fs.Args()
-		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
-			fmt.Fprintln(os.Stderr, "usage: vask schedule run <schedule-id> [--json]")
-			return 2
-		}
-		res, err := c.ScheduleRunNow(ctx, strings.TrimSpace(pos[0]))
+		res, err := c.ScheduleRunNow(ctx, strings.TrimSpace(fs.Arg(0)))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "schedule.run_now failed: %v\n", err)
 			return 1
@@ -1491,6 +1541,9 @@ func runWinBridgeCmd(opts commonOpts, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if rejectExtraArgs(fs) {
 		return 2
 	}
 

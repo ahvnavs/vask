@@ -120,34 +120,32 @@ pub fn handle_fs_read(
         )
     })?;
 
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total_lines = u32::try_from(lines.len()).unwrap_or(u32::MAX);
-
     let start_idx = params
         .start_line
         .map(|s| s.saturating_sub(1) as usize)
         .unwrap_or(0);
-    let end_idx = params
-        .end_line
-        .map(|e| (e as usize).min(lines.len()))
-        .unwrap_or(lines.len());
+    let end_idx = params.end_line.map(|e| e as usize).unwrap_or(usize::MAX);
 
-    let mut slice = String::new();
-    if start_idx < end_idx && start_idx < lines.len() {
-        for line in &lines[start_idx..end_idx] {
-            slice.push_str(line);
+    let mut content = String::new();
+    let mut truncated = false;
+    let mut total_lines = 0u32;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        total_lines = total_lines.saturating_add(1);
+        if index < start_idx || index >= end_idx || truncated {
+            continue;
+        }
+        let remaining = max_bytes - content.len();
+        if line.len() <= remaining {
+            content.push_str(line);
+        } else {
+            let mut cut = remaining;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            content.push_str(&line[..cut]);
+            truncated = true;
         }
     }
-
-    let (content, truncated) = if slice.len() > max_bytes {
-        let mut cut = max_bytes;
-        while cut > 0 && !slice.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        (slice[..cut].to_string(), true)
-    } else {
-        (slice, false)
-    };
 
     Ok(FsReadResult {
         path: resolved.rel_display,

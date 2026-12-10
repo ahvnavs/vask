@@ -42,7 +42,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 	fs := flag.NewFlagSet("vask init", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bindCommonFlags(fs, &opts)
-	providerFlag := fs.String("provider", "", "Provider preset (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|openai_compat)")
+	providerFlag := fs.String("provider", "", "Provider preset (see vask models)")
 	modelFlag := fs.String("model", "", "Default model name")
 	baseURLFlag := fs.String("base-url", "", "Override provider base URL")
 	approvalFlag := fs.String("approval", "ask", "Default approval mode: ask|auto")
@@ -53,6 +53,9 @@ func runInitCmd(opts commonOpts, args []string) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if rejectExtraArgs(fs) {
 		return 2
 	}
 	fs.Visit(func(f *flag.Flag) {
@@ -82,7 +85,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 
 	if strings.TrimSpace(*providerFlag) == "" {
 		if !isTTY {
-			fmt.Fprintln(os.Stderr, "usage: vask init --provider <groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|openai_compat> [--model <id>] [--base-url <url>]")
+			fmt.Fprintln(os.Stderr, "usage: vask init --provider <preset> [--model <id>] [--base-url <url>]")
 			return 2
 		}
 		var err error
@@ -96,7 +99,7 @@ func runInitCmd(opts commonOpts, args []string) int {
 		rawProv := strings.TrimSpace(*providerFlag)
 		preset, hasPreset = llm.LookupPreset(rawProv)
 		if !hasPreset {
-			fmt.Fprintf(os.Stderr, "unknown provider preset %q (expected groq, openrouter, openai, gemini, deepseek, ollama, lmstudio, llamacpp, vllm, or openai_compat)\n", rawProv)
+			fmt.Fprintf(os.Stderr, "unknown provider preset %q (see vask models)\n", rawProv)
 			return 2
 		}
 		chosenProfile = preset.Name

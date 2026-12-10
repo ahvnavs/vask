@@ -1139,3 +1139,44 @@ fn fs_patch_mismatch_includes_nearby_lines_and_relocated_line_hint() {
         err_multi.message
     );
 }
+
+#[test]
+fn oversized_json_response_returns_error_and_keeps_ipc_open() {
+    let tw = TempWorkspace::new("oversized-response");
+    // These valid UTF-8 control characters take six bytes each in JSON.
+    fs::write(tw.ws.join("escaped.txt"), vec![0; 3 * 1024 * 1024]).unwrap();
+    let frames = run_session(vec![
+        init_frame(1, &tw.ws),
+        Frame::request(
+            RpcId::Int(2),
+            "fs.read",
+            Some(serde_json::json!({"path": "escaped.txt", "maxBytes": 4 * 1024 * 1024})),
+        )
+        .unwrap(),
+        Frame::request(RpcId::Int(3), "runner.ping", None).unwrap(),
+    ]);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[1].id, RpcId::Int(2));
+    assert_eq!(frames[1].error.as_ref().unwrap().code, CODE_FRAME_TOO_LARGE);
+    assert_eq!(frames[2].id, RpcId::Int(3));
+    assert!(frames[2].result.is_some());
+}
+
+#[test]
+fn runner_help_and_non_unicode_arguments() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Command;
+
+    let runner = env!("CARGO_BIN_EXE_vask-runner");
+    for flag in ["-h", "--help"] {
+        let result = Command::new(runner).arg(flag).output().unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("Usage: vask-runner"));
+    }
+    let result = Command::new(runner)
+        .arg(std::ffi::OsString::from_vec(vec![0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("non-UTF-8"));
+}

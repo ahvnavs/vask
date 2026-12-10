@@ -108,6 +108,9 @@ func runDoctorCmd(opts commonOpts, args []string) int {
 		}
 		return 2
 	}
+	if rejectExtraArgs(fs) {
+		return 2
+	}
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
@@ -118,7 +121,7 @@ func runDoctorCmd(opts commonOpts, args []string) int {
 
 	report := collectDoctorReport(ctx, opts, ws)
 	if *fix {
-		applyDoctorFixes(opts, &report)
+		applyDoctorFixes(ctx, opts, &report)
 	}
 
 	if *asJSON {
@@ -592,18 +595,20 @@ func printDoctorReport(r doctorReport) {
 	}
 }
 
-func applyDoctorFixes(opts commonOpts, report *doctorReport) {
+func applyDoctorFixes(ctx context.Context, opts commonOpts, report *doctorReport) {
 	cfgDir := opts.resolvedConfigDir()
-	if seeded, err := config.SeedStarterCommands(cfgDir); err == nil && seeded > 0 {
+	if seeded, err := config.SeedStarterCommands(cfgDir); err != nil {
+		report.Hints = append(report.Hints, "fix: could not seed starter commands: "+err.Error())
+	} else if seeded > 0 {
 		report.Hints = append(report.Hints, fmt.Sprintf("fix: seeded %d starter command(s) into %s/commands", seeded, cfgDir))
 	}
 
 	sockPath := report.Daemon.SocketPath
 	if sockPath != "" && !report.Daemon.Running && report.Daemon.PID == 0 {
-		if _, err := os.Stat(sockPath); err == nil {
-			if rmErr := os.Remove(sockPath); rmErr == nil {
-				report.Hints = append(report.Hints, fmt.Sprintf("fix: removed stale socket %s", sockPath))
-			}
+		if removed, err := client.RemoveStaleDaemonSocket(ctx, sockPath); err != nil {
+			report.Hints = append(report.Hints, "fix: could not remove stale socket: "+err.Error())
+		} else if removed {
+			report.Hints = append(report.Hints, fmt.Sprintf("fix: removed stale socket %s", sockPath))
 		}
 	}
 

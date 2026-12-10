@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,17 +40,17 @@ const (
 
 // Config configures a Daemon instance.
 type Config struct {
-	SocketPath           string
-	DataDir              string
-	ConfigDir            string
-	RunnerBin            string
-	AllowDegradedSandbox bool
-	OllamaBaseURL        string
-	OpenAIBaseURL        string
-	GeminiBaseURL        string
-	AllowEnvFallback     bool
-	WebAddr              string
-	HasWebAddr           bool
+	SocketPath            string
+	DataDir               string
+	ConfigDir             string
+	RunnerBin             string
+	AllowDegradedSandbox  bool
+	OllamaBaseURL         string
+	OpenAIBaseURL         string
+	GeminiBaseURL         string
+	AllowEnvFallback      bool
+	WebAddr               string
+	HasWebAddr            bool
 	WebAllowRemote        bool
 	HasWebAllowRemote     bool
 	WebTokenPath          string
@@ -126,9 +125,6 @@ func New(parentCtx context.Context, cfg Config) (*Daemon, error) {
 	sockDir := filepath.Dir(cfg.SocketPath)
 	if err := os.MkdirAll(sockDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create socket dir %q: %w", sockDir, err)
-	}
-	if err := os.Chmod(sockDir, 0o700); err != nil {
-		return nil, fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
 	}
 	lockPath := cfg.SocketPath + ".lock"
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -341,9 +337,6 @@ func (d *Daemon) ListenAndServe() error {
 		if err := os.MkdirAll(sockDir, 0o700); err != nil {
 			return fmt.Errorf("create socket dir %q: %w", sockDir, err)
 		}
-		if err := os.Chmod(sockDir, 0o700); err != nil {
-			return fmt.Errorf("chmod socket dir %q: %w", sockDir, err)
-		}
 
 		lockPath := d.cfg.SocketPath + ".lock"
 		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -356,15 +349,11 @@ func (d *Daemon) ListenAndServe() error {
 		}
 		d.lockFile = lf
 	}
-	d.ownsSocket = true
 
-	// Remove stale socket file now that we hold the exclusive flock.
-	if err := os.Remove(d.cfg.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale socket %q: %w", d.cfg.SocketPath, err)
+	// Confirm the existing endpoint is a disconnected socket while holding the lock.
+	if _, err := ipc.RemoveStaleSocket(d.ctx, d.cfg.SocketPath); err != nil {
+		return fmt.Errorf("prepare daemon socket: %w", err)
 	}
-
-	d.pidPath = d.cfg.SocketPath + ".pid"
-	_ = os.WriteFile(d.pidPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
 
 	ln, err := net.Listen("unix", d.cfg.SocketPath)
 	if err != nil {
@@ -374,6 +363,13 @@ func (d *Daemon) ListenAndServe() error {
 		_ = ln.Close()
 		return fmt.Errorf("chmod socket %q: %w", d.cfg.SocketPath, err)
 	}
+	pidPath := d.cfg.SocketPath + ".pid"
+	if err := writeDaemonPID(pidPath); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("write daemon PID: %w", err)
+	}
+	d.pidPath = pidPath
+	d.ownsSocket = true
 	d.listener = ln
 
 	d.tryGo(func() {
@@ -391,6 +387,19 @@ func (d *Daemon) ListenAndServe() error {
 		}
 		d.handleConn(conn)
 	}
+}
+
+func writeDaemonPID(path string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".vaskd-pid-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := fmt.Fprintln(f, os.Getpid())
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // Close gracefully shuts down the UDS server, connected clients, session actors,
@@ -450,13 +459,8 @@ func (d *Daemon) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	if d.ownsSocket {
-		if d.cfg.SocketPath != "" {
-			_ = os.Remove(d.cfg.SocketPath)
-		}
-		if d.pidPath != "" {
-			_ = os.Remove(d.pidPath)
-		}
+	if d.ownsSocket && d.pidPath != "" {
+		_ = os.Remove(d.pidPath)
 	}
 	if d.lockFile != nil {
 		_ = unix.Flock(int(d.lockFile.Fd()), unix.LOCK_UN)

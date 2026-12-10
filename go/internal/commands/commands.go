@@ -3,10 +3,13 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/vask-ai/vask/internal/config"
 )
@@ -28,6 +31,7 @@ var builtinSlashCommands = map[string]bool{
 	"model":     true,
 	"approval":  true,
 	"reasoning": true,
+	"copy":      true,
 	"cancel":    true,
 	"detach":    true,
 	"quit":      true,
@@ -120,6 +124,7 @@ func IsBuiltinSlashCommand(name string) bool {
 }
 
 func loadCommandsFromDir(dir, canonWS, source string, dst map[string]Command, warnings *[]string) {
+	open := os.OpenFile
 	if canonWS != "" {
 		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 			return
@@ -134,9 +139,27 @@ func loadCommandsFromDir(dir, canonWS, source string, dst map[string]Command, wa
 			return
 		}
 		dir = realDir
+		root, err := os.OpenRoot(canonWS)
+		if err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("open workspace commands root %q: %v", canonWS, err))
+			return
+		}
+		defer root.Close()
+		open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+			rel, err := filepath.Rel(canonWS, name)
+			if err != nil {
+				return nil, err
+			}
+			return root.OpenFile(rel, flag, perm)
+		}
 	}
 
-	entries, err := os.ReadDir(dir)
+	dirFile, err := open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	var entries []os.DirEntry
+	if err == nil {
+		entries, err = dirFile.ReadDir(-1)
+		_ = dirFile.Close()
+	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			*warnings = append(*warnings, fmt.Sprintf("read commands dir %q: %v", dir, err))
@@ -169,17 +192,24 @@ func loadCommandsFromDir(dir, canonWS, source string, dst map[string]Command, wa
 			fullPath = realFile
 		}
 
-		info, err := os.Stat(fullPath)
+		file, err := open(fullPath, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			*warnings = append(*warnings, fmt.Sprintf("open command %q: %v", name, err))
+			continue
+		}
+		info, err := file.Stat()
 		if err != nil || !info.Mode().IsRegular() {
+			_ = file.Close()
 			continue
 		}
-		if info.Size() > maxCommandFileBytes {
-			*warnings = append(*warnings, fmt.Sprintf("ignored command %q: exceeds %d bytes", name, maxCommandFileBytes))
-			continue
-		}
-		raw, err := os.ReadFile(fullPath)
+		raw, err := io.ReadAll(io.LimitReader(file, maxCommandFileBytes+1))
+		_ = file.Close()
 		if err != nil {
 			*warnings = append(*warnings, fmt.Sprintf("read command %q: %v", name, err))
+			continue
+		}
+		if len(raw) > maxCommandFileBytes {
+			*warnings = append(*warnings, fmt.Sprintf("ignored command %q: exceeds %d bytes", name, maxCommandFileBytes))
 			continue
 		}
 

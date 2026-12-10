@@ -8,8 +8,18 @@ fn main() -> ExitCode {
     let mut show_version = false;
     let mut show_health = false;
 
-    for arg in std::env::args().skip(1) {
+    for raw in std::env::args_os().skip(1) {
+        let Ok(arg) = raw.into_string() else {
+            eprintln!("vask-runner: non-UTF-8 CLI argument rejected");
+            return ExitCode::from(2);
+        };
         match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: vask-runner [--allow-degraded-sandbox | --health | --version]\n\nWithout flags, serve versioned JSON-RPC over stdin/stdout."
+                );
+                return ExitCode::SUCCESS;
+            }
             "--allow-degraded-sandbox" => allow_degraded_sandbox = true,
             "--version" => show_version = true,
             "--health" => show_health = true,

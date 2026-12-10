@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/vask-ai/vask/internal/ipc"
 )
 
 const defaultStartTimeout = 5 * time.Second
@@ -93,11 +96,13 @@ func EnsureDaemonRunning(ctx context.Context, opts DaemonLaunchOptions) (*Client
 	}
 
 	// Serialize concurrent CLI autostart attempts so only one process spawns vaskd.
-	if unlock, lockErr := acquireAutostartLock(sock); lockErr == nil {
-		defer unlock()
-		if c, _, err := WaitPing(ctx, sock, 400*time.Millisecond); err == nil {
-			return c, nil
-		}
+	unlock, err := acquireAutostartLock(ctx, sock)
+	if err != nil {
+		return nil, fmt.Errorf("acquire daemon startup lock: %w", err)
+	}
+	defer unlock()
+	if c, _, err := WaitPing(ctx, sock, 400*time.Millisecond); err == nil {
+		return c, nil
 	}
 
 	waitCh, logPath, err := spawnDetachedDaemon(opts, sock)
@@ -168,22 +173,32 @@ func EnsureDaemonRunning(ctx context.Context, opts DaemonLaunchOptions) (*Client
 	}
 }
 
-func acquireAutostartLock(sock string) (func(), error) {
+func acquireAutostartLock(ctx context.Context, sock string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(sock+".autostart.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	fd, err := unix.Open(sock+".autostart.lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, err
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = unix.Close(fd)
+			return nil, err
+		}
+		if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err == nil {
+			return func() { _ = unix.Close(fd) }, nil
+		} else if !errors.Is(err, unix.EWOULDBLOCK) {
+			_ = unix.Close(fd)
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
 	}
-	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		_ = f.Close()
-	}, nil
 }
 
 func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, string, error) {
@@ -199,9 +214,6 @@ func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, s
 	logDir := filepath.Dir(logPath)
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("create vaskd log dir %q: %w", logDir, err)
-	}
-	if err := os.Chmod(logDir, 0o700); err != nil {
-		return nil, "", fmt.Errorf("chmod vaskd log dir %q: %w", logDir, err)
 	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -262,8 +274,18 @@ func spawnDetachedDaemon(opts DaemonLaunchOptions, sock string) (<-chan error, s
 
 // ReadDaemonPID reads the PID file corresponding to socketPath, returning 0 if absent/invalid.
 func ReadDaemonPID(socketPath string) int {
-	raw, err := os.ReadFile(PIDPath(socketPath))
+	fd, err := unix.Open(PIDPath(socketPath), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
+		return 0
+	}
+	f := os.NewFile(uintptr(fd), PIDPath(socketPath))
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return 0
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 65))
+	if err != nil || len(raw) > 64 {
 		return 0
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
@@ -292,74 +314,97 @@ func GetDaemonStatus(ctx context.Context, socketPath string) DaemonInfo {
 	return info
 }
 
-// StopDaemon gracefully terminates a running vaskd via SIGTERM using its PID file
-// and waits up to 5 seconds for shutdown.
+// RemoveStaleDaemonSocket checks the endpoint under the daemon lock before removal.
+func RemoveStaleDaemonSocket(ctx context.Context, socketPath string) (bool, error) {
+	if _, err := os.Lstat(socketPath); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	fd, err := unix.Open(socketPath+".lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return false, fmt.Errorf("daemon lock is unavailable: %w", err)
+	}
+	return ipc.RemoveStaleSocket(ctx, socketPath)
+}
+
+// StopDaemon verifies the server's process identity before requesting shutdown.
 func StopDaemon(ctx context.Context, socketPath string) (stopped bool, pid int, err error) {
 	if socketPath == "" {
 		socketPath = DefaultSocketPath()
 	}
 	pid = ReadDaemonPID(socketPath)
 	if pid <= 0 {
-		// Verify whether socket is responding without a PID file.
 		if c, _, pingErr := WaitPing(ctx, socketPath, 300*time.Millisecond); pingErr == nil {
 			_ = c.Close()
 			return false, 0, fmt.Errorf("vaskd is running at %s without a valid pid file (%s)", socketPath, PIDPath(socketPath))
 		}
-		return false, 0, nil
+		return false, 0, ctx.Err()
 	}
 
-	alive, err := isProcessAlive(pid)
-	if err != nil {
-		return false, pid, fmt.Errorf("probe vaskd pid %d: %w", pid, err)
-	}
-	if !alive {
-		_ = os.Remove(PIDPath(socketPath))
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
 		return false, pid, nil
 	}
+	if err != nil {
+		return false, pid, fmt.Errorf("open daemon process descriptor for pid %d: %w", pid, err)
+	}
+	defer unix.Close(pidfd)
 
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
+	c, _, err := WaitPing(ctx, socketPath, 500*time.Millisecond)
+	if err != nil {
+		return false, pid, fmt.Errorf("could not verify daemon at %s for pid %d: %w", socketPath, pid, err)
+	}
+	cred, err := unixPeerCredentials(c.conn)
+	_ = c.Close()
+	if err != nil {
+		return false, pid, err
+	}
+	if int(cred.Pid) != pid || int(cred.Uid) != os.Getuid() {
+		return false, pid, fmt.Errorf("daemon peer credentials do not match pid file %s", PIDPath(socketPath))
+	}
+
+	if err := unix.PidfdSendSignal(pidfd, unix.SIGTERM, nil, 0); err != nil {
+		if errors.Is(err, unix.ESRCH) {
 			return false, pid, nil
 		}
 		return false, pid, fmt.Errorf("send SIGTERM to vaskd pid %d: %w", pid, err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return false, pid, ctx.Err()
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+	for waitCtx.Err() == nil {
+		n, err := unix.Poll(fds, 50)
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			return false, pid, fmt.Errorf("wait for vaskd pid %d: %w", pid, err)
 		}
-		alive, err := isProcessAlive(pid)
-		if err == nil && !alive {
+		if n > 0 && fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
 			return true, pid, nil
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	return false, pid, fmt.Errorf("timed out waiting for vaskd pid %d to exit", pid)
+	return false, pid, fmt.Errorf("waiting for vaskd pid %d to exit: %w", pid, waitCtx.Err())
 }
 
-func isProcessAlive(pid int) (bool, error) {
-	if err := syscall.Kill(pid, 0); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			return false, nil
-		}
-		return false, err
+func unixPeerCredentials(conn net.Conn) (*unix.Ucred, error) {
+	peer, ok := conn.(*net.UnixConn)
+	if !ok {
+		return nil, errors.New("daemon connection is not a Unix socket")
 	}
-	// On Linux containers where PID 1 does not reap reparented children,
-	// a terminated daemon remains as a zombie ('Z') where kill(pid, 0) still succeeds.
-	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	raw, err := peer.SyscallConn()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return true, nil
+		return nil, err
 	}
-	stat := string(statBytes)
-	if idx := strings.LastIndexByte(stat, ')'); idx >= 0 && idx+2 < len(stat) {
-		state := stat[idx+2]
-		if state == 'Z' || state == 'X' {
-			return false, nil
-		}
+	var cred *unix.Ucred
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, sockErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return nil, err
 	}
-	return true, nil
+	return cred, sockErr
 }

@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Vask browser reconnect regression</title>
+<pre id="result">running</pre>
+<script>
+const realTimeout = window.setTimeout.bind(window);
+const results = document.getElementById("result");
+const nativeGet = document.getElementById.bind(document);
+document.getElementById = (id) => {
+  let element = nativeGet(id);
+  if (!element) {
+    element = document.createElement("div");
+    element.id = id;
+    document.body.appendChild(element);
+  }
+  return element;
+};
+
+const sockets = [];
+const timers = new Map();
+let sequence = 0;
+let authResponse = null;
+let authRequests = 0;
+window.setTimeout = (fn, ms) => {
+  const id = ++sequence;
+  timers.set(id, { fn, ms });
+  return id;
+};
+window.clearTimeout = (id) => timers.delete(id);
+
+window.WebSocket = class {
+  constructor(url) {
+    this.url = url;
+    sockets.push(this);
+  }
+  close() {}
+  frame(body) { this.onmessage({ data: JSON.stringify(body) }); }
+  disconnect() { this.onclose(); }
+};
+
+const sessions = [
+  { sessionId: "one", title: "First", status: "idle", workspaceRoot: "/one", lastSeq: 0 },
+  { sessionId: "two", title: "Second", status: "idle", workspaceRoot: "/two", lastSeq: 0 },
+];
+const reply = (data, status = 200) => new Response(JSON.stringify(data), {status});
+window.fetch = (path) => {
+  if (path === "/api/auth/session") {
+    authRequests++;
+    if (authResponse !== null) return authResponse;
+    return Promise.resolve(reply({ authenticated: true }));
+  }
+  if (path.startsWith("/api/sessions")) return Promise.resolve(reply({ sessions }));
+  if (path === "/api/status") return Promise.resolve(reply({ daemonVersion: "test", runnerReady: true }));
+  return Promise.resolve(reply({}));
+};
+</script>
+<script src="../static/app.js"></script>
+<script>
+const settle = () => new Promise((resolve) => realTimeout(resolve, 0));
+const assert = (ok, description) => { if (!ok) throw new Error(description); };
+const reconnectNow = () => {
+  const [id, timer] = timers.entries().next().value;
+  timers.delete(id);
+  return timer.fn();
+};
+
+(async () => {
+  await settle();
+  assert(sockets.length === 1 && sockets[0].url.includes("sessionId=one"), "initial selection");
+  sockets[0].frame({ type: "session.snapshot", session: {...sessions[0], mode: "plan"}, pendingApprovals: [] });
+  assert(nativeGet("mode-select").value === "plan", "snapshot did not set mode");
+  sockets[0].frame({ type: "event.emitted", event: { sessionId: "one", seq: 5, type: "op.accepted", payload: { prompt: "first prompt" } } });
+  sockets[0].frame({ type: "event.emitted", event: { sessionId: "two", seq: 99, type: "op.accepted", payload: { prompt: "foreign prompt" } } });
+  sockets[0].disconnect();
+  await reconnectNow();
+  assert(sockets[1].url.endsWith("afterSeq=5"), "retry did not resume at last accepted event");
+
+  sockets[1].disconnect();
+  await reconnectNow();
+  sockets[2].disconnect();
+  let resolveAuth;
+  authResponse = new Promise((resolve) => { resolveAuth = resolve; });
+  const delayedRetry = reconnectNow();
+  assert(authRequests === 2, "third retry did not probe auth");
+  nativeGet("sessions-list").children[1].click();
+  assert(sockets[3].url.includes("sessionId=two"), "click did not select second session");
+  assert(nativeGet("send-turn-btn").disabled, "composer enabled before the new snapshot");
+  resolveAuth(reply({}, 401));
+  await delayedRetry;
+  assert(sockets.length === 4 && !nativeGet("app-shell").classList.contains("hidden"), "stale retry modified the newly selected session");
+
+  authResponse = null;
+  sockets[3].frame({ type: "session.snapshot", session: sessions[1], pendingApprovals: [{approvalId: "tier2", tier: 2}] });
+  assert(nativeGet("approve-session-btn").disabled, "Tier 2 action offered session approval");
+  assert(!nativeGet("send-turn-btn").disabled, "composer did not enable after snapshot");
+  sockets[3].frame({ type: "event.emitted", event: { sessionId: "two", seq: 1, type: "assistant.delta", payload: { delta: "body text" } } });
+  sockets[3].disconnect();
+  await reconnectNow();
+  sockets[4].disconnect();
+  await reconnectNow();
+  sockets[5].disconnect();
+  authResponse = Promise.resolve(reply({}, 401));
+  await reconnectNow();
+  assert(sockets.length === 6 && !nativeGet("auth-gate").classList.contains("hidden"), "expired auth did not return to login");
+  assert(nativeGet("transcript").textContent.indexOf("body text") === -1, "logout left session content in the transcript");
+  results.textContent = "PASS";
+})().catch((err) => { results.textContent = "FAIL: " + err.message; });
+</script>

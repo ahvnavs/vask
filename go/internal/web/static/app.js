@@ -8,6 +8,9 @@
     lastSeq: 0,
     ws: null,
     wsReconnectTimer: null,
+    wsReconnectAttempts: 0,
+    sessionGeneration: 0,
+    transcriptFrame: null,
     showReasoning: false,
     pendingApprovals: [],
     entries: [],
@@ -89,7 +92,13 @@
 
   function showAuthGate(errText) {
     state.authenticated = false;
+    state.activeSessionId = "";
+    state.activeSession = null;
+    state.sessionGeneration++;
+    state.wsReconnectAttempts = 0;
     closeWebSocket();
+    resetTranscriptState();
+    updateTopbarSessionMeta();
     el.appShell.classList.add("hidden");
     el.authGate.classList.remove("hidden");
     if (errText) {
@@ -249,7 +258,11 @@
   function selectSession(sessionId) {
     if (!sessionId) return;
     state.activeSessionId = sessionId;
+    state.activeSession = null;
+    state.sessionGeneration++;
+    state.wsReconnectAttempts = 0;
     resetTranscriptState();
+    updateTopbarSessionMeta();
     renderSessionsList();
     connectWebSocket(sessionId, 0);
     if (state.drawerMode === "diff") {
@@ -267,6 +280,9 @@
     el.wsStatusBadge.textContent = "connecting";
     el.wsStatusBadge.className = "badge badge-warn";
 
+    const generation = state.sessionGeneration;
+    const isCurrent = () => state.authenticated &&
+      state.activeSessionId === sessionId && state.sessionGeneration === generation;
     const ws = new WebSocket(wsURL);
     state.ws = ws;
 
@@ -285,6 +301,7 @@
         return;
       }
       if (frame.type === "session.snapshot" && frame.session) {
+        state.wsReconnectAttempts = 0;
         state.activeSession = frame.session;
         state.pendingApprovals = Array.isArray(frame.pendingApprovals) ? frame.pendingApprovals : [];
         if (el.modeSelect && frame.session.mode) {
@@ -302,23 +319,24 @@
       state.ws = null;
       el.wsStatusBadge.textContent = "reconnecting";
       el.wsStatusBadge.className = "badge badge-warn";
-      if (state.authenticated && state.activeSessionId === sessionId) {
-        const attempt = (state.wsReconnectAttempts || 0) + 1;
-        state.wsReconnectAttempts = attempt;
+      if (isCurrent()) {
+        const attempt = ++state.wsReconnectAttempts;
         const baseMs = Math.min(30000, 1000 * Math.pow(2, Math.min(attempt - 1, 5)));
         const jitterMs = Math.floor(Math.random() * 500);
         state.wsReconnectTimer = setTimeout(async () => {
+          state.wsReconnectTimer = null;
+          if (!isCurrent()) return;
           if (attempt >= 3) {
             try {
-              const resp = await fetch("/api/sessions", { credentials: "same-origin" });
+              const resp = await fetch("/api/auth/session", { credentials: "same-origin" });
+              if (!isCurrent()) return;
               if (resp.status === 401 || resp.status === 403) {
-                state.authenticated = false;
-                showLogin();
+                showAuthGate("Authentication required.");
                 return;
               }
             } catch (_) {}
           }
-          connectWebSocket(sessionId, state.lastSeq);
+          if (isCurrent()) connectWebSocket(sessionId, state.lastSeq);
         }, baseMs + jitterMs);
       }
     };
@@ -326,7 +344,14 @@
 
   function updateTopbarSessionMeta() {
     const sess = state.activeSession;
-    if (!sess) return;
+    el.sendTurnBtn.disabled = !sess;
+    if (!sess) {
+      el.activeSessionBadge.textContent = "no session";
+      el.activeWsBadge.textContent = "";
+      el.activeModelBadge.textContent = "";
+      el.cancelTurnBtn.disabled = true;
+      return;
+    }
     el.activeSessionBadge.textContent = sess.sessionId;
     el.activeWsBadge.textContent = sess.workspaceRoot || "";
     el.activeModelBadge.textContent = [sess.providerProfile, sess.model].filter(Boolean).join("/");
@@ -357,6 +382,7 @@
   }
 
   function applyEvent(ev) {
+    if (ev.sessionId && ev.sessionId !== state.activeSessionId) return;
     if (ev.seq && ev.seq <= state.lastSeq) return;
     if (ev.seq > state.lastSeq) state.lastSeq = ev.seq;
 
@@ -633,10 +659,20 @@
         break;
     }
 
-    renderTranscript();
+    scheduleTranscriptRender();
+  }
+
+  function scheduleTranscriptRender() {
+    if (state.transcriptFrame !== null) return;
+    state.transcriptFrame = requestAnimationFrame(() => {
+      state.transcriptFrame = null;
+      renderTranscript();
+    });
   }
 
   function renderTranscript() {
+    const scrollTop = el.transcript.scrollTop;
+    const atBottom = el.transcript.scrollHeight - scrollTop - el.transcript.clientHeight <= 16;
     el.transcript.textContent = "";
     if (state.entries.length === 0) {
       const empty = document.createElement("div");
@@ -730,7 +766,7 @@
       el.transcript.appendChild(div);
     }
 
-    el.transcript.scrollTop = el.transcript.scrollHeight;
+    el.transcript.scrollTop = atBottom ? el.transcript.scrollHeight : scrollTop;
   }
 
   function renderApprovalBanner() {
@@ -929,8 +965,10 @@
     el.drawerTitle.textContent = "Workspace Diff";
     el.sideDrawer.classList.remove("hidden");
     el.drawerBody.textContent = "Loading diff...";
+    const generation = state.sessionGeneration;
     try {
       const res = await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/diff`, { method: "GET" });
+      if (state.sessionGeneration !== generation || state.drawerMode !== "diff") return;
       el.drawerBody.textContent = "";
 
       const meta = document.createElement("div");
@@ -963,6 +1001,7 @@
       }
       el.drawerBody.appendChild(pre);
     } catch (err) {
+      if (state.sessionGeneration !== generation || state.drawerMode !== "diff") return;
       el.drawerBody.textContent = "Failed to load diff: " + err.message;
     }
   }
@@ -1119,16 +1158,19 @@
   el.composerForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const prompt = el.promptInput.value.trim();
-    if (!prompt || !state.activeSessionId) return;
+    if (!prompt || !state.activeSession) return;
+    const sessionId = state.activeSessionId;
+    const generation = state.sessionGeneration;
     el.promptInput.value = "";
     try {
       const mode = el.modeSelect ? el.modeSelect.value : "code";
-      await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/turns`, {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/turns`, {
         method: "POST",
         body: JSON.stringify({ prompt, mode }),
       });
     } catch (err) {
-      el.promptInput.value = prompt;
+      if (state.sessionGeneration !== generation) return;
+      if (!el.promptInput.value) el.promptInput.value = prompt;
       state.entries.push({ kind: "error", text: `Submit turn failed: ${err.message}` });
       renderTranscript();
     }

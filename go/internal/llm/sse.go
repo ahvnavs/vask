@@ -16,18 +16,21 @@ import (
 
 const (
 	maxSSELineBytes          = 16 * 1024 * 1024
+	maxSSEEventBytes         = 16 * 1024 * 1024
 	DefaultStreamIdleTimeout = 60 * time.Second
 	DefaultStreamMaxDuration = 300 * time.Second
 )
 
 var (
 	errStreamIdleTimeout = errors.New("llm stream idle timeout")
+	errSSEEventTooLarge  = errors.New("sse event exceeds maximum size")
 	errStreamMaxDuration = errors.New("llm stream exceeded maximum duration")
 )
 
 func readSSEEvents(ctx context.Context, r io.Reader, idleTimeout time.Duration, cancelStream func(error), handle func(data []byte) error) error {
 	br := bufio.NewReaderSize(r, 64*1024)
-	var dataLines [][]byte
+	var data []byte
+	hasData := false
 
 	var idleTimer *time.Timer
 	if idleTimeout > 0 && cancelStream != nil {
@@ -44,12 +47,12 @@ func readSSEEvents(ctx context.Context, r io.Reader, idleTimeout time.Duration, 
 	}
 
 	flush := func() error {
-		if len(dataLines) == 0 {
+		if !hasData {
 			return nil
 		}
-		joined := bytes.Join(dataLines, []byte("\n"))
-		dataLines = dataLines[:0]
-		return handle(joined)
+		event := data
+		data, hasData = nil, false
+		return handle(event)
 	}
 
 	for {
@@ -80,9 +83,18 @@ func readSSEEvents(ctx context.Context, r io.Reader, idleTimeout time.Duration, 
 					if len(payload) > 0 && payload[0] == ' ' {
 						payload = payload[1:]
 					}
-					cp := make([]byte, len(payload))
-					copy(cp, payload)
-					dataLines = append(dataLines, cp)
+					size := len(data) + len(payload)
+					if hasData {
+						size++
+					}
+					if size > maxSSEEventBytes {
+						return errSSEEventTooLarge
+					}
+					if hasData {
+						data = append(data, '\n')
+					}
+					data = append(data, payload...)
+					hasData = true
 				}
 			}
 		}

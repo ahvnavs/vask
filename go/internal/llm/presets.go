@@ -192,13 +192,15 @@ func LookupPreset(name string) (ProviderPreset, bool) {
 
 // KnownSecretEnvVars returns all environment variable names used by built-in provider presets.
 func KnownSecretEnvVars() []string {
-	return []string{
-		"OPENAI_API_KEY",
-		"GEMINI_API_KEY",
-		"GROQ_API_KEY",
-		"OPENROUTER_API_KEY",
-		"DEEPSEEK_API_KEY",
+	var names []string
+	seen := make(map[string]bool)
+	for _, preset := range BuiltinPresets() {
+		if preset.EnvVar != "" && !seen[preset.EnvVar] {
+			names = append(names, preset.EnvVar)
+			seen[preset.EnvVar] = true
+		}
 	}
+	return names
 }
 
 // IsLoopbackBaseURL reports whether baseURL parses cleanly and targets a loopback host

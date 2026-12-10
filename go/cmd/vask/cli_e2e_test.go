@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1536,8 +1537,25 @@ func TestCLICompletionSubcommand(t *testing.T) {
 func TestCLIDoctorFixSafeRemediation(t *testing.T) {
 	cfgDir := t.TempDir()
 	sockPath := filepath.Join(t.TempDir(), "vaskd.sock")
-	if err := os.WriteFile(sockPath, []byte("stale"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	if err := os.WriteFile(sockPath, []byte("preserve this file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI([]string{"--config-dir", cfgDir, "--socket", sockPath, "doctor", "--fix", "--json"}); code != 0 {
+		t.Fatalf("doctor with regular file exited with %d", code)
+	}
+	if got, err := os.ReadFile(sockPath); err != nil || string(got) != "preserve this file" {
+		t.Fatalf("doctor changed the regular file: %q, %v", got, err)
+	}
+	if err := os.Remove(sockPath); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	code := runCLI([]string{"--config-dir", cfgDir, "--socket", sockPath, "doctor", "--fix", "--json"})

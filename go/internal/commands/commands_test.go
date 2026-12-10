@@ -88,3 +88,22 @@ func TestDiscoverLookupExpandAndWorkspaceSymlinkContainment(t *testing.T) {
 		t.Fatal("expected built-in /help shadow to be blocked")
 	}
 }
+
+func TestDiscoverBoundsCommandFilesAndReservesCopy(t *testing.T) {
+	dir := t.TempDir()
+	cmdDir := filepath.Join(dir, "commands")
+	if err := os.MkdirAll(cmdDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{
+		"copy.md": "shadow", "large.md": strings.Repeat("x", maxCommandFileBytes+1), "ok.md": "bounded",
+	} {
+		if err := os.WriteFile(filepath.Join(cmdDir, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands, warnings := Discover(dir, "")
+	if len(commands) != 1 || commands[0].Name != "ok" || len(warnings) != 2 {
+		t.Fatalf("commands = %+v, warnings = %v", commands, warnings)
+	}
+}

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path"
 	"path/filepath"
 	"sort"
@@ -53,11 +54,16 @@ var ragBinaryExts = map[string]bool{
 	".mp3": true, ".wav": true, ".mp4": true, ".mov": true, ".ttf": true, ".woff2": true,
 }
 
+type ragFileReader interface {
+	FSList(context.Context, ipc.FSListParams) (*ipc.FSListResult, error)
+	FSRead(context.Context, ipc.FSReadParams) (*ipc.FSReadResult, error)
+}
+
 // indexWorkspaceWithRunner scans workspaceRoot strictly via vask-runner (fs.list + fs.read),
 // redacts any detected secrets before persistence, and incrementally updates the SQLite FTS5 index.
 func indexWorkspaceWithRunner(
 	ctx context.Context,
-	runner *ipc.RunnerClient,
+	runner ragFileReader,
 	st *store.Store,
 	redactor *vault.Redactor,
 	workspaceRoot string,
@@ -69,7 +75,7 @@ func indexWorkspaceWithRunner(
 		canonWS = workspaceRoot
 	}
 
-	candidates, skipped, err := collectIndexableFiles(ctx, runner)
+	candidates, skipped, complete, err := collectIndexableFiles(ctx, runner)
 	if err != nil {
 		return nil, err
 	}
@@ -85,12 +91,13 @@ func indexWorkspaceWithRunner(
 	}
 
 	var removed []string
-	for oldPath := range existingHashes {
-		if !present[oldPath] {
-			removed = append(removed, oldPath)
+	if complete {
+		for oldPath := range existingHashes {
+			if !present[oldPath] {
+				removed = append(removed, oldPath)
+			}
 		}
 	}
-	sort.Strings(removed)
 
 	var updated []store.WorkspaceFileChunks
 	unchanged := 0
@@ -107,7 +114,10 @@ func indexWorkspaceWithRunner(
 			MaxBytes: &maxRead,
 		})
 		cancel()
-		if rerr != nil || res == nil {
+		if rerr != nil || res == nil || res.Truncated {
+			if existingHashes[relPath] != "" {
+				removed = append(removed, relPath)
+			}
 			skipped++
 			continue
 		}
@@ -121,6 +131,9 @@ func indexWorkspaceWithRunner(
 		}
 		chunks := chunkFileContent(content)
 		if len(chunks) == 0 {
+			if existingHashes[relPath] != "" {
+				removed = append(removed, relPath)
+			}
 			skipped++
 			continue
 		}
@@ -135,6 +148,7 @@ func indexWorkspaceWithRunner(
 		})
 	}
 
+	sort.Strings(removed)
 	meta, err := st.ApplyWorkspaceIndexDiff(ctx, canonWS, removed, updated)
 	if err != nil {
 		return nil, err
@@ -152,10 +166,11 @@ func indexWorkspaceWithRunner(
 	}, nil
 }
 
-func collectIndexableFiles(ctx context.Context, runner *ipc.RunnerClient) (files []string, skipped int, err error) {
+func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []string, skipped int, complete bool, err error) {
 	queue := []string{"."}
 	seenDirs := map[string]bool{".": true}
 	seenFiles := make(map[string]bool)
+	complete = true
 
 	for len(queue) > 0 && len(files) < maxRAGIndexedFiles {
 		dir := queue[0]
@@ -185,12 +200,17 @@ func collectIndexableFiles(ctx context.Context, runner *ipc.RunnerClient) (files
 			shallowCancel()
 			if res.Truncated {
 				skipped++
+				complete = false
 			}
 		}
-		if lerr != nil {
+		if lerr != nil || res == nil {
 			if dir == "." {
-				return nil, skipped, lerr
+				if lerr == nil {
+					lerr = errors.New("runner returned an empty directory listing")
+				}
+				return nil, skipped, false, lerr
 			}
+			complete = false
 			skipped++
 			continue
 		}
@@ -241,7 +261,7 @@ func collectIndexableFiles(ctx context.Context, runner *ipc.RunnerClient) (files
 	}
 
 	sort.Strings(files)
-	return files, skipped, nil
+	return files, skipped, complete && len(files) < maxRAGIndexedFiles, nil
 }
 
 func shouldSkipRAGPath(rel string) bool {

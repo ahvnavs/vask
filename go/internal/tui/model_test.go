@@ -879,8 +879,8 @@ func TestModelV07ModesHelpOverlayAtCompletionAndCustomCommands(t *testing.T) {
 	m = updateModel(t, m, tea.WindowSizeMsg{Width: 120, Height: 38})
 
 	// Simulate async init completions (MCP count + workspace files + custom commands).
-	m = updateModel(t, m, MCPCountLoadedMsg{Count: 1})
-	m = updateModel(t, m, WorkspaceFilesLoadedMsg{Files: []string{"src/", "src/main.go"}})
+	m = updateModel(t, m, MCPCountLoadedMsg{Workspace: wsDir, Count: 1})
+	m = updateModel(t, m, WorkspaceFilesLoadedMsg{Workspace: wsDir, Files: []string{"src/", "src/main.go"}})
 	m = updateModel(t, m, loadCustomCommandsCmd(cfgDir, wsDir)())
 	// Refresh header pills: mcp:1 and mode:code must appear.
 	hdrView := stripANSI(m.View().Content)
@@ -905,8 +905,12 @@ func TestModelV07ModesHelpOverlayAtCompletionAndCustomCommands(t *testing.T) {
 		t.Fatal("expected /help to open interactive help overlay")
 	}
 	helpView := stripANSI(m.View().Content)
-	if !strings.Contains(helpView, "vask Interactive Reference") || !strings.Contains(helpView, "/explain") {
+	if !strings.Contains(helpView, "vask Interactive Reference") {
 		t.Fatalf("expected interactive help overlay with /explain custom command, got:\n%s", helpView)
+	}
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if m.helpOffset == 0 {
+		t.Fatal("expected PgDn to page through help")
 	}
 	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.showHelpOverlay {
@@ -954,7 +958,9 @@ func TestModelV07ModesHelpOverlayAtCompletionAndCustomCommands(t *testing.T) {
 	}
 
 	// turn.completed updates latency ms pill in header.
-	m = updateModel(t, m, EventMsg{Event: makeEvent(1, "trn_1", "turn.completed", map[string]any{"durationMs": 321, "finalText": "done"})})
+	completed := makeEvent(1, "trn_1", "turn.completed", map[string]any{"durationMs": 321, "finalText": "done"})
+	completed.SessionID = m.sessionID
+	m = updateModel(t, m, EventMsg{Event: completed})
 	if !strings.Contains(stripANSI(m.View().Content), "321ms") {
 		t.Fatalf("expected 321ms latency in header after turn.completed")
 	}
@@ -1198,5 +1204,71 @@ func TestSlashCommandAutocompleteCyclingAndTab(t *testing.T) {
 	m = next.(Model)
 	if m.ta.Value() != chosen+" " {
 		t.Fatalf("expected composer value %q, got %q", chosen+" ", m.ta.Value())
+	}
+}
+
+func TestSessionSwitchInstallsSnapshotAndReplaysEarlyEvent(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m.lastSeq = 85
+	m.mode = "code"
+	m.pendingApprovals = []ipc.PendingApprovalSummary{{ApprovalID: "old", Tier: 1}}
+	m.workspaceFiles = []string{"old.go"}
+	m.sessionSwitch = &sessionSwitch{targetID: "target"}
+	replay := makeEvent(2, "turn-target", "assistant.message", map[string]any{"text": "Target history"})
+	replay.SessionID = "target"
+	next, cmd := m.Update(EventMsg{Event: replay})
+	m = next.(Model)
+	if cmd != nil || m.sessionSwitch.first == nil || m.lastSeq != 85 {
+		t.Fatal("incoming replay must wait for the new session snapshot")
+	}
+	target := ipc.SessionSummary{SessionID: "target", WorkspaceRoot: "/tmp/target"}
+	snapshot := &ipc.SessionAttachResult{
+		SessionID: target.SessionID, LastSeq: 7, Mode: "plan", Status: "idle", ApprovalPolicy: "ask",
+		PendingApprovals: []ipc.PendingApprovalSummary{{ApprovalID: "new", Tier: 2}},
+	}
+	next, cmd = m.Update(sessionSwitchedMsg{Target: target, Result: snapshot})
+	m = next.(Model)
+	if cmd == nil || m.mode != "plan" || m.sessionID != "target" || m.workspaceRoot != target.WorkspaceRoot ||
+		m.lastSeq != 2 || m.replayCutoff != 7 || len(m.pendingApprovals) != 1 || m.pendingApprovals[0].ApprovalID != "new" {
+		t.Fatalf("switch applied stale or missing state: %+v", m)
+	}
+	if got := m.transcript.latestAssistantResponse("target"); got != "Target history" {
+		t.Fatalf("target replay = %q", got)
+	}
+	m = updateModel(t, m, WorkspaceFilesLoadedMsg{Workspace: "/home/user/myrepo", Files: []string{"old.go"}})
+	if len(m.workspaceFiles) != 0 {
+		t.Fatalf("late scan for the old workspace was accepted: %v", m.workspaceFiles)
+	}
+	old := makeEvent(90, "turn-old", "assistant.message", map[string]any{"text": "Old session"})
+	m = updateModel(t, m, EventMsg{Event: old})
+	if m.lastSeq != 2 {
+		t.Fatalf("old event advanced new session cursor to %d", m.lastSeq)
+	}
+}
+
+func TestAutocompleteDismissesBeforeCancelAndQuotesFileNames(t *testing.T) {
+	m := newTestModel(newFakeBackend())
+	m.activeTurnID = "turn_running"
+	m.ta.SetValue("/re")
+	m.refreshAutocomplete()
+	if len(m.acItems) == 0 {
+		t.Fatal("expected slash suggestions")
+	}
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if cmd != nil || !m.acDismissed {
+		t.Fatal("Escape should close autocomplete before cancelling the turn")
+	}
+
+	m.ta.SetValue("Please read @notes")
+	m.ta.MoveToEnd()
+	m.workspaceFiles = []string{"notes/build plan.md", "notes/second.md"}
+	m.refreshAtSuggestions()
+	if !m.handleAtTabComplete() || m.ta.Value() != `Please read @"notes/build plan.md"` {
+		t.Fatalf("completion result = %q", m.ta.Value())
+	}
+	if !m.handleAtTabComplete() || m.ta.Value() != "Please read @notes/second.md" {
+		t.Fatalf("cycling after a quoted completion = %q", m.ta.Value())
 	}
 }

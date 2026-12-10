@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,9 +93,10 @@ func (st *sessionState) markReplayDone() {
 
 // Server implements a stdio JSON-RPC 2.0 ACP bridge backed by vaskd.
 type Server struct {
-	cfg    Config
-	reader *ipc.NDJSONReader
-	writer *ipc.NDJSONWriter
+	cfg         Config
+	reader      *ipc.NDJSONReader
+	inputCloser io.Closer
+	writer      *ipc.NDJSONWriter
 
 	writeMu sync.Mutex
 
@@ -133,12 +135,14 @@ func NewServer(in io.Reader, out io.Writer, cfg Config) (*Server, error) {
 	if cfg.AgentVersion == "" {
 		cfg.AgentVersion = defaultAgentVersion
 	}
+	inputCloser, _ := in.(io.Closer)
 	return &Server{
-		cfg:      cfg,
-		reader:   ipc.NewNDJSONReader(in),
-		writer:   ipc.NewNDJSONWriter(out),
-		pending:  make(map[string]chan rpcResult),
-		sessions: make(map[string]*sessionState),
+		cfg:         cfg,
+		inputCloser: inputCloser,
+		reader:      ipc.NewNDJSONReader(in),
+		writer:      ipc.NewNDJSONWriter(out),
+		pending:     make(map[string]chan rpcResult),
+		sessions:    make(map[string]*sessionState),
 	}, nil
 }
 
@@ -146,25 +150,58 @@ func NewServer(in io.Reader, out io.Writer, cfg Config) (*Server, error) {
 func (s *Server) Serve(parentCtx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parentCtx)
 	defer s.shutdown()
+	defer func() {
+		if parentCtx.Err() != nil && s.inputCloser != nil {
+			_ = s.inputCloser.Close()
+		}
+	}()
+
+	type inputFrame struct {
+		line []byte
+		err  error
+	}
+	input := make(chan inputFrame)
+	go func() {
+		for {
+			line, err := s.reader.ReadLine()
+			select {
+			case <-s.ctx.Done():
+				return
+			case input <- inputFrame{line, err}:
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 
 	for {
-		frame, kind, err := s.reader.ReadFrame()
+		var item inputFrame
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case item = <-input:
+		}
+		if errors.Is(item.err, io.EOF) || s.ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(item.err, ipc.ErrFrameTooLarge) {
+			s.sendError(ipc.NullID(), ipc.CodeFrameTooLarge, item.err.Error())
+			return item.err
+		}
+		if item.err != nil {
+			return item.err
+		}
+		if len(bytes.TrimSpace(item.line)) == 0 {
+			continue
+		}
+		frame, kind, err := ipc.UnmarshalFrame(item.line)
 		if err != nil {
-			if errors.Is(err, io.EOF) || s.ctx.Err() != nil {
-				return nil
-			}
 			code := ipc.CodeParseError
-			if errors.Is(err, ipc.ErrFrameTooLarge) {
-				code = ipc.CodeFrameTooLarge
-			} else if errors.Is(err, ipc.ErrInvalidFrame) {
+			if errors.Is(err, ipc.ErrInvalidFrame) {
 				code = ipc.CodeInvalidRequest
 			}
-			if resp, rerr := ipc.NewErrorResponse(ipc.NullID(), ipc.NewRPCError(code, err.Error())); rerr == nil {
-				_ = s.writeFrame(resp)
-			}
-			if errors.Is(err, ipc.ErrFrameTooLarge) {
-				return err
-			}
+			s.sendError(ipc.NullID(), code, err.Error())
 			continue
 		}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -55,14 +56,26 @@ func ExtractContextMentions(prompt string) []contextMention {
 		if start >= len(prompt) {
 			continue
 		}
-		end := start
-		for end < len(prompt) && !isMentionDelimiter(prompt[end]) {
-			end++
+		var cleaned string
+		quoted := prompt[start] == '"'
+		if quoted {
+			literal, err := strconv.QuotedPrefix(prompt[start:])
+			if err != nil {
+				continue
+			}
+			cleaned, err = strconv.Unquote(literal)
+			if err != nil {
+				continue
+			}
+			i = start + len(literal) - 1
+		} else {
+			end := start
+			for end < len(prompt) && !isMentionDelimiter(prompt[end]) {
+				end++
+			}
+			cleaned = trimTrailingMentionPunct(prompt[start:end])
+			i = end - 1
 		}
-		rawToken := prompt[start:end]
-		i = end - 1
-
-		cleaned := trimTrailingMentionPunct(rawToken)
 		if cleaned == "" {
 			continue
 		}
@@ -88,7 +101,7 @@ func ExtractContextMentions(prompt string) []contextMention {
 		out = append(out, contextMention{
 			Path:      norm,
 			IsDirHint: isDir,
-			Explicit:  looksLikePathToken(cleaned),
+			Explicit:  quoted || looksLikePathToken(cleaned),
 		})
 		if len(out) >= maxContextMentions {
 			break

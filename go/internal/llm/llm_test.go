@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -871,5 +872,47 @@ func TestMistralTogetherFireworksPresets(t *testing.T) {
 		if p.Kind != ProviderOpenAICompat {
 			t.Errorf("%s Kind = %q, want %q", tc.name, p.Kind, ProviderOpenAICompat)
 		}
+	}
+}
+
+func TestSSERejectsAnOversizedMultilineEvent(t *testing.T) {
+	line := "data: " + strings.Repeat("x", 1024*1024) + "\n"
+	called := false
+	err := readSSEEvents(t.Context(), strings.NewReader(strings.Repeat(line, 17)+"\n"), 0, nil, func([]byte) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, errSSEEventTooLarge) || called {
+		t.Fatalf("oversized event dispatched=%t, err=%v", called, err)
+	}
+	var got string
+	err = readSSEEvents(t.Context(), strings.NewReader("data: first\ndata: second\n\n"), 0, nil, func(body []byte) error {
+		got = string(body)
+		return nil
+	})
+	if err != nil || got != "first\nsecond" {
+		t.Fatalf("normal multiline event = %q, %v", got, err)
+	}
+}
+
+func TestSecretPretrackingCoversAllProviderPresets(t *testing.T) {
+	env := "  example-provider-key-that-must-be-redacted  "
+	for _, preset := range BuiltinPresets() {
+		if preset.EnvVar == "" {
+			continue
+		}
+		if !slices.Contains(KnownSecretEnvVars(), preset.EnvVar) {
+			t.Errorf("secret environment variable %s is missing from startup redaction", preset.EnvVar)
+		}
+	}
+	t.Setenv("MISTRAL_API_KEY", env)
+	v, err := vault.Open(t.TempDir(), vault.NewRedactor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	_ = NewRouter(RouterConfig{Vault: v, AllowEnvFallback: true})
+	if got := v.Redactor().Redact("before " + strings.TrimSpace(env) + " after"); strings.Contains(got, strings.TrimSpace(env)) {
+		t.Fatal("provider key was not redacted before first model use")
 	}
 }

@@ -56,7 +56,7 @@ func bindCommonFlags(fs *flag.FlagSet, o *commonOpts) {
 	fs.StringVar(&o.ConfigDir, "config-dir", o.ConfigDir, "vaskd vault config directory (for autostart/daemon)")
 	fs.StringVar(&o.RunnerBin, "runner-bin", o.RunnerBin, "Path to vask-runner binary (for autostart/daemon)")
 	fs.BoolVar(&o.AllowDegradedSandbox, "allow-degraded-sandbox", o.AllowDegradedSandbox, "Allow degraded sandbox if kernel lacks Landlock/seccomp")
-	fs.BoolVar(&o.AllowEnvFallback, "allow-env-fallback", o.AllowEnvFallback, "Allow OPENAI_API_KEY / GEMINI_API_KEY env fallback in vaskd")
+	fs.BoolVar(&o.AllowEnvFallback, "allow-env-fallback", o.AllowEnvFallback, "Allow supported provider API keys from the environment in vaskd")
 	fs.StringVar(&o.OllamaBaseURL, "ollama-base-url", o.OllamaBaseURL, "Base URL for local Ollama model discovery/API")
 	fs.StringVar(&o.OpenAIBaseURL, "openai-base-url", o.OpenAIBaseURL, "Base URL for OpenAI-compatible provider")
 	fs.StringVar(&o.GeminiBaseURL, "gemini-base-url", o.GeminiBaseURL, "Base URL for native Gemini provider")
@@ -123,7 +123,7 @@ func runCLI(args []string) int {
 	outputFormat := rootFS.String("output-format", "text", "Headless output format: text|json|ndjson")
 	sessionID := rootFS.String("session", "", "Attach to an existing session ID")
 	afterSeq := rootFS.Int64("after-seq", 0, "Replay events after sequence number when attaching")
-	provider := rootFS.String("provider", "", "Provider or profile (groq|openrouter|openai|gemini|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only|openai_compat)")
+	provider := rootFS.String("provider", "", "Provider preset or configured profile (see vask models)")
 	model := rootFS.String("model", "", "Model name override")
 	mode := rootFS.String("mode", "", "Execution mode: code|plan|architect|ask")
 	approval := rootFS.String("approval", "ask", "Approval mode: ask|auto")
@@ -197,6 +197,9 @@ func runCLI(args []string) int {
 		case "completion":
 			return runCompletionCmd(opts, rest[1:])
 		case "help":
+			if len(rest) > 1 {
+				return runCLI(append(rest[1:], "--help"))
+			}
 			printRootUsage()
 			return 0
 		default:
@@ -211,7 +214,11 @@ func runCLI(args []string) int {
 		headlessPrompt = *promptLong
 	}
 
-	if headlessPrompt != "" {
+	if opts.setFlags["p"] || opts.setFlags["prompt"] {
+		if opts.setFlags["after-seq"] {
+			fmt.Fprintln(os.Stderr, "--after-seq applies only when attaching interactively")
+			return 2
+		}
 		return runHeadless(opts, headlessConfig{
 			Prompt:       headlessPrompt,
 			OutputFormat: *outputFormat,
@@ -233,8 +240,16 @@ func runCLI(args []string) int {
 	}
 
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		if opts.setFlags["after-seq"] {
+			fmt.Fprintln(os.Stderr, "--after-seq applies only when attaching interactively")
+			return 2
+		}
 		stdinText, truncated, serr := readBoundedStdinUTF8(os.Stdin, maxHeadlessStdinBytes)
-		if serr == nil && strings.TrimSpace(stdinText) != "" {
+		if serr != nil {
+			fmt.Fprintf(os.Stderr, "failed to read stdin: %v\n", serr)
+			return 1
+		}
+		if strings.TrimSpace(stdinText) != "" {
 			if truncated {
 				stdinText += "\n\n[stdin truncated at 256 KiB]"
 			}
@@ -261,6 +276,10 @@ func runCLI(args []string) int {
 		}
 	}
 
+	if opts.setFlags["output-format"] {
+		fmt.Fprintln(os.Stderr, "--output-format requires a prompt or non-empty piped stdin")
+		return 2
+	}
 	return runInteractiveTUI(opts, interactiveConfig{
 		SessionID:    *sessionID,
 		AfterSeq:     *afterSeq,
@@ -297,6 +316,15 @@ type interactiveConfig struct {
 }
 
 func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		fmt.Fprintln(os.Stderr, "Interactive mode requires a terminal. Use vask -p or pipe a prompt into vask.")
+		return 2
+	}
+	if cfg.AfterSeq < 0 || (cfg.AfterSeq > 0 && cfg.SessionID == "") {
+		fmt.Fprintln(os.Stderr, "--after-seq must be non-negative and requires an existing session")
+		return 2
+	}
+
 	wsRoot, err := os.Getwd()
 	if err != nil {
 		wsRoot = "."
@@ -305,7 +333,11 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		wsRoot = abs
 	}
 
-	bootRes, _ := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	bootRes, err := config.BootstrapFirstRun(context.Background(), opts.resolvedConfigDir(), opts.OllamaBaseURL, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "first-run setup failed: %v\n", err)
+		return 1
+	}
 
 	var initialNotice string
 	if bootRes.Bootstrapped {
@@ -443,7 +475,12 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		if !cfg.HasMode && attachRes.Mode != "" {
 			effMode = attachRes.Mode
 		}
-		if !cfg.HasApproval && attachRes.ApprovalPolicy != "" {
+		if attachRes.ApprovalPolicy != "" {
+			storedApproval, ok := normalizeCLIApproval(attachRes.ApprovalPolicy)
+			if ok && cfg.HasApproval && storedApproval != approvalPolicy {
+				fmt.Fprintf(os.Stderr, "session uses approval policy %s; start a new session to use --approval %s\n", storedApproval, approvalPolicy)
+				return 2
+			}
 			approvalPolicy = attachRes.ApprovalPolicy
 		}
 	}
@@ -621,13 +658,14 @@ Usage:
   vask web [flags]                     Start the localhost Web UI and print a one-time login link
   vask acp [flags]                     Run the stdio Agent Client Protocol (ACP) bridge
   vask auth <set|status|lock|unlock>   Manage encrypted provider credentials
+  vask completion <bash|zsh|fish>     Print a shell completion script
 
 Common Flags:
   --socket <path>             vaskd Unix domain socket path
   --ollama-base-url <url>     Base URL for local Ollama discovery and inference
   --openai-base-url <url>     Base URL for an OpenAI-compatible provider
   --gemini-base-url <url>     Base URL for the native Google Gemini API
-  --provider <name>           Provider or profile (groq|gemini|openrouter|openai|deepseek|ollama|lmstudio|llamacpp|vllm|coding|fast|reasoning|local-only)
+  --provider <name>           Provider preset or configured profile (see vask models)
   --model <name>              Model name override
   --mode <mode>               Agent mode: code|plan|architect|ask (default: code)
   --approval <ask|auto>       Approval policy (default: ask; Elevated actions always prompt)
