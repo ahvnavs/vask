@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 42,
+  "error": {
+    "code": -32005,
+    "message": "patch conflict: precondition failed on rename/delete",
+    "data": {
+      "path": "src/old_name.go",
+      "operation": "rename",
+      "reason": "hunk context mismatch at line 12"
+    }
+  }
+}

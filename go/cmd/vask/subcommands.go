@@ -395,6 +395,12 @@ func canonicalSecretKey(provider string) string {
 		return "OPENROUTER_API_KEY"
 	case "deepseek":
 		return "DEEPSEEK_API_KEY"
+	case "mistral":
+		return "MISTRAL_API_KEY"
+	case "together", "togetherai", "together-ai":
+		return "TOGETHER_API_KEY"
+	case "fireworks", "fireworksai", "fireworks-ai":
+		return "FIREWORKS_API_KEY"
 	default:
 		return strings.TrimSpace(provider)
 	}

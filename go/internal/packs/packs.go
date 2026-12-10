@@ -683,4 +683,76 @@ Diff / context:
 			"Try piping diffs: `git diff --staged | vask run commit` or `git diff | vask run review`.",
 		},
 	},
+	{
+		Name:        "db",
+		Description: "Offline/local database inspection with read-only PostgreSQL & SQLite MCP templates and SQL review commands",
+		Prerequisites: []Prerequisite{
+			{Binary: "psql", Required: false, Description: "PostgreSQL CLI client for local inspection"},
+			{Binary: "sqlite3", Required: false, Description: "SQLite CLI client for local database inspection"},
+			{Binary: "npx", Required: false, Description: "Run Node-based MCP servers (PostgreSQL)"},
+			{Binary: "uvx", Required: false, Description: "Run Python-based MCP servers (SQLite)"},
+		},
+		MCPServers: []MCPTemplate{
+			{
+				Name:             "postgres",
+				Transport:        config.MCPTransportStdio,
+				RequiredBinary:   "npx",
+				RequiredVaultKey: "POSTGRES_URL",
+				Server: config.MCPServerConfig{
+					Name:      "postgres",
+					Transport: config.MCPTransportStdio,
+					Command:   "npx",
+					Args:      []string{"-y", "@modelcontextprotocol/server-postgres", "vault:POSTGRES_URL"},
+					Enabled:   false,
+				},
+			},
+			{
+				Name:           "sqlite",
+				Transport:      config.MCPTransportStdio,
+				RequiredBinary: "uvx",
+				Server: config.MCPServerConfig{
+					Name:      "sqlite",
+					Transport: config.MCPTransportStdio,
+					Command:   "uvx",
+					Args:      []string{"mcp-server-sqlite", "--db-path", "./local.db"},
+					Enabled:   false,
+				},
+			},
+		},
+		Commands: []CommandTemplate{
+			{
+				Name:        "sql-explain",
+				Description: "Analyze SQL query plans, indexes, and performance bottlenecks",
+				Content: `---
+description: Analyze SQL query structure, EXPLAIN plans, and index usage
+mode: plan
+---
+Inspect the SQL query or EXPLAIN ANALYZE output below in read-only mode.
+Identify sequential scans, missing indexes, N+1 patterns, or lock risks, and propose minimal, safe improvements.
+
+Query / plan:
+{{input}}`,
+			},
+			{
+				Name:        "migration-review",
+				Description: "Review database migrations for lock safety, rollbacks, and data integrity",
+				Content: `---
+description: Review SQL/ORM migrations for downtime, lock contention, and rollback safety
+mode: plan
+---
+Review the database migration below for production safety:
+- Table/metadata lock duration (e.g. concurrent index creation, NOT NULL backfills)
+- Backward compatibility with running application code
+- Rollback / down-migration safety
+- Data loss or constraint risks
+
+Migration:
+{{input}}`,
+			},
+		},
+		SetupNotes: []string{
+			"Store your read-only PostgreSQL connection string in the vault: `vask auth set POSTGRES_URL`, then set `enabled = true` on `[mcp.servers.postgres]`.",
+			"For local SQLite, update `--db-path` under `[mcp.servers.sqlite]` and set `enabled = true`.",
+		},
+	},
 }

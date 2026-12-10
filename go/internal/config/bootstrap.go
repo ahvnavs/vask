@@ -151,6 +151,9 @@ var envDetectionOrder = []struct {
 	{EnvVar: "OPENROUTER_API_KEY", Preset: "openrouter"},
 	{EnvVar: "OPENAI_API_KEY", Preset: "openai"},
 	{EnvVar: "DEEPSEEK_API_KEY", Preset: "deepseek"},
+	{EnvVar: "MISTRAL_API_KEY", Preset: "mistral"},
+	{EnvVar: "TOGETHER_API_KEY", Preset: "together"},
+	{EnvVar: "FIREWORKS_API_KEY", Preset: "fireworks"},
 }
 
 var localDetectionOrder = []string{"ollama", "lmstudio", "llamacpp", "vllm"}

@@ -194,6 +194,8 @@ func runCLI(args []string) int {
 			return runWinBridgeCmd(opts, rest[1:])
 		case "doctor":
 			return runDoctorCmd(opts, rest[1:])
+		case "completion":
+			return runCompletionCmd(opts, rest[1:])
 		case "help":
 			printRootUsage()
 			return 0

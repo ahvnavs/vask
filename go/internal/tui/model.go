@@ -171,12 +171,25 @@ type Model struct {
 	statusNotice    string
 	detaching       bool
 
+	sessionsOverlayOpen bool
+	sessionsList        []ipc.SessionSummary
+	sessionsFilter      string
+	sessionsSelected    int
+
 	customCommands []commands.Command
 	workspaceFiles []string
 	atMatches      []string
 	atMatchIdx     int
 	atPrefix       string
+	acItems        []autocompleteItem
+	acIndex        int
+	acDismissed    bool
 	pastedBlocks   []pastedBlock
+}
+
+type autocompleteItem struct {
+	Text string
+	Desc string
 }
 
 type pastedBlock struct {
@@ -392,9 +405,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case SessionsListedMsg:
 		if msg.Err != nil {
+			m.sessionsOverlayOpen = false
 			m.transcript.appendError(0, "Failed to list sessions: "+msg.Err.Error())
 		} else if msg.Result != nil {
-			m.transcript.appendNotice(formatSessionsNotice(msg.Result.Sessions))
+			m.sessionsList = msg.Result.Sessions
+			m.sessionsSelected = 0
+			if !m.sessionsOverlayOpen {
+				m.transcript.appendNotice(formatSessionsNotice(msg.Result.Sessions))
+			}
+		}
+		m.refreshViewport()
+		return m, nil
+
+	case sessionSwitchedMsg:
+		if msg.Err != nil {
+			m.transcript.appendError(0, "Failed to switch session: "+msg.Err.Error())
+		} else {
+			m.sessionID = msg.SessionID
+			m.sessionsOverlayOpen = false
+			m.setStatusNotice("Switched to session " + shortID(msg.SessionID))
 		}
 		m.refreshViewport()
 		return m, nil
@@ -533,6 +562,25 @@ func (m *Model) setStatusNotice(notice string) {
 
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	if m.sessionsOverlayOpen && k != "ctrl+c" && k != "ctrl+d" {
+		return m.handleSessionsOverlayKey(msg)
+	}
+	if len(m.acItems) > 0 && !m.acDismissed {
+		switch k {
+		case "tab", "right":
+			m.acceptAutocomplete()
+			return m, nil
+		case "up":
+			m.acIndex = (m.acIndex - 1 + len(m.acItems)) % len(m.acItems)
+			return m, nil
+		case "down":
+			m.acIndex = (m.acIndex + 1) % len(m.acItems)
+			return m, nil
+		case "esc":
+			m.acDismissed = true
+			return m, nil
+		}
+	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
 		if m.detaching {
@@ -645,6 +693,8 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.ta, cmd = m.ta.Update(msg)
+	m.acDismissed = false
+	m.refreshAutocomplete()
 	m.refreshAtSuggestions()
 	m.resizeLayout()
 	return m, cmd
@@ -701,7 +751,9 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "/sessions":
-		m.transcript.appendNotice("Fetching sessions from vaskd...")
+		m.sessionsOverlayOpen = true
+		m.sessionsFilter = ""
+		m.sessionsSelected = 0
 		m.refreshViewport()
 		return m, listSessionsCmd(m.backend)
 
@@ -1257,13 +1309,17 @@ func (m Model) View() tea.View {
 	sections = append(sections, m.renderHeader())
 	if m.showHelpOverlay {
 		sections = append(sections, m.renderHelpOverlay())
+	} else if m.sessionsOverlayOpen {
+		sections = append(sections, m.renderSessionsOverlay())
 	} else {
 		sections = append(sections, m.vp.View())
 	}
 	if len(m.pendingApprovals) > 0 {
 		sections = append(sections, m.renderApprovalModal(m.pendingApprovals[0]))
 	}
-	if len(m.atMatches) > 0 {
+	if len(m.acItems) > 0 && !m.acDismissed {
+		sections = append(sections, m.renderAutocompletePopup())
+	} else if len(m.atMatches) > 0 {
 		sections = append(sections, m.renderCompletionBar())
 	}
 	if m.statusNotice != "" {
@@ -1307,7 +1363,7 @@ func (m Model) renderHeader() string {
 	case !m.runnerReady:
 		sandboxBadge = m.theme.BadgeWarn.Render("runner:missing")
 	case m.landlockABI > 0:
-		sandboxBadge = m.theme.BadgeOK.Render(fmt.Sprintf("Landlock ABI %d", m.landlockABI))
+		sandboxBadge = m.theme.BadgeOK.Render("sandbox:landlock")
 	case runtime.GOOS == "linux":
 		sandboxBadge = m.theme.BadgeWarn.Render("No Landlock")
 	default:

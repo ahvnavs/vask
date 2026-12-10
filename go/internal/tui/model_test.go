@@ -285,7 +285,7 @@ func TestModelWindowResizeAndBackgroundColor(t *testing.T) {
 	if v.MouseMode != tea.MouseModeCellMotion {
 		t.Fatalf("expected MouseModeCellMotion, got %v", v.MouseMode)
 	}
-	if !strings.Contains(v.Content, "myrepo") || !strings.Contains(v.Content, "Landlock ABI 5") {
+	if !strings.Contains(v.Content, "myrepo") || !strings.Contains(v.Content, "sandbox:landlock") {
 		t.Fatalf("expected header bar metadata in view, got:\n%s", v.Content)
 	}
 }
@@ -1097,5 +1097,91 @@ func TestModelMultiLinePasteCollapsingNewlineKeysAndPatchDiffPreview(t *testing.
 	}))
 	if t2Cmd != nil || len(m.pendingApprovals) != 1 || m.pendingApprovals[0].ApprovalID != "apr_sub_t2" {
 		t.Fatalf("expected Tier 2 subagent approval to remain interactive, pending=%+v", m.pendingApprovals)
+	}
+}
+
+func TestSessionsOverlayNavigationFilterSwitchAndEsc(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+	m.sessionsOverlayOpen = true
+	m.sessionsList = []ipc.SessionSummary{
+		{SessionID: "ses_alpha", WorkspaceRoot: "/tmp/alpha", Title: "Alpha"},
+		{SessionID: "ses_beta", WorkspaceRoot: "/tmp/beta", Title: "Beta"},
+	}
+
+	// Filter to beta
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
+	m = next.(Model)
+	if len(m.filteredSessions()) != 1 || m.filteredSessions()[0].SessionID != "ses_beta" {
+		t.Fatalf("expected filteredSessions to match ses_beta, got %+v", m.filteredSessions())
+	}
+
+	// Clear filter with backspace
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = next.(Model)
+	if len(m.filteredSessions()) != 2 {
+		t.Fatalf("expected 2 sessions after backspace, got %d", len(m.filteredSessions()))
+	}
+
+	// Navigate down with 'j'
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	if m.sessionsSelected != 1 {
+		t.Fatalf("expected sessionsSelected=1, got %d", m.sessionsSelected)
+	}
+
+	// Copy command with 'c'
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	m = next.(Model)
+	if !strings.Contains(m.statusNotice, "vask attach ses_beta") {
+		t.Fatalf("expected copy notice, got %q", m.statusNotice)
+	}
+
+	// Switch session with Enter -> returns tea.Cmd
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected async switchSessionCmd on Enter")
+	}
+	msg := cmd()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if m.sessionID != "ses_beta" || m.sessionsOverlayOpen {
+		t.Fatalf("expected sessionID=ses_beta and overlay closed, got %q open=%v", m.sessionID, m.sessionsOverlayOpen)
+	}
+
+	// Re-open and dismiss with Esc
+	m.sessionsOverlayOpen = true
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.sessionsOverlayOpen {
+		t.Fatalf("expected Esc to close sessions overlay")
+	}
+}
+
+func TestSlashCommandAutocompleteCyclingAndTab(t *testing.T) {
+	fb := newFakeBackend()
+	m := newTestModel(fb)
+
+	m.ta.SetValue("/m")
+	m.refreshAutocomplete()
+	if len(m.acItems) < 2 {
+		t.Fatalf("expected >=2 autocomplete items for /m, got %d", len(m.acItems))
+	}
+	first := m.acItems[0].Text
+
+	// Cycle down
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(Model)
+	if m.acIndex != 1 || m.acItems[m.acIndex].Text == first {
+		t.Fatalf("expected Down to cycle acIndex to 1")
+	}
+	chosen := m.acItems[m.acIndex].Text
+
+	// Accept with Tab
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = next.(Model)
+	if m.ta.Value() != chosen+" " {
+		t.Fatalf("expected composer value %q, got %q", chosen+" ", m.ta.Value())
 	}
 }

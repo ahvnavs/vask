@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vask-ai/vask/internal/client"
+	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/llm"
 	"github.com/vask-ai/vask/internal/version"
@@ -98,6 +99,7 @@ func runDoctorCmd(opts commonOpts, args []string) int {
 	bindCommonFlags(fs, &opts)
 	workspace := fs.String("workspace", "", "Workspace root to inspect .vask.toml (defaults to cwd)")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
+	fix := fs.Bool("fix", false, "Safely remediate supported issues (seed starter commands, remove stale socket)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -114,6 +116,9 @@ func runDoctorCmd(opts commonOpts, args []string) int {
 	defer cancel()
 
 	report := collectDoctorReport(ctx, opts, ws)
+	if *fix {
+		applyDoctorFixes(opts, &report)
+	}
 
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
@@ -574,5 +579,28 @@ func printDoctorReport(r doctorReport) {
 	}
 	for _, h := range r.Hints {
 		fmt.Printf("Hint:        %s\n", h)
+	}
+}
+
+func applyDoctorFixes(opts commonOpts, report *doctorReport) {
+	cfgDir := opts.resolvedConfigDir()
+	if seeded, err := config.SeedStarterCommands(cfgDir); err == nil && seeded > 0 {
+		report.Hints = append(report.Hints, fmt.Sprintf("fix: seeded %d starter command(s) into %s/commands", seeded, cfgDir))
+	}
+
+	sockPath := report.Daemon.SocketPath
+	if sockPath != "" && !report.Daemon.Running && report.Daemon.PID == 0 {
+		if _, err := os.Stat(sockPath); err == nil {
+			if rmErr := os.Remove(sockPath); rmErr == nil {
+				report.Hints = append(report.Hints, fmt.Sprintf("fix: removed stale socket %s", sockPath))
+			}
+		}
+	}
+
+	if report.Provider.DefaultProvider == "" && !report.Provider.OllamaReachable {
+		report.Hints = append(report.Hints, "remediate provider: run `vask init --provider gemini` or `vask auth set GEMINI_API_KEY`")
+	}
+	if report.Runner.OK && report.Runner.LandlockABI == 0 {
+		report.Hints = append(report.Hints, "remediate kernel: upgrade to Linux 5.13+ with Landlock LSM enabled (sandbox defaults remain strict)")
 	}
 }

@@ -131,6 +131,13 @@ vask attach
 
 ### Local Code Search, Web UI, ACP, Packs, MCP & Schedules
 
+### What's New in v0.7.0
+
+- **Terminal-Native TUI & Live Autocomplete:** Transparent terminal-blending canvas, unobtrusive `sandbox:landlock` status pill, interactive `/sessions` switcher overlay (`Up/Down`/`j/k`, filter, `Enter` switch, `c` copy), and live `/` command, subcommand, `--flag`, and `@file` autocomplete (`Tab`/`Right` to accept).
+- **Shell Completions & Safe Remediation:** `vask completion <bash|zsh|fish>` for all subcommands and flags, plus `vask doctor --fix` to safely seed missing starter commands and clean up stale `vaskd.sock` files.
+- **New Presets & Offline DB Pack:** Built-in `mistral`, `together`, and `fireworks` OpenAI-compatible presets with env auto-detection, plus `vask pack install db` for read-only PostgreSQL & SQLite MCP templates and `/sql-explain` / `/migration-review`.
+- **Editor ACP Guides & Symbol-Boundary RAG:** Copy-pasteable Neovim, Zed, and JetBrains stdio ACP guides ([`docs/ACP_EDITORS.md`](docs/ACP_EDITORS.md)) and pure-Go symbol-boundary chunking for `fs_rag_search`.
+
 ```bash
 # Build and search the zero-dependency SQLite FTS5 workspace index
 vask index

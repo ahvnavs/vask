@@ -36,7 +36,7 @@ fn golden_json_fixtures_round_trip() {
         .collect();
     files.sort();
 
-    assert_eq!(files.len(), 20, "expected 20 .json fixtures: {files:?}");
+    assert_eq!(files.len(), 22, "expected 22 .json fixtures: {files:?}");
 
     for name in &files {
         let raw = fs::read(dir.join(name)).expect("read fixture");
@@ -122,12 +122,19 @@ fn golden_json_fixtures_round_trip() {
                 let r = round_trip_typed::<ExecRunResult>(frame.result.as_ref().expect("result"));
                 Frame::response(frame.id, r).unwrap()
             }
-            "exec_output_utf8.notification.json" | "exec_output_base64.notification.json" => {
+            "exec_output_utf8.notification.json"
+            | "exec_output_base64.notification.json"
+            | "exec_run_timeout.notification.json" => {
                 assert_eq!(kind, FrameKind::Notification);
                 assert!(frame.id.is_absent(), "notification must have absent id");
                 let p =
                     round_trip_typed::<ExecOutputParams>(frame.params.as_ref().expect("params"));
                 Frame::notification(frame.method.unwrap(), Some(p)).unwrap()
+            }
+            "fs_patch_conflict.response.json" => {
+                assert_eq!(kind, FrameKind::ErrorResponse);
+                assert!(frame.error.is_some(), "expected error payload");
+                frame
             }
             "exec_cancel.request.json" => {
                 assert_eq!(kind, FrameKind::Request);

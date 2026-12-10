@@ -1053,7 +1053,7 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vask-runner --health failed: %v\n%s", err, string(runnerHealthOut))
 	}
-	if !strings.Contains(string(runnerHealthOut), "ok vask-runner=0.6.0") || !strings.Contains(string(runnerHealthOut), "commit=") {
+	if !strings.Contains(string(runnerHealthOut), "ok vask-runner=0.7.0") || !strings.Contains(string(runnerHealthOut), "commit=") {
 		t.Fatalf("unexpected vask-runner --health output: %s", string(runnerHealthOut))
 	}
 
@@ -1095,7 +1095,7 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if !rep.Daemon.Running || rep.Daemon.Version != wantVer || rep.Daemon.Commit != wantCommit {
 		t.Fatalf("doctor daemon version mismatch: %+v", rep.Daemon)
 	}
-	if !rep.Runner.OK || rep.Runner.Version != "0.6.0" || rep.Runner.Commit == "" {
+	if !rep.Runner.OK || rep.Runner.Version != "0.7.0" || rep.Runner.Commit == "" {
 		t.Fatalf("doctor runner version mismatch: %+v", rep.Runner)
 	}
 }
@@ -1509,5 +1509,39 @@ func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
 		if !strings.Contains(hErr, "usage: vask "+sub) {
 			t.Fatalf("expected usage line for vask %s --help, got:\n%s", sub, hErr)
 		}
+	}
+}
+
+func TestCLICompletionSubcommand(t *testing.T) {
+	for _, sh := range []string{"bash", "zsh", "fish"} {
+		code := runCLI([]string{"completion", sh})
+		if code != 0 {
+			t.Fatalf("completion %s exited with %d, want 0", sh, code)
+		}
+	}
+	if code := runCLI([]string{"completion"}); code != 2 {
+		t.Fatalf("completion with no args exited with %d, want 2", code)
+	}
+	if code := runCLI([]string{"completion", "powershell"}); code != 2 {
+		t.Fatalf("completion powershell exited with %d, want 2", code)
+	}
+}
+
+func TestCLIDoctorFixSafeRemediation(t *testing.T) {
+	cfgDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "vaskd.sock")
+	if err := os.WriteFile(sockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	code := runCLI([]string{"--config-dir", cfgDir, "--socket", sockPath, "doctor", "--fix", "--json"})
+	if code != 0 {
+		t.Fatalf("doctor --fix exited with %d, want 0", code)
+	}
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale socket %s to be removed", sockPath)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "commands", "review.md")); err != nil {
+		t.Fatalf("expected starter commands to be seeded: %v", err)
 	}
 }

@@ -267,10 +267,22 @@ func chunkFileContent(content string) []store.WorkspaceChunkInput {
 		step = ragChunkLines
 	}
 
-	for start := 0; start < len(lines); start += step {
+	for start := 0; start < len(lines); {
 		end := start + ragChunkLines
 		if end > len(lines) {
 			end = len(lines)
+		} else {
+			// Snap to a symbol boundary within the second half of the window when available.
+			minSplit := start + ragChunkLines/2
+			if minSplit < start+4 {
+				minSplit = start + 4
+			}
+			for idx := end - 1; idx >= minSplit; idx-- {
+				if isSymbolBoundaryLine(lines[idx]) {
+					end = idx
+					break
+				}
+			}
 		}
 		block := strings.TrimSpace(strings.Join(lines[start:end], "\n"))
 		if block != "" {
@@ -286,8 +298,31 @@ func chunkFileContent(content string) []store.WorkspaceChunkInput {
 		if end == len(lines) {
 			break
 		}
+		next := end - ragChunkOverlapLines
+		if next <= start {
+			next = end
+		}
+		start = next
 	}
 	return chunks
+}
+
+var symbolBoundaryPrefixes = []string{
+	"fn ", "pub fn ", "async fn ", "pub async fn ",
+	"impl ", "struct ", "pub struct ", "enum ", "pub enum ", "trait ", "pub trait ",
+	"export function ", "export async function ", "function ", "async function ",
+	"export class ", "class ", "export interface ", "interface ",
+	"def ", "async def ",
+}
+
+func isSymbolBoundaryLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, p := range symbolBoundaryPrefixes {
+		if strings.HasPrefix(trimmed, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func detectLanguage(relPath string) string {

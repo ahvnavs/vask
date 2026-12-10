@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "exec.output",
+  "params": {
+    "callId": "call_timeout_01",
+    "seq": 0,
+    "stream": "stderr",
+    "encoding": "utf8",
+    "data": "process exceeded deadline and was terminated (timed_out=true)\n"
+  }
+}

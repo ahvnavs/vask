@@ -12,7 +12,7 @@ import (
 
 func TestCatalogAndInstallPacks(t *testing.T) {
 	catalog := Catalog()
-	wantPacks := []string{"browser", "git-dev", "inference", "k8s", "media", "mlops", "rag"}
+	wantPacks := []string{"browser", "db", "git-dev", "inference", "k8s", "media", "mlops", "rag"}
 	if len(catalog) != len(wantPacks) {
 		t.Fatalf("expected %d packs, got %d", len(wantPacks), len(catalog))
 	}
@@ -96,5 +96,56 @@ func TestCatalogAndInstallPacks(t *testing.T) {
 	// Unknown pack returns clear error.
 	if _, err := Install(cfgDir, "nonexistent", InstallOptions{}); err == nil || !strings.Contains(err.Error(), "unknown pack") {
 		t.Fatalf("expected unknown pack error, got %v", err)
+	}
+}
+
+func TestDBPackListInfoAndInstall(t *testing.T) {
+	var found bool
+	for _, p := range Catalog() {
+		if p.Name == "db" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected db pack in Catalog()")
+	}
+
+	p, ok := Lookup("db")
+	if !ok {
+		t.Fatalf("Lookup(db) = false, want true")
+	}
+	if len(p.Prerequisites) < 4 {
+		t.Fatalf("expected >=4 prerequisites on db pack, got %d", len(p.Prerequisites))
+	}
+
+	cfgDir := t.TempDir()
+	cmdDir := filepath.Join(cfgDir, "commands")
+	if err := os.MkdirAll(cmdDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	existingPath := filepath.Join(cmdDir, "sql-explain.md")
+	const customContent = "custom user sql-explain\n"
+	if err := os.WriteFile(existingPath, []byte(customContent), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	res, err := Install(cfgDir, "db", InstallOptions{})
+	if err != nil {
+		t.Fatalf("Install(db): %v", err)
+	}
+	if res.Pack != "db" {
+		t.Errorf("Pack = %q, want db", res.Pack)
+	}
+	if _, err := config.Load(cfgDir, t.TempDir(), config.CLIOverrides{}); err != nil {
+		t.Fatalf("config.Load after Install(db): %v", err)
+	}
+
+	gotBytes, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(gotBytes) != customContent {
+		t.Errorf("existing user command was overwritten: got %q", string(gotBytes))
 	}
 }

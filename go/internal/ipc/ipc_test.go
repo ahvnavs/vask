@@ -56,8 +56,8 @@ func TestGoldenJSONFixtures(t *testing.T) {
 			jsonFiles = append(jsonFiles, entry.Name())
 		}
 	}
-	if len(jsonFiles) != 20 {
-		t.Fatalf("expected 20 .json fixtures in testdata/ipc, found %d: %v", len(jsonFiles), jsonFiles)
+	if len(jsonFiles) != 22 {
+		t.Fatalf("expected 22 .json fixtures in testdata/ipc, found %d: %v", len(jsonFiles), jsonFiles)
 	}
 
 	for _, name := range jsonFiles {
@@ -166,7 +166,7 @@ func TestGoldenJSONFixtures(t *testing.T) {
 					t.Fatalf("unexpected exitCode/signal in exec_run_signaled.response.json: %+v", r)
 				}
 				rebuilt, err = NewResponse(frame.ID, r)
-			case "exec_output_utf8.notification.json", "exec_output_base64.notification.json":
+			case "exec_output_utf8.notification.json", "exec_output_base64.notification.json", "exec_run_timeout.notification.json":
 				assertKind(t, kind, FrameNotification)
 				if frame.ID.IsPresent() {
 					t.Fatalf("notification must not have id")
@@ -174,6 +174,9 @@ func TestGoldenJSONFixtures(t *testing.T) {
 				var p ExecOutputParams
 				mustUnmarshalStrict(t, frame.Params, &p)
 				rebuilt, err = NewNotification(frame.Method, p)
+			case "fs_patch_conflict.response.json":
+				assertKind(t, kind, FrameKind(4))
+				rebuilt = frame
 			case "exec_cancel.request.json":
 				assertKind(t, kind, FrameRequest)
 				if s, ok := frame.ID.String(); !ok || s != "req-cancel-1" {

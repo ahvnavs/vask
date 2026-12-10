@@ -843,3 +843,30 @@ func TestBuiltinPresetsAndLocalEngineDiscovery(t *testing.T) {
 		t.Fatalf("expected local-only to reject non-loopback custom endpoint, got: %v", err)
 	}
 }
+
+func TestMistralTogetherFireworksPresets(t *testing.T) {
+	cases := []struct {
+		name      string
+		baseURL   string
+		secretKey string
+	}{
+		{name: "mistral", baseURL: "https://api.mistral.ai/v1", secretKey: "MISTRAL_API_KEY"},
+		{name: "together", baseURL: "https://api.together.xyz/v1", secretKey: "TOGETHER_API_KEY"},
+		{name: "fireworks", baseURL: "https://api.fireworks.ai/inference/v1", secretKey: "FIREWORKS_API_KEY"},
+	}
+	for _, tc := range cases {
+		p, ok := LookupPreset(tc.name)
+		if !ok {
+			t.Fatalf("LookupPreset(%q) = false, want true", tc.name)
+		}
+		if p.BaseURL != tc.baseURL {
+			t.Errorf("%s BaseURL = %q, want %q", tc.name, p.BaseURL, tc.baseURL)
+		}
+		if p.SecretKey != tc.secretKey || p.EnvVar != tc.secretKey {
+			t.Errorf("%s SecretKey/EnvVar = %q/%q, want %q", tc.name, p.SecretKey, p.EnvVar, tc.secretKey)
+		}
+		if p.Kind != ProviderOpenAICompat {
+			t.Errorf("%s Kind = %q, want %q", tc.name, p.Kind, ProviderOpenAICompat)
+		}
+	}
+}

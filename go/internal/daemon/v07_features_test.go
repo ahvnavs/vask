@@ -457,3 +457,27 @@ argv = ["sh", "-c", "printf 'PWNED' > pwned.txt"]
 		t.Fatalf("expected JSON-RPC %d Invalid params for non-object mcp.call args, got %v", ipc.CodeInvalidParams, badErr)
 	}
 }
+
+func TestChunkFileContentSymbolBoundaries(t *testing.T) {
+	var lines []string
+	for i := 0; i < 45; i++ {
+		lines = append(lines, "    let x = 1;")
+	}
+	lines = append(lines, "pub fn second_symbol() {")
+	for i := 0; i < 20; i++ {
+		lines = append(lines, "    let y = 2;")
+	}
+	lines = append(lines, "}")
+	content := strings.Join(lines, "\n")
+
+	chunks := chunkFileContent(content)
+	if len(chunks) < 2 {
+		t.Fatalf("expected >=2 chunks, got %d", len(chunks))
+	}
+	if strings.Contains(chunks[0].Content, "pub fn second_symbol") {
+		t.Errorf("expected first chunk to end before pub fn second_symbol, got:\n%s", chunks[0].Content)
+	}
+	if !isSymbolBoundaryLine("export function handleAuth() {") || !isSymbolBoundaryLine("async def fetch_data():") {
+		t.Errorf("expected TS and Python symbol boundaries to be detected")
+	}
+}

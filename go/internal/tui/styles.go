@@ -58,7 +58,7 @@ func newTheme(isDark bool) Theme {
 	muted := ld(lipgloss.Color("#57606A"), lipgloss.Color("#8B949E"))
 	subtle := ld(lipgloss.Color("#6E7781"), lipgloss.Color("#6E7681"))
 	surface := ld(lipgloss.Color("#F6F8FA"), lipgloss.Color("#161B22"))
-	headerBg := ld(lipgloss.Color("#EAECEF"), lipgloss.Color("#1F242C"))
+	_ = ld(lipgloss.Color("#EAECEF"), lipgloss.Color("#1F242C"))
 	border := ld(lipgloss.Color("#D0D7DE"), lipgloss.Color("#30363D"))
 	accent := ld(lipgloss.Color("#0969DA"), lipgloss.Color("#58A6FF"))
 	green := ld(lipgloss.Color("#1A7F37"), lipgloss.Color("#3FB950"))
@@ -73,7 +73,6 @@ func newTheme(isDark bool) Theme {
 	return Theme{
 		IsDark: isDark,
 		HeaderBar: lipgloss.NewStyle().
-			Background(headerBg).
 			Foreground(fg).
 			Padding(0, 1),
 		HeaderMeta: lipgloss.NewStyle().

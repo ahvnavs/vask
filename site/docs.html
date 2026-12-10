@@ -206,6 +206,8 @@ vask attach</code></pre>
               <tr><td><code>vask daemon start|stop|status</code></td><td>Control the background <code>vaskd</code> daemon</td></tr>
               <tr><td><code>vask web</code></td><td>Launch the localhost Web UI (<code>127.0.0.1</code>) and print a one-time login link</td></tr>
               <tr><td><code>vask acp</code></td><td>Run the stdio Agent Client Protocol bridge for compatible editors</td></tr>
+              <tr><td><code>vask completion &lt;bash|zsh|fish&gt;</code></td><td>Generate static shell completions for all subcommands and flags</td></tr>
+              <tr><td><code>vask doctor --fix</code></td><td>Safely seed missing starter commands and remove stale <code>vaskd.sock</code></td></tr>
               <tr><td><code>vask models</code> / <code>vask doctor</code></td><td>List provider presets/local engines and inspect sandbox + binary health</td></tr>
               <tr><td><code>vask mcp list|reload|test|inspect|trust|untrust</code></td><td>Inspect MCP tool schemas, run test calls, and trust workspace servers</td></tr>
               <tr><td><code>vask pack list|info|install &lt;pack&gt;</code></td><td>Install curated offline MCP + slash-command packs</td></tr>
@@ -456,6 +458,64 @@ vask win-bridge install --allow-processes notepad.exe,Code.exe</code></pre>
           <li><a href="https://github.com/ahvnavs/vask/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noopener">CODE_OF_CONDUCT.md</a> — Contributor Covenant</li>
           <li><a href="https://github.com/ahvnavs/vask/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a> — Release notes</li>
         </ul>
+      </section>
+      <section class="doc-section" id="acp-editors">
+        <h2>Editor ACP Integrations</h2>
+        <p><code>vask acp</code> exposes a stdio Agent Client Protocol (ACP) server backed by <code>vaskd</code>, Landlock/seccomp sandboxing, and the encrypted secret vault. Supported flags: <code>--provider</code>, <code>--model</code>, and <code>--approval</code> (<code>ask</code> | <code>auto</code>).</p>
+
+        <h3>Neovim (codecompanion.nvim)</h3>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>lua/plugins/vask-acp.lua</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-acp-nvim">Copy</button>
+          </div>
+          <pre id="doc-acp-nvim"><code>require("codecompanion").setup({
+  adapters = {
+    acp = {
+      vask = function()
+        return require("codecompanion.adapters").extend("acp", {
+          commands = {
+            default = { "vask", "acp", "--provider", "gemini", "--approval", "ask" },
+          },
+        })
+      end,
+    },
+  },
+})</code></pre>
+        </div>
+
+        <h3>Zed</h3>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>~/.config/zed/settings.json</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-acp-zed">Copy</button>
+          </div>
+          <pre id="doc-acp-zed"><code>{
+  "agent_servers": {
+    "vask": {
+      "command": "vask",
+      "args": ["acp", "--provider", "gemini", "--approval", "ask"]
+    }
+  }
+}</code></pre>
+        </div>
+
+        <h3>JetBrains IDEs</h3>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>.idea/acp.json</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-acp-jetbrains">Copy</button>
+          </div>
+          <pre id="doc-acp-jetbrains"><code>{
+  "servers": {
+    "vask": {
+      "command": "vask",
+      "args": ["acp", "--provider", "gemini", "--approval", "ask"],
+      "transport": "stdio"
+    }
+  }
+}</code></pre>
+        </div>
       </section>
     </main>
   </div>

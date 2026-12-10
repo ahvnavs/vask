@@ -723,3 +723,37 @@ func TestSafeWorkspaceConfigPathAndMergeTOMLFile_RejectsTraversal(t *testing.T) 
 		t.Fatal("mergeTOMLFile(outside workspace) expected error, got nil")
 	}
 }
+
+func TestBootstrapFirstRunDetectsMistralTogetherFireworks(t *testing.T) {
+	for _, tc := range []struct {
+		envVar string
+		preset string
+	}{
+		{envVar: "MISTRAL_API_KEY", preset: "mistral"},
+		{envVar: "TOGETHER_API_KEY", preset: "together"},
+		{envVar: "FIREWORKS_API_KEY", preset: "fireworks"},
+	} {
+		t.Run(tc.preset, func(t *testing.T) {
+			for _, k := range []string{
+				"GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+				"OPENAI_API_KEY", "DEEPSEEK_API_KEY",
+				"MISTRAL_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
+			} {
+				t.Setenv(k, "")
+			}
+			t.Setenv(tc.envVar, "test-key-value")
+
+			cfgDir := t.TempDir()
+			res, err := BootstrapFirstRun(context.Background(), cfgDir, "", nil)
+			if err != nil {
+				t.Fatalf("BootstrapFirstRun: %v", err)
+			}
+			if !res.Bootstrapped {
+				t.Fatalf("expected Bootstrapped=true")
+			}
+			if res.Detected.Profile != tc.preset {
+				t.Errorf("Detected.Profile = %q, want %q", res.Detected.Profile, tc.preset)
+			}
+		})
+	}
+}
