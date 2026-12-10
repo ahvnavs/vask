@@ -9,7 +9,7 @@ RUNNER_RELEASE_BIN := $(ROOT_DIR)/runner/target/release/vask-runner
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 
-VERSION ?= 0.7.1
+VERSION ?= 0.7.2
 GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo dev)
 VERSION_LDFLAGS := -X github.com/vask-ai/vask/internal/version.Version=$(VERSION) -X github.com/vask-ai/vask/internal/version.Commit=$(GIT_DESCRIBE) -X github.com/vask-ai/vask/internal/version.BuildDate=$(BUILD_DATE)
