@@ -157,13 +157,13 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.GlacierSlateBlue, "Benchmark:"), report.Profile, report.Model, report.Runs)
+	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.VividMagenta, "Benchmark:"), report.Profile, report.Model, report.Runs)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, theme.Fg(useColor, theme.MutedSageMist, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS"))
+	fmt.Fprintln(tw, theme.Fg(useColor, theme.ArchAsh, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS"))
 	for _, ch := range report.Checks {
-		status := theme.Badge(useColor, theme.WarmAlabaster, theme.ForestMoss, "ok")
+		status := theme.Badge(useColor, theme.ArchStone, theme.DeepWine, "ok")
 		if !ch.OK {
-			status = theme.Bold(useColor, theme.DustyRoseQuartz, "fail")
+			status = theme.Bold(useColor, theme.VividMagenta, "fail")
 		}
 		tools := "-"
 		if len(ch.ToolCalls) > 0 {

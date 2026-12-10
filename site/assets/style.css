@@ -1,7 +1,7 @@
 /* vask — Universal Midnight Navy & Dusty Pastel Design System */
 
 :root {
-  --bg-canvas: #132238;
+  --bg-canvas: #2C0107;
   --bg-surface: rgba(44, 30, 22, 0.72);
   --bg-elevated: rgba(44, 30, 22, 0.85);
   --bg-code: #0e192a;
@@ -9,17 +9,17 @@
   --border-strong: rgba(166, 188, 200, 0.34);
   --border-accent: rgba(166, 188, 200, 0.45);
 
-  --text-primary: #F2ECE1;
-  --text-secondary: #B5C2B7;
-  --text-muted: #B5C2B7;
+  --text-primary: #D8D6D7;
+  --text-secondary: #C3C3C3;
+  --text-muted: #C3C3C3;
 
-  --cyan: #A6BCC8;
+  --cyan: #C42759;
   --cyan-dim: rgba(166, 188, 200, 0.14);
-  --emerald: #1F362B;
+  --emerald: #550416;
   --emerald-dim: rgba(31, 54, 43, 0.45);
-  --amber: #A6BCC8;
+  --amber: #C42759;
   --amber-dim: rgba(166, 188, 200, 0.14);
-  --rose: #CFA5A5;
+  --rose: #C42759;
   --rose-dim: rgba(207, 165, 165, 0.16);
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
@@ -226,7 +226,7 @@ h3 {
 }
 
 .gradient-text {
-  background: linear-gradient(120deg, #F2ECE1 10%, #A6BCC8 60%, #B5C2B7 95%);
+  background: linear-gradient(120deg, #D8D6D7 10%, #C42759 60%, #C3C3C3 95%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;

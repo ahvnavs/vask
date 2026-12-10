@@ -512,10 +512,10 @@ func detectCPUOnlyInference(ctx context.Context, runningModels []llm.OllamaRunni
 
 func printDoctorReport(r doctorReport) {
 	c := theme.UseColor(os.Stdout)
-	lbl := func(s string) string { return theme.Fg(c, theme.MutedSageMist, s) }
-	val := func(s string) string { return theme.Fg(c, theme.WarmAlabaster, s) }
-	okBadge := theme.Badge(c, theme.WarmAlabaster, theme.ForestMoss, "ok")
-	errBadge := theme.Bold(c, theme.DustyRoseQuartz, "error")
+	lbl := func(s string) string { return theme.Fg(c, theme.ArchAsh, s) }
+	val := func(s string) string { return theme.Fg(c, theme.ArchStone, s) }
+	okBadge := theme.Badge(c, theme.ArchStone, theme.DeepWine, "ok")
+	errBadge := theme.Bold(c, theme.VividMagenta, "error")
 
 	fmt.Printf("%s %s\n", lbl("vask:       "), val(fmt.Sprintf("%s (commit=%s built=%s)", r.Client.Version, r.Client.Commit, r.Client.BuildDate)))
 	if r.Daemon.Running {
@@ -524,14 +524,14 @@ func printDoctorReport(r doctorReport) {
 			commitPart = " commit=" + r.Daemon.Commit
 		}
 		fmt.Printf("%s %s\n", lbl("vaskd:      "),
-			theme.Bold(c, theme.GlacierSlateBlue, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
+			theme.Bold(c, theme.VividMagenta, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
 				r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
 				r.Daemon.RunnerReady, r.Daemon.SocketPath)))
 		if r.Daemon.Error != "" {
-			fmt.Printf("  %s     %s\n", errBadge, theme.Fg(c, theme.DustyRoseQuartz, r.Daemon.Error))
+			fmt.Printf("  %s     %s\n", errBadge, theme.Fg(c, theme.VividMagenta, r.Daemon.Error))
 		}
 	} else {
-		fmt.Printf("%s %s\n", lbl("vaskd:      "), theme.Fg(c, theme.DustyRoseQuartz, "stopped")+val(fmt.Sprintf(" (socket=%s)", r.Daemon.SocketPath)))
+		fmt.Printf("%s %s\n", lbl("vaskd:      "), theme.Fg(c, theme.VividMagenta, "stopped")+val(fmt.Sprintf(" (socket=%s)", r.Daemon.SocketPath)))
 	}
 
 	if r.Runner.OK {
@@ -543,7 +543,7 @@ func printDoctorReport(r doctorReport) {
 			val(fmt.Sprintf("(version=%s%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)",
 				r.Runner.Version, commitPart, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)))
 	} else {
-		fmt.Printf("%s %s (%s)\n", lbl("vask-runner:"), errBadge, theme.Fg(c, theme.DustyRoseQuartz, r.Runner.Error))
+		fmt.Printf("%s %s (%s)\n", lbl("vask-runner:"), errBadge, theme.Fg(c, theme.VividMagenta, r.Runner.Error))
 	}
 
 	fmt.Printf("%s %s\n", lbl("Provider:   "),
@@ -557,7 +557,7 @@ func printDoctorReport(r doctorReport) {
 			val(fmt.Sprintf("reachable at %s (%d model(s), inference=%s)", r.Provider.OllamaBaseURL, len(r.Provider.OllamaModels), placement)))
 	} else {
 		fmt.Printf("%s %s\n", lbl("Ollama:     "),
-			theme.Fg(c, theme.DustyRoseQuartz, fmt.Sprintf("unreachable at %s (%s)", r.Provider.OllamaBaseURL, r.Provider.OllamaError)))
+			theme.Fg(c, theme.VividMagenta, fmt.Sprintf("unreachable at %s (%s)", r.Provider.OllamaBaseURL, r.Provider.OllamaError)))
 	}
 	if len(r.Provider.LocalEngines) > 0 {
 		var engineSummaries []string

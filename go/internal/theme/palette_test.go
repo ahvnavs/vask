@@ -8,13 +8,13 @@ import (
 
 func TestCanonicalPaletteHexValidity(t *testing.T) {
 	colors := map[string]string{
-		"MidnightNavy":     MidnightNavy,
-		"EspressoUmber":    EspressoUmber,
-		"ForestMoss":       ForestMoss,
-		"WarmAlabaster":    WarmAlabaster,
-		"GlacierSlateBlue": GlacierSlateBlue,
-		"MutedSageMist":    MutedSageMist,
-		"DustyRoseQuartz":  DustyRoseQuartz,
+		"MidnightGarnet": MidnightGarnet,
+		"DeepWine":       DeepWine,
+		"VividMagenta":   VividMagenta,
+		"ArchStone":      ArchStone,
+		"ArchSilver":     ArchSilver,
+		"ArchAsh":        ArchAsh,
+		"ArchSlate":      ArchSlate,
 	}
 	for name, hex := range colors {
 		if _, _, _, ok := ParseHex(hex); !ok {
@@ -24,26 +24,26 @@ func TestCanonicalPaletteHexValidity(t *testing.T) {
 }
 
 func TestSemanticRoles(t *testing.T) {
-	if BgPrimary != MidnightNavy || CanvasBg != MidnightNavy || AccentPrimaryFg != MidnightNavy || DangerFillFg != MidnightNavy {
-		t.Fatalf("MidnightNavy semantic roles mismatch")
+	if BgPrimary != MidnightGarnet || CanvasBg != MidnightGarnet {
+		t.Fatalf("MidnightGarnet semantic roles mismatch")
 	}
-	if BgElevated != EspressoUmber || SurfaceBg != EspressoUmber {
-		t.Fatalf("EspressoUmber semantic roles mismatch")
+	if BgElevated != DeepWine || SurfaceBg != DeepWine || BgSandbox != DeepWine || SuccessFill != DeepWine {
+		t.Fatalf("DeepWine semantic roles mismatch")
 	}
-	if BgSandbox != ForestMoss || Success != ForestMoss || DiffAdd != ForestMoss || SuccessFill != ForestMoss {
-		t.Fatal("ForestMoss semantic roles mismatch")
+	if Accent != VividMagenta || AccentPrimaryBg != VividMagenta || BorderFocus != VividMagenta || Warning != VividMagenta || Danger != VividMagenta || DiffDel != VividMagenta || Tier2 != VividMagenta || DangerFg != VividMagenta || DangerFill != VividMagenta {
+		t.Fatal("VividMagenta semantic roles mismatch")
 	}
-	if FgPrimary != WarmAlabaster || TextPrimary != WarmAlabaster || SuccessFg != WarmAlabaster {
-		t.Fatalf("WarmAlabaster semantic roles mismatch")
+	if FgPrimary != ArchStone || TextPrimary != ArchStone || AccentPrimaryFg != ArchStone || SuccessFg != ArchStone || DangerFillFg != ArchStone {
+		t.Fatalf("ArchStone semantic roles mismatch")
 	}
-	if Accent != GlacierSlateBlue || Tier1 != GlacierSlateBlue || AccentPrimaryBg != GlacierSlateBlue || BorderFocus != GlacierSlateBlue {
-		t.Fatal("GlacierSlateBlue semantic roles mismatch")
+	if FgSecondary != ArchSilver || TextSecondary != ArchSilver || Success != ArchSilver || DiffAdd != ArchSilver || Tier1 != ArchSilver {
+		t.Fatal("ArchSilver semantic roles mismatch")
 	}
-	if FgSecondary != MutedSageMist || Tier0 != MutedSageMist || TextSecondary != MutedSageMist || BorderSubtle != MutedSageMist {
-		t.Fatal("MutedSageMist semantic roles mismatch")
+	if TextMuted != ArchAsh || Tier0 != ArchAsh {
+		t.Fatal("ArchAsh semantic roles mismatch")
 	}
-	if Warning != DustyRoseQuartz || Danger != DustyRoseQuartz || DiffDel != DustyRoseQuartz || Tier2 != DustyRoseQuartz || DangerFg != DustyRoseQuartz || DangerFill != DustyRoseQuartz {
-		t.Fatal("DustyRoseQuartz semantic roles mismatch")
+	if Border != ArchSlate || BorderSubtle != ArchSlate {
+		t.Fatal("ArchSlate semantic roles mismatch")
 	}
 }
 
@@ -54,17 +54,17 @@ func TestNoColorAndNonTTY(t *testing.T) {
 	}
 
 	t.Setenv("NO_COLOR", "1")
-	if got := Fg(false, GlacierSlateBlue, "hello"); got != "hello" {
+	if got := Fg(false, VividMagenta, "hello"); got != "hello" {
 		t.Fatalf("expected unstyled text when disabled, got %q", got)
 	}
-	if got := Badge(false, WarmAlabaster, ForestMoss, "ok"); got != "ok" {
+	if got := Badge(false, ArchStone, DeepWine, "ok"); got != "ok" {
 		t.Fatalf("expected unstyled badge when disabled, got %q", got)
 	}
 }
 
 func TestTruecolorStyleEnabled(t *testing.T) {
-	got := Style(true, WarmAlabaster, ForestMoss, true, "ok")
-	if !strings.Contains(got, "\x1b[1m") || !strings.Contains(got, "\x1b[38;2;242;236;225m") || !strings.Contains(got, "\x1b[48;2;31;54;43m") || !strings.HasSuffix(got, "\x1b[0m") {
+	got := Style(true, ArchStone, DeepWine, true, "ok")
+	if !strings.Contains(got, "\x1b[1m") || !strings.Contains(got, "\x1b[38;2;216;214;215m") || !strings.Contains(got, "\x1b[48;2;85;4;22m") || !strings.HasSuffix(got, "\x1b[0m") {
 		t.Fatalf("unexpected ANSI sequence: %q", got)
 	}
 }

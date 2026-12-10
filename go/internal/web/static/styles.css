@@ -1,15 +1,15 @@
 :root {
   color-scheme: dark;
-  --bg: #132238;
-  --bg-elev: rgba(44, 30, 22, 0.72);
-  --bg-card: rgba(44, 30, 22, 0.72);
-  --border: rgba(166, 188, 200, 0.18);
-  --text: #F2ECE1;
-  --muted: #B5C2B7;
-  --accent: #A6BCC8;
-  --ok: #1F362B;
-  --warn: #CFA5A5;
-  --danger: #CFA5A5;
+  --bg: #2C0107;
+  --bg-elev: rgba(85, 4, 22, 0.72);
+  --bg-card: rgba(85, 4, 22, 0.72);
+  --border: rgba(121, 120, 120, 0.35);
+  --text: #D8D6D7;
+  --muted: #ABABAB;
+  --accent: #C42759;
+  --ok: #550416;
+  --warn: #C42759;
+  --danger: #C42759;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
@@ -24,10 +24,9 @@ html, body {
   height: 100%;
   background-color: var(--bg);
   background-image:
-    radial-gradient(ellipse 70% 45% at 50% -10%, rgba(166, 188, 200, 0.14), transparent 70%),
-    linear-gradient(rgba(166, 188, 200, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(166, 188, 200, 0.03) 1px, transparent 1px);
-  background-size: 100% 100%, 48px 48px, 48px 48px;
+    radial-gradient(ellipse 68% 42% at 50% -10%, rgba(196, 39, 89, 0.22), transparent 72%),
+    repeating-linear-gradient(90deg, rgba(121, 120, 120, 0.14) 0, rgba(121, 120, 120, 0.14) 1px, transparent 1px, transparent 48px);
+  background-size: 100% 100%, 48px 48px;
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
@@ -99,21 +98,21 @@ input:focus, select:focus, textarea:focus {
 }
 
 .btn-primary {
-  background: #1f6feb;
-  border-color: #388bfd;
+  background: #C42759;
+  border-color: #C42759;
   color: #fff;
 }
 
 .btn-secondary {
-  background: #21262d;
-  border-color: #3fb950;
+  background: #550416;
+  border-color: #C3C3C3;
   color: var(--ok);
 }
 
 .btn-danger {
-  background: #3b1719;
+  background: #550416;
   border-color: var(--danger);
-  color: #ffb4ae;
+  color: #D8D6D7;
 }
 
 .btn-ghost {
@@ -132,10 +131,10 @@ input:focus, select:focus, textarea:focus {
 }
 
 .badge-muted { background: var(--bg-card); color: var(--muted); }
-.badge-info  { background: #13233a; color: var(--accent); border-color: #1f6feb; }
-.badge-ok    { background: #12281a; color: var(--ok); border-color: #238636; }
-.badge-warn  { background: #2d2108; color: var(--warn); border-color: #9e6a03; }
-.badge-danger{ background: #3b1719; color: var(--danger); border-color: #da3633; }
+.badge-info  { background: #550416; color: var(--accent); border-color: #C42759; }
+.badge-ok    { background: #550416; color: var(--ok); border-color: #797878; }
+.badge-warn  { background: #550416; color: var(--warn); border-color: #C42759; }
+.badge-danger{ background: #550416; color: var(--danger); border-color: #C42759; }
 
 .auth-gate {
   height: 100%;
@@ -241,7 +240,7 @@ input:focus, select:focus, textarea:focus {
 
 .session-item.active {
   border-color: var(--accent);
-  background: #13233a;
+  background: #550416;
 }
 
 .session-item-top {
@@ -307,8 +306,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 .entry-user {
-  background: #13233a;
-  border: 1px solid #1f6feb;
+  background: #550416;
+  border: 1px solid #C42759;
   border-radius: 8px;
   padding: 10px 12px;
 }
@@ -374,25 +373,25 @@ input:focus, select:focus, textarea:focus {
 }
 
 .entry-warning {
-  background: #2d2108;
-  border: 1px solid #9e6a03;
+  background: #550416;
+  border: 1px solid #C42759;
   border-radius: 6px;
   padding: 8px 10px;
-  color: #f2cc60;
+  color: #D8D6D7;
 }
 
 .entry-error {
-  background: #3b1719;
-  border: 1px solid #da3633;
+  background: #550416;
+  border: 1px solid #C42759;
   border-radius: 6px;
   padding: 8px 10px;
-  color: #ffb4ae;
+  color: #D8D6D7;
 }
 
 .approval-banner {
   margin: 0 14px 10px;
   padding: 12px;
-  background: #241c0d;
+  background: #550416;
   border: 1px solid var(--warn);
   border-radius: 8px;
   display: flex;

@@ -95,10 +95,10 @@ For editors that style ACP tool-call badges, diff hunks, and approval prompts, `
 
 | Token | Hex | Role |
 | :--- | :--- | :--- |
-| `MidnightNavy` | `#132238` | Primary background anchor |
-| `EspressoUmber` | `#2C1E16` | Elevated panels, modals, cards |
-| `ForestMoss` | `#1F362B` | Sandbox-active badge, success, diff additions (`+`) |
-| `WarmAlabaster` | `#F2ECE1` | Primary prose & high-contrast text |
-| `GlacierSlateBlue` | `#A6BCC8` | Interactive accents, focus borders, Tier 1 |
-| `MutedSageMist` | `#B5C2B7` | Secondary metadata, hairline borders, Tier 0 |
-| `DustyRoseQuartz` | `#CFA5A5` | Tier 2 elevated warnings, errors, diff deletions (`-`) |
+| `MidnightGarnet` | `#2C0107` | Primary void / canvas background |
+| `DeepWine` | `#550416` | Elevated panels, modals, cards, status pills |
+| `VividMagenta` | `#C42759` | Interactive accents, focus borders, Tier 2 alerts, diff deletions (`-`) |
+| `ArchStone` | `#D8D6D7` | Primary prose & bold high-contrast text |
+| `ArchSilver` | `#C3C3C3` | Secondary text, code highlights, links, diff additions (`+`) |
+| `ArchAsh` | `#ABABAB` | Muted metadata, timestamps, Tier 0 / Read-Only |
+| `ArchSlate` | `#797878` | Crisp `1px` hairline structural borders & disabled states |

@@ -261,25 +261,25 @@ func runInitCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.GlacierSlateBlue, "Saved configuration:"), theme.Fg(useColor, theme.WarmAlabaster, res.ConfigPath))
-	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.MutedSageMist, "Provider:"), res.Profile, res.ProviderKind)
-	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Model:   "), res.Model)
+	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.VividMagenta, "Saved configuration:"), theme.Fg(useColor, theme.ArchStone, res.ConfigPath))
+	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.ArchAsh, "Provider:"), res.Profile, res.ProviderKind)
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Model:   "), res.Model)
 	if res.BaseURL != "" {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Base URL:"), res.BaseURL)
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Base URL:"), res.BaseURL)
 	}
-	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Approval:"), res.ApprovalMode)
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Approval:"), res.ApprovalMode)
 	if res.SecretStored {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Vault:   "), "API key stored in encrypted vault")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Vault:   "), "API key stored in encrypted vault")
 	}
 	if res.HealthSkip {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.MutedSageMist, "Health:  "), "skipped (--skip-check)")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Health:  "), "skipped (--skip-check)")
 	} else if res.HealthOK {
-		fmt.Printf("  %s %s (ttft=%dms total=%dms)\n", theme.Fg(useColor, theme.MutedSageMist, "Health:  "), theme.Badge(useColor, theme.WarmAlabaster, theme.ForestMoss, "ok"), res.TTFTMs, res.TotalMs)
+		fmt.Printf("  %s %s (ttft=%dms total=%dms)\n", theme.Fg(useColor, theme.ArchAsh, "Health:  "), theme.Badge(useColor, theme.ArchStone, theme.DeepWine, "ok"), res.TTFTMs, res.TotalMs)
 	} else {
 		fmt.Fprintf(os.Stderr, "  Health:   failed (%s)\n", res.HealthError)
 		return 1
 	}
-	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.GlacierSlateBlue, "`vask bench`") + " to measure latency.")
+	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.VividMagenta, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.VividMagenta, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.VividMagenta, "`vask bench`") + " to measure latency.")
 	return 0
 }
 

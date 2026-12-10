@@ -1,4 +1,4 @@
-// Package theme defines the universal Midnight Navy & dusty pastel color
+// Package theme defines the universal Midnight Garnet & Architectural Grey color
 // palette and lightweight ANSI truecolor helpers for vask.
 //
 // This package uses only the Go standard library so it can be shared across
@@ -15,46 +15,47 @@ import (
 
 // Canonical 7-color universal palette.
 const (
-	MidnightNavy     = "#132238" // Deep, grounded primary anchor
-	EspressoUmber    = "#2C1E16" // Rich dark brown for elevated surfaces, modals, quiet structure
-	ForestMoss       = "#1F362B" // Moody heritage green for sandbox-active badges, success, diff additions
-	WarmAlabaster    = "#F2ECE1" // Soft cream neutral for primary typography and breathable contrast
-	GlacierSlateBlue = "#A6BCC8" // Soft blue-gray pastel for primary interactive accents, focus, links
-	MutedSageMist    = "#B5C2B7" // Quiet earthy pastel green for secondary text, hairline borders, Tier 0
-	DustyRoseQuartz  = "#CFA5A5" // Muted pastel pink for Tier 2 warnings, errors, diff deletions
+	MidnightGarnet = "#2C0107" // Deep obsidian-crimson primary void / canvas background
+	DeepWine       = "#550416" // Rich velvet burgundy elevated surfaces (cards, modals, composer, status pills)
+	VividMagenta   = "#C42759" // High-drama crimson-magenta primary accent (CTAs, focus borders, Tier 2 alerts, diff deletions)
+	ArchStone      = "#D8D6D7" // Crisp alabaster-silver primary typography and bold text
+	ArchSilver     = "#C3C3C3" // Secondary body text, code highlights, links, and diff additions
+	ArchAsh        = "#ABABAB" // Muted metadata, timestamps, and Tier 0 / Read-Only labels
+	ArchSlate      = "#797878" // Crisp 1px hairline structural borders and disabled states
 )
 
 // Semantic role mappings.
 const (
-	CanvasBg        = MidnightNavy
-	SurfaceBg       = EspressoUmber
-	AccentPrimaryBg = GlacierSlateBlue
-	AccentPrimaryFg = MidnightNavy
-	SuccessFill     = ForestMoss
-	SuccessFg       = WarmAlabaster
-	DangerFg        = DustyRoseQuartz
-	DangerFill      = DustyRoseQuartz
-	DangerFillFg    = MidnightNavy
-	TextPrimary     = WarmAlabaster
-	TextSecondary   = MutedSageMist
-	BorderSubtle    = MutedSageMist
-	BorderFocus     = GlacierSlateBlue
+	CanvasBg        = MidnightGarnet
+	SurfaceBg       = DeepWine
+	AccentPrimaryBg = VividMagenta
+	AccentPrimaryFg = ArchStone
+	SuccessFill     = DeepWine
+	SuccessFg       = ArchStone
+	DangerFg        = VividMagenta
+	DangerFill      = VividMagenta
+	DangerFillFg    = ArchStone
+	TextPrimary     = ArchStone
+	TextSecondary   = ArchSilver
+	TextMuted       = ArchAsh
+	BorderSubtle    = ArchSlate
+	BorderFocus     = VividMagenta
 
-	BgPrimary   = MidnightNavy
-	BgElevated  = EspressoUmber
-	BgSandbox   = ForestMoss
-	FgPrimary   = WarmAlabaster
-	FgSecondary = MutedSageMist
-	Accent      = GlacierSlateBlue
-	Border      = MutedSageMist
-	Success     = ForestMoss
-	Warning     = DustyRoseQuartz
-	Danger      = DustyRoseQuartz
-	DiffAdd     = ForestMoss
-	DiffDel     = DustyRoseQuartz
-	Tier0       = MutedSageMist
-	Tier1       = GlacierSlateBlue
-	Tier2       = DustyRoseQuartz
+	BgPrimary   = MidnightGarnet
+	BgElevated  = DeepWine
+	BgSandbox   = DeepWine
+	FgPrimary   = ArchStone
+	FgSecondary = ArchSilver
+	Accent      = VividMagenta
+	Border      = ArchSlate
+	Success     = ArchSilver
+	Warning     = VividMagenta
+	Danger      = VividMagenta
+	DiffAdd     = ArchSilver
+	DiffDel     = VividMagenta
+	Tier0       = ArchAsh
+	Tier1       = ArchSilver
+	Tier2       = VividMagenta
 )
 
 // ParseHex parses a #RRGGBB hex color string into its RGB components.
