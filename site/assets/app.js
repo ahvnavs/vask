@@ -29,6 +29,14 @@
     }).catch(function () {});
   });
 
+  function selectToggle(buttons, selected) {
+    buttons.forEach(function (button) {
+      var active = button === selected;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  }
+
   // 2. Install bar tabs on index.html
   var installCommands = {
     curl: "curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh",
@@ -42,8 +50,7 @@
   installTabBtns.forEach(function (btn) {
     btn.addEventListener("click", function () {
       var key = btn.getAttribute("data-install-tab");
-      installTabBtns.forEach(function (b) { b.classList.remove("active"); });
-      btn.classList.add("active");
+      selectToggle(installTabBtns, btn);
       if (installText && installCommands[key]) {
         installText.textContent = installCommands[key];
       }
@@ -58,16 +65,16 @@
     sandbox: [
       { cls: "t-dim", text: "$ vask" },
       { cls: "t-emerald", text: "[bootstrap] detected GROQ_API_KEY -> groq/llama-3.3-70b-versatile + 5 starter commands" },
-      { cls: "t-cyan", text: "[vaskd] Landlock ABI 7 · seccomp-bpf · RO .git · tool_scope=core_tools_first" },
+      { cls: "t-emerald", text: "[vaskd] Landlock ABI 7 · seccomp-bpf · RO .git · tool_scope=core_tools_first" },
       { cls: "t-text", text: "[Pasted #1 · 18 lines · 740 B] Fix race in session actor and verify tests" },
       { badge: ["READ-ONLY", "tier-0"], cls: "t-text", text: "parallel(2): fs_search(\"sessionActor\") · fs_read(session.go)" },
-      { badge: ["WORKSPACE EDIT", "tier-1"], cls: "t-cyan", text: "fs_patch(session.go) · exec_run: go test ./internal/daemon/..." },
+      { badge: ["WORKSPACE EDIT", "tier-1"], cls: "t-bronze", text: "fs_patch(session.go) · exec_run: go test ./internal/daemon/..." },
       { cls: "t-emerald", text: "ok  github.com/vask-ai/vask/internal/daemon   0.48s" }
     ],
     sync: [
       { cls: "t-dim", text: "$ vask web  # + attached terminal TUI & editor over vask acp" },
       { cls: "t-emerald", text: "[web] listening http://127.0.0.1:8420 (one-time bearer token issued)" },
-      { cls: "t-cyan", text: "[acp] attached editor over UDS -> session.attach(afterSeq=412)" },
+      { cls: "t-bronze", text: "[acp] attached editor over UDS -> session.attach(afterSeq=412)" },
       { badge: ["SUBAGENT", "tier-0"], cls: "t-text", text: "spawned isolated worktree worker sub_8a3f -> running race-free diff" },
       { badge: ["CRON", "tier-1"], cls: "t-text", text: "job nightly-verify (@daily) persisted in SQLite WAL -> next run 00:00Z" },
       { cls: "t-dim", text: "SSH disconnected -> vaskd keeps turn alive -> reconnects via vask attach" }
@@ -76,7 +83,7 @@
       { cls: "t-dim", text: "$ vask win-bridge install --allow-processes notepad.exe,Code.exe" },
       { cls: "t-emerald", text: "[win-bridge] staged %LOCALAPPDATA%\\vask\\vask-win-bridge.exe (stdio pipe, 0 TCP ports)" },
       { badge: ["WORKSPACE EDIT", "tier-1"], cls: "t-text", text: "mcp__win_bridge__win_list_windows -> Code.exe (pid 18420)" },
-      { badge: ["ELEVATED ACTION", "tier-2"], cls: "t-amber", text: "mcp__win_bridge__win_click(button=\"Run\") -> requires allow_once" },
+      { badge: ["ELEVATED ACTION", "tier-2"], cls: "t-danger", text: "mcp__win_bridge__win_click(button=\"Run\") -> requires allow_once" },
       { cls: "t-dim", text: "[guard] IsPassword fields redacted · cmd.exe/powershell.exe/Terminal blocked" }
     ]
   };
@@ -108,8 +115,7 @@
     renderTerminal("sandbox");
     termBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        termBtns.forEach(function (b) { b.classList.remove("active"); });
-        btn.classList.add("active");
+        selectToggle(termBtns, btn);
         renderTerminal(btn.getAttribute("data-term-tab"));
       });
     });
@@ -266,8 +272,7 @@
     renderWorkflow("fix");
     wfTabBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        wfTabBtns.forEach(function (b) { b.classList.remove("active"); });
-        btn.classList.add("active");
+        selectToggle(wfTabBtns, btn);
         renderWorkflow(btn.getAttribute("data-wf-tab"));
       });
     });

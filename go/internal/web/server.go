@@ -43,6 +43,7 @@ type StatusInfo struct {
 	VaultUnlocked    bool                   `json:"vaultUnlocked"`
 	VaultMode        string                 `json:"vaultMode"`
 	RunnerReady      bool                   `json:"runnerReady"`
+	LandlockABI      int                    `json:"landlockAbi,omitempty"`
 	DefaultWorkspace string                 `json:"defaultWorkspace"`
 	WebAddr          string                 `json:"webAddr"`
 	Capabilities     ipc.DaemonCapabilities `json:"capabilities"`

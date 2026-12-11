@@ -6,14 +6,14 @@
 
 [![CI](https://github.com/ahvnavs/vask/actions/workflows/ci.yml/badge.svg)](https://github.com/ahvnavs/vask/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ahvnavs/vask?include_prereleases&display_name=tag)](https://github.com/ahvnavs/vask/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
-[![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B%20(CGO__ENABLED%3D0)-00ADD8?logo=go&logoColor=white)](go/go.mod)
-[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20(2024)-DEA584?logo=rust&logoColor=white)](runner/Cargo.toml)
-[![Live Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-10b981)](https://ahvnavs.github.io/vask/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-D4AF7A.svg)](LICENSE)
+[![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B%20(CGO__ENABLED%3D0)-16151C?logo=go&logoColor=5EEAD4)](go/go.mod)
+[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20(2024)-16151C?logo=rust&logoColor=D4AF7A)](runner/Cargo.toml)
+[![Live Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-13382E)](https://ahvnavs.github.io/vask/)
 
 Vask separates a zero-CGo Go control daemon (`vaskd`) from a kernel-enforced Rust sandbox runner (`vask-runner`) so every file edit and command stays contained, auditable, and resilient across disconnects.
 
-[Product Site](https://ahvnavs.github.io/vask/) · [Documentation](https://ahvnavs.github.io/vask/docs.html) · [Good First Issues](docs/GOOD_FIRST_ISSUES.md) · [Security Model](docs/SECURITY.md)
+[Product Site](https://ahvnavs.github.io/vask/) · [Documentation](https://ahvnavs.github.io/vask/docs.html) · [ACP Editor Guide](docs/ACP_EDITORS.md) · [Good First Issues](docs/GOOD_FIRST_ISSUES.md) · [Security Model](docs/SECURITY.md)
 
 ```bash
 curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
@@ -22,7 +22,7 @@ curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
 <br>
 
 <a href="https://ahvnavs.github.io/vask/">
-  <img src="site/assets/og-card.svg" alt="vask — Local-First, Kernel-Sandboxed AI Coding Agent" width="100%">
+  <img src="site/assets/og-card.png" alt="vask — Local-First, Kernel-Sandboxed AI Coding Agent" width="100%">
 </a>
 
 <!-- Demo GIF embed slot (render `docs/assets/demo.gif` via `make demo` and swap the image tag below):

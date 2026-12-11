@@ -89,16 +89,19 @@ Or in `.idea/acp.json`:
 
 ---
 
-## Universal Theme Token Reference (Neovim, Zed, JetBrains)
+## Obsidian Atelier Color Tokens
 
-For editors that style ACP tool-call badges, diff hunks, and approval prompts, `vask` uses the following 7-color Midnight Garnet & Architectural Grey palette:
+Use these values when mapping ACP tool calls, diff hunks, and approval prompts to your editor theme. The editor controls the appearance of ACP events.
 
 | Token | Hex | Role |
 | :--- | :--- | :--- |
-| `MidnightGarnet` | `#2C0107` | Primary void / canvas background |
-| `DeepWine` | `#550416` | Elevated panels, modals, cards, status pills |
-| `VividMagenta` | `#C42759` | Interactive accents, focus borders, Tier 2 alerts, diff deletions (`-`) |
-| `ArchStone` | `#D8D6D7` | Primary prose & bold high-contrast text |
-| `ArchSilver` | `#C3C3C3` | Secondary text, code highlights, links, diff additions (`+`) |
-| `ArchAsh` | `#ABABAB` | Muted metadata, timestamps, Tier 0 / Read-Only |
-| `ArchSlate` | `#797878` | Crisp `1px` hairline structural borders & disabled states |
+| `ObsidianVoid` | `#0B0B0E` | Primary canvas |
+| `VelvetPlinth` | `#16151C` | Elevated panels, cards, and composer |
+| `ImperialGarnet` | `#3B0712` | Tint for active surfaces |
+| `CrimsonRose` | `#D9386A` | Focus, selection, Tier 2 alerts, and diff deletions (`-`) |
+| `ChampagneBronze` | `#D4AF7A` | Keybindings, active modes, and prompt gutters |
+| `VerdigrisMint` | `#5EEAD4` | Landlock, connected MCPs, healthy status, and diff additions (`+`) |
+| `AlabasterSilk` | `#EDEAE6` | Primary text, with over 14:1 contrast on both canvas and elevated surfaces |
+| `ArchitecturalAsh` | `#9E9BA4` | Secondary text, timestamps, and Tier 0 labels |
+
+Pair Verdigris Mint with the `#13382E` status fill. Use `#32303C` for hairline borders.

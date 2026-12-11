@@ -1,111 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none" role="img" aria-label="vask — Local-First, Kernel-Sandboxed AI Coding Agent">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">vask · Local-first. Kernel-sandboxed.</title>
+  <desc id="desc">Obsidian Atelier social card with a bronze vask wordmark and a terminal showing an approved patch, unified diff, and a passing test.</desc>
   <defs>
-    <radialGradient id="ambientGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(640 -76.8) scale(768 243.2)">
-      <stop offset="0" stop-color="#C42759" stop-opacity="0.14"/>
-      <stop offset="0.72" stop-color="#C42759" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="slats" width="48" height="640" patternUnits="userSpaceOnUse">
-      <rect width="1" height="640" fill="#797878" fill-opacity="0.10"/>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M28 0H0V28" fill="none" stroke="#EDEAE6" stroke-opacity=".1"/>
     </pattern>
-    <linearGradient id="accentGrad" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#D8D6D7"/>
-      <stop offset="1" stop-color="#C3C3C3"/>
+    <radialGradient id="rose" cx="0" cy="0" r="1" gradientTransform="matrix(880 0 0 560 0 0)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D9386A" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#D9386A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bronze" cx="0" cy="0" r="1" gradientTransform="matrix(720 0 0 480 1280 640)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D4AF7A" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#D4AF7A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#3B0712" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#3B0712" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="laser" x2="465" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D9386A"/>
+      <stop offset="1" stop-color="#D9386A" stop-opacity=".15"/>
+    </linearGradient>
+    <path id="crosshair" d="M-8 0H8M0-8V8" fill="none" stroke="#D4AF7A"/>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="1280" height="640" fill="#2C0107"/>
-  <rect width="1280" height="640" fill="url(#slats)"/>
-  <rect width="1280" height="640" fill="url(#ambientGlow)"/>
+  <path d="M0 0H1280V640H0Z" fill="#0B0B0E"/>
+  <path d="M0 0H1280V640H0Z" fill="url(#grid)" opacity=".58"/>
+  <path d="M0 0H1280V640H0Z" fill="url(#rose)"/>
+  <path d="M0 0H1280V640H0Z" fill="url(#bronze)"/>
+  <rect x="38" y="38" width="1204" height="564" rx="4" fill="none" stroke="#32303C"/>
+  <use href="#crosshair" x="38" y="38"/>
+  <use href="#crosshair" x="1242" y="38"/>
+  <use href="#crosshair" x="38" y="602"/>
+  <use href="#crosshair" x="1242" y="602"/>
 
-  <!-- Left Column: Brand & Positioning -->
-  <g transform="translate(64, 78)">
-    <!-- Brand Mark -->
-    <rect x="0" y="0" width="44" height="44" rx="10" fill="#2C0107" stroke="#C42759" stroke-opacity="0.55" stroke-width="1.5"/>
-    <text x="11" y="29" fill="#C42759" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="20" font-weight="700">&gt;_</text>
-    <text x="60" y="31" fill="#D8D6D7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="700" letter-spacing="-0.5">vask</text>
-    <rect x="142" y="8" width="76" height="28" rx="14" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-    <text x="157" y="27" fill="#C3C3C3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">v0.7.5</text>
+  <g transform="translate(82 98)">
+    <rect width="62" height="56" rx="11" fill="#16151C" stroke="#D4AF7A" stroke-opacity=".64"/>
+    <path d="m16 18 12 10-12 10m16 0h14" fill="none" stroke="#D4AF7A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="80" y="44" fill="#D4AF7A" font-family="Segoe UI,system-ui,sans-serif" font-size="54" font-weight="650" letter-spacing="-2">vask</text>
+    <text x="211" y="37" fill="#9E9BA4" font-family="Consolas,monospace" font-size="16">v0.8.0</text>
 
-    <!-- Headline -->
-    <text x="0" y="114" fill="#D8D6D7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="750" letter-spacing="-1.2">Paste a Task.</text>
-    <text x="0" y="172" fill="url(#accentGrad)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="750" letter-spacing="-1.2">Ship Inside a</text>
-    <text x="0" y="230" fill="url(#accentGrad)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="750" letter-spacing="-1.2">Kernel Sandbox.</text>
+    <text y="168" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="77" font-weight="600" letter-spacing="-3">Local-first.</text>
+    <text y="244" fill="#D4AF7A" font-family="Georgia,serif" font-size="54" font-style="italic" letter-spacing="-2">Kernel-sandboxed.</text>
+    <path d="M0 278H465" stroke="url(#laser)" stroke-width="2"/>
+    <text y="324" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="25">An AI coding agent for your terminal,</text>
+    <text y="358" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="25">browser, and editor.</text>
 
-    <!-- Positioning Copy -->
-    <text x="0" y="284" fill="#C3C3C3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20">Zero-CGo Go control daemon (vaskd) paired with an</text>
-    <text x="0" y="313" fill="#C3C3C3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20">OS-enforced Rust sandbox runner (vask-runner).</text>
-
-    <!-- Feature Pills -->
-    <g transform="translate(0, 356)">
-      <rect x="0" y="0" width="188" height="34" rx="17" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="16" y="22" fill="#C3C3C3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">Landlock + seccomp</text>
-
-      <rect x="200" y="0" width="170" height="34" rx="17" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="216" y="22" fill="#D8D6D7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">CGO_ENABLED=0</text>
-
-      <rect x="382" y="0" width="150" height="34" rx="17" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="398" y="22" fill="#D8D6D7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="600">TUI · Web · ACP</text>
-    </g>
-
-    <!-- Install Command Strip -->
-    <g transform="translate(0, 422)">
-      <rect x="0" y="0" width="532" height="48" rx="8" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="18" y="30" fill="#C3C3C3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700">$</text>
-      <text x="38" y="30" fill="#D8D6D7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14.5">curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh</text>
+    <g transform="translate(0 407)">
+      <rect width="232" height="38" rx="19" fill="#13382E" stroke="#5EEAD4" stroke-opacity=".36"/>
+      <circle cx="19" cy="19" r="4" fill="#5EEAD4"/>
+      <text x="33" y="24" fill="#5EEAD4" font-family="Consolas,monospace" font-size="16" font-weight="700">LANDLOCK + SECCOMP</text>
     </g>
   </g>
 
-  <!-- Right Column: Terminal Preview Card -->
-  <g transform="translate(650, 78)">
-    <rect x="0" y="0" width="566" height="484" rx="14" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-    <!-- Window Bar -->
-    <rect x="1" y="1" width="564" height="42" rx="13" fill="#550416" fill-opacity="0.24"/>
-    <path d="M14 1.5H552" stroke="#D8D6D7" stroke-opacity="0.06"/>
-    <line x1="0" y1="43" x2="566" y2="43" stroke="#797878" stroke-opacity="0.26"/>
-    <circle cx="24" cy="22" r="5.5" fill="#797878"/>
-    <circle cx="42" cy="22" r="5.5" fill="#797878"/>
-    <circle cx="60" cy="22" r="5.5" fill="#797878"/>
-    <text x="235" y="27" fill="#ABABAB" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">vaskd.sock · sandboxed</text>
+  <g transform="translate(635 100)" font-family="Consolas,monospace">
+    <rect x="7" y="9" width="560" height="448" rx="15" fill="#0B0B0E" opacity=".58"/>
+    <rect width="560" height="448" rx="14" fill="#16151C" stroke="#32303C"/>
+    <rect x="1" y="1" width="558" height="446" rx="13" fill="url(#glass)"/>
+    <path d="M16 1H544M1 54H559M1 396H559" stroke="#D4AF7A" stroke-opacity=".22"/>
+    <use href="#crosshair" x="0" y="0"/>
+    <use href="#crosshair" x="560" y="448"/>
 
-    <!-- Terminal Lines -->
-    <g transform="translate(22, 74)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">
-      <text x="0" y="0" fill="#ABABAB">$ vask</text>
-      <text x="0" y="30" fill="#C3C3C3">[bootstrap] GROQ_API_KEY detected · 5 starter commands</text>
-      <circle cx="3" cy="53.5" r="3" fill="#C42759"/>
-      <text x="14" y="58" fill="#ABABAB">landlock · seccomp-bpf · RO .git</text>
+    <text x="26" y="34" fill="#D4AF7A" font-size="16">vask / workspace</text>
+    <text x="436" y="34" fill="#9E9BA4" font-size="15">vaskd.sock</text>
 
-      <!-- Pasted Prompt Box -->
-      <rect x="0" y="80" width="522" height="58" rx="8" fill="#2C0107" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="14" y="104" fill="#D8D6D7">&gt; [Pasted #1 · 18 lines] Fix race in session actor</text>
-      <text x="14" y="124" fill="#C3C3C3">  and verify go test ./internal/daemon/...</text>
+    <path d="M27 79V123" stroke="#D4AF7A" stroke-width="4"/>
+    <text x="42" y="93" fill="#EDEAE6" font-size="17">Fix the session state transition.</text>
+    <text x="42" y="119" fill="#EDEAE6" font-size="17">Then run the regression test.</text>
 
-      <!-- Tier 0 Badge -->
-      <rect x="0" y="158" width="94" height="22" rx="4" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="10" y="173" fill="#ABABAB" font-size="11.5" font-weight="700">READ-ONLY</text>
-      <text x="106" y="173" fill="#D8D6D7">parallel(2): fs_search · fs_read [88ms]</text>
+    <rect x="23" y="149" width="514" height="179" rx="9" fill="#0B0B0E" stroke="#32303C"/>
+    <circle cx="43" cy="174" r="5" fill="#5EEAD4"/>
+    <text x="58" y="179" fill="#EDEAE6" font-size="16">fs_patch · session.go</text>
+    <text x="442" y="179" fill="#D4AF7A" font-size="14">TIER 1</text>
+    <path d="M24 195H536" stroke="#32303C"/>
+    <text x="41" y="222" fill="#9E9BA4" font-size="15">@@ session.go:248 @@</text>
+    <text x="41" y="252" fill="#D9386A" font-size="15">- emit("session.state_changed", "idle")</text>
+    <text x="41" y="282" fill="#5EEAD4" font-size="15">+ emit("session.state_changed", state)</text>
 
-      <!-- Tier 1 Badge -->
-      <rect x="0" y="194" width="128" height="22" rx="4" fill="#550416" fill-opacity="0.24" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="10" y="209" fill="#C3C3C3" font-size="11.5" font-weight="700">WORKSPACE EDIT</text>
-      <text x="140" y="209" fill="#D8D6D7">fs_patch(session.go)</text>
+    <text x="26" y="369" fill="#5EEAD4" font-size="16">✓  go test ./internal/daemon</text>
+    <text x="457" y="369" fill="#9E9BA4" font-size="15">482 ms</text>
 
-      <!-- Live Diff Box -->
-      <rect x="0" y="230" width="522" height="84" rx="6" fill="#2C0107" stroke="#797878" stroke-opacity="0.26"/>
-      <text x="12" y="250" fill="#ABABAB" font-size="12.5">@@ -368,4 +368,6 @@</text>
-      <text x="12" y="270" fill="#C42759" font-size="12.5">- emit("session.state_changed", "idle")</text>
-      <text x="12" y="290" fill="#C3C3C3" font-size="12.5">+ emit("turn.completed") // before idle transition</text>
-      <text x="12" y="308" fill="#C3C3C3" font-size="12.5">+ emit("session.state_changed", "idle")</text>
-
-      <!-- Exec Test -->
-      <text x="0" y="342" fill="#C3C3C3">ok  github.com/vask-ai/vask/internal/daemon   0.48s</text>
-      <text x="0" y="366" fill="#ABABAB">env_clear · net=deny · .git=RO · XChaCha20 vault</text>
-    </g>
-
-    <!-- Status Bar -->
-    <rect x="1" y="446" width="564" height="37" rx="13" fill="#550416" fill-opacity="0.24"/>
-    <line x1="0" y1="446" x2="566" y2="446" stroke="#797878" stroke-opacity="0.26"/>
-    <text x="20" y="469" fill="#C3C3C3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">ahvnavs.github.io/vask</text>
-    <text x="414" y="469" fill="#C3C3C3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">MIT · Go + Rust</text>
+    <circle cx="28" cy="423" r="4" fill="#5EEAD4"/>
+    <text x="43" y="428" fill="#9E9BA4" font-size="15">landlock</text>
+    <rect x="151" y="411" width="120" height="24" rx="12" fill="#3B0712" stroke="#32303C"/>
+    <text x="165" y="428" fill="#D4AF7A" font-size="14">mode: code</text>
+    <text x="461" y="428" fill="#9E9BA4" font-size="15">mcp:2</text>
   </g>
 </svg>

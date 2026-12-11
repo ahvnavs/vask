@@ -1,7 +1,7 @@
-// Package theme defines the universal Midnight Garnet & Architectural Grey color
+// Package theme defines the Obsidian Atelier color
 // palette and lightweight ANSI truecolor helpers for vask.
 //
-// This package uses only the Go standard library so it can be shared across
+// This package uses pure Go so it can be shared across
 // the CLI, TUI, and any other surface without introducing UI dependencies.
 package theme
 
@@ -11,51 +11,55 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 )
 
-// Canonical 7-color universal palette.
+// Canonical Obsidian Atelier palette.
 const (
-	MidnightGarnet = "#2C0107" // Deep obsidian-crimson primary void / canvas background
-	DeepWine       = "#550416" // Rich velvet burgundy elevated surfaces (cards, modals, composer, status pills)
-	VividMagenta   = "#C42759" // High-drama crimson-magenta primary accent (CTAs, focus borders, Tier 2 alerts, diff deletions)
-	ArchStone      = "#D8D6D7" // Crisp alabaster-silver primary typography and bold text
-	ArchSilver     = "#C3C3C3" // Secondary body text, code highlights, links, and diff additions
-	ArchAsh        = "#ABABAB" // Muted metadata, timestamps, and Tier 0 / Read-Only labels
-	ArchSlate      = "#797878" // Crisp 1px hairline structural borders and disabled states
+	ObsidianVoid     = "#0B0B0E"
+	VelvetPlinth     = "#16151C"
+	ImperialGarnet   = "#3B0712"
+	CrimsonRose      = "#D9386A"
+	ChampagneBronze  = "#D4AF7A"
+	VerdigrisMint    = "#5EEAD4"
+	AlabasterSilk    = "#EDEAE6"
+	ArchitecturalAsh = "#9E9BA4"
 )
 
-// Semantic role mappings.
+// Semantic color roles, including the sandbox fill and hairline border.
 const (
-	CanvasBg        = MidnightGarnet
-	SurfaceBg       = DeepWine
-	AccentPrimaryBg = DeepWine
-	AccentPrimaryFg = ArchStone
-	SuccessFill     = DeepWine
-	SuccessFg       = ArchStone
-	DangerFg        = VividMagenta
-	DangerFill      = DeepWine
-	DangerFillFg    = ArchStone
-	TextPrimary     = ArchStone
-	TextSecondary   = ArchSilver
-	TextMuted       = ArchAsh
-	BorderSubtle    = ArchSlate
-	BorderFocus     = VividMagenta
+	CanvasBg        = ObsidianVoid
+	SurfaceBg       = VelvetPlinth
+	AccentPrimaryBg = ImperialGarnet
+	AccentPrimaryFg = AlabasterSilk
+	SuccessFill     = "#13382E"
+	SuccessFg       = VerdigrisMint
+	DangerFg        = CrimsonRose
+	DangerFill      = ImperialGarnet
+	DangerFillFg    = AlabasterSilk
+	TextPrimary     = AlabasterSilk
+	TextSecondary   = ArchitecturalAsh
+	TextMuted       = ArchitecturalAsh
+	BorderSubtle    = "#32303C"
+	BorderFocus     = CrimsonRose
+	Highlight       = ChampagneBronze
 
-	BgPrimary   = MidnightGarnet
-	BgElevated  = DeepWine
-	BgSandbox   = DeepWine
-	FgPrimary   = ArchStone
-	FgSecondary = ArchSilver
-	Accent      = VividMagenta
-	Border      = ArchSlate
-	Success     = ArchSilver
-	Warning     = VividMagenta
-	Danger      = VividMagenta
-	DiffAdd     = ArchSilver
-	DiffDel     = VividMagenta
-	Tier0       = ArchAsh
-	Tier1       = ArchSilver
-	Tier2       = VividMagenta
+	BgPrimary   = CanvasBg
+	BgElevated  = SurfaceBg
+	BgSandbox   = SuccessFill
+	FgPrimary   = TextPrimary
+	FgSecondary = TextSecondary
+	Accent      = BorderFocus
+	Border      = BorderSubtle
+	Success     = SuccessFg
+	Warning     = CrimsonRose
+	Danger      = DangerFg
+	DiffAdd     = VerdigrisMint
+	DiffDel     = CrimsonRose
+	Tier0       = ArchitecturalAsh
+	Tier1       = ChampagneBronze
+	Tier2       = CrimsonRose
 )
 
 // ParseHex parses a #RRGGBB hex color string into its RGB components.
@@ -84,14 +88,7 @@ func UseColor(w io.Writer) bool {
 		return false
 	}
 	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return ok && f != nil && term.IsTerminal(int(f.Fd()))
 }
 
 // Style wraps text in ANSI 24-bit truecolor escape sequences when enabled.

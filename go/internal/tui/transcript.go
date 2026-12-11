@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -707,10 +708,7 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 	if width < 20 {
 		width = 20
 	}
-	cardWidth := width - 2
-	if cardWidth < 20 {
-		cardWidth = 20
-	}
+	cardWidth := width - theme.ToolCard.GetHorizontalBorderSize()
 
 	blocks := make([]string, 0, len(t.entries)-start)
 	for i := start; i < len(t.entries); i++ {
@@ -723,9 +721,12 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 		var block string
 		switch e.Kind {
 		case entryUser:
-			header := theme.UserLabel.Render("You:")
-			body := theme.UserText.Width(width).Render(terminalText(e.Text))
-			block = header + "\n" + body
+			gutter := theme.UserLabel.Render("▎") + " "
+			lines := strings.Split(ansi.Wrap(terminalText(e.Text), width-2, ""), "\n")
+			for i, line := range lines {
+				lines[i] = gutter + theme.UserText.Render(line)
+			}
+			block = strings.Join(lines, "\n")
 
 		case entryReasoning:
 			text := strings.TrimSpace(terminalText(e.Text))
@@ -747,7 +748,7 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 				continue
 			}
 			header := theme.AssistantLabel.Render("vask:")
-			body := theme.AssistantText.Width(width).Render(terminalText(e.Text))
+			body := renderAssistantText(theme, terminalText(e.Text), width)
 			block = header + "\n" + body
 
 		case entryTool:
@@ -797,6 +798,20 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 	return strings.Join(blocks, "\n\n")
 }
 
+var inlineCode = regexp.MustCompile("`[^`\n]+`")
+
+func renderAssistantText(theme Theme, text string, width int) string {
+	var body strings.Builder
+	offset := 0
+	for _, match := range inlineCode.FindAllStringIndex(text, -1) {
+		body.WriteString(theme.AssistantText.Render(text[offset:match[0]]))
+		body.WriteString(theme.InlineCode.Render(text[match[0]:match[1]]))
+		offset = match[1]
+	}
+	body.WriteString(theme.AssistantText.Render(text[offset:]))
+	return ansi.Wrap(body.String(), width, "")
+}
+
 func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
 	header := theme.DiffHeader.Render(fmt.Sprintf("Workspace diff (%s, %d file(s))", terminalText(e.DiffSource), e.DiffFiles))
 	rawLines := strings.Split(strings.TrimRight(terminalText(e.Text), "\n"), "\n")
@@ -833,15 +848,15 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 	var badge string
 	switch tc.Status {
 	case "completed":
-		badge = theme.ToolStatusOK.Render("OK")
+		badge = theme.ToolStatusOK.Render("✓ OK")
 	case "failed":
 		badge = theme.ToolStatusErr.Render("ERR")
 	case "denied":
 		badge = theme.ToolStatusErr.Render("DENIED")
 	case "running":
-		badge = theme.ToolStatusRun.Render("RUNNING")
+		badge = theme.ToolStatusRun.Render("◈ RUNNING")
 	default:
-		badge = theme.ToolStatusRun.Render("PROPOSED")
+		badge = theme.ToolStatusRun.Render("◈ PROPOSED")
 	}
 
 	title := theme.ToolHeader.Render(fmt.Sprintf("%s [T%d]", terminalText(tc.Tool), tc.Tier))

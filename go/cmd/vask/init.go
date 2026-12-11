@@ -264,25 +264,26 @@ func runInitCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.ArchStone, "Saved configuration:"), theme.Fg(useColor, theme.ArchStone, res.ConfigPath))
-	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.ArchAsh, "Provider:"), res.Profile, res.ProviderKind)
-	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Model:   "), res.Model)
+	value := func(s string) string { return theme.Fg(useColor, theme.TextPrimary, s) }
+	fmt.Printf("%s %s\n", theme.Bold(useColor, theme.ChampagneBronze, "Saved configuration:"), value(res.ConfigPath))
+	fmt.Printf("  %s %s (%s)\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Provider:"), value(res.Profile), value(res.ProviderKind))
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Model:   "), value(res.Model))
 	if res.BaseURL != "" {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Base URL:"), res.BaseURL)
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Base URL:"), value(res.BaseURL))
 	}
-	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Approval:"), res.ApprovalMode)
+	fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Approval:"), value(res.ApprovalMode))
 	if res.SecretStored {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Vault:   "), "API key stored in encrypted vault")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Vault:   "), "API key stored in encrypted vault")
 	}
 	if res.HealthSkip {
-		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchAsh, "Health:  "), "skipped (--skip-check)")
+		fmt.Printf("  %s %s\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Health:  "), "skipped (--skip-check)")
 	} else if res.HealthOK {
-		fmt.Printf("  %s %s (ttft=%dms total=%dms)\n", theme.Fg(useColor, theme.ArchAsh, "Health:  "), theme.Badge(useColor, theme.ArchStone, theme.DeepWine, "ok"), res.TTFTMs, res.TotalMs)
+		fmt.Printf("  %s %s (ttft=%dms total=%dms)\n", theme.Fg(useColor, theme.ArchitecturalAsh, "Health:  "), theme.Badge(useColor, theme.VerdigrisMint, theme.SuccessFill, "ok"), res.TTFTMs, res.TotalMs)
 	} else {
-		fmt.Fprintf(os.Stderr, "  Health:   failed (%s)\n", res.HealthError)
+		fmt.Fprintf(os.Stderr, "  Health:   %s (%s)\n", theme.Bold(theme.UseColor(os.Stderr), theme.Danger, "failed"), res.HealthError)
 		return 1
 	}
-	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.ArchStone, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.ArchStone, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.ArchStone, "`vask bench`") + " to measure latency.")
+	fmt.Println("\nNext: run " + theme.Bold(useColor, theme.ChampagneBronze, "`vask`") + " to launch the interactive workspace, " + theme.Bold(useColor, theme.ChampagneBronze, "`vask run --list`") + " to view starter commands, or " + theme.Bold(useColor, theme.ChampagneBronze, "`vask bench`") + " to measure latency.")
 	return 0
 }
 

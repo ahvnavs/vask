@@ -1,6 +1,6 @@
 //go:build linux
 
-package tui
+package ipc
 
 import "golang.org/x/sys/unix"
 
