@@ -54,3 +54,5 @@
 {"jsonrpc":"2.0","id":26,"result":{"triggered":true,"scheduleId":"sch_1","sessionId":"ses_sched_1","turnId":"trn_sched_1"}}
 {"jsonrpc":"2.0","id":27,"method":"turn.submit","params":{"sessionId":"ses_1","opId":"op_2","prompt":"Reply with exactly: OK","replyOnly":true}}
 {"jsonrpc":"2.0","id":27,"result":{"accepted":true,"opId":"op_2","turnId":"trn_2","queuedDepth":1}}
+{"jsonrpc":"2.0","id":28,"method":"session.export","params":{"sessionId":"ses_1"}}
+{"jsonrpc":"2.0","id":28,"result":{"session":{"sessionId":"ses_1","title":"Export","workspaceRoot":"/workspace","status":"idle","lastSeq":1,"updatedAt":1000},"createdAt":1000,"events":[{"sessionId":"ses_1","seq":1,"type":"op.accepted","payload":{"prompt":"Bearer [REDACTED]"},"tsUnixMs":1000}]}}

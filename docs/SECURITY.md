@@ -101,7 +101,7 @@ Reply-only benchmark turns expose no tools and fail if a provider returns a tool
    - **Default Keyfile Mode**: Uses an auto-generated 256-bit keyfile (`$XDG_CONFIG_HOME/vask/vault.key`, mode `0600`) for frictionless headless startup.
    - **Argon2id Passphrase Mode**: Activated via `vask auth lock` with a passphrase; unlocked at runtime via `vask auth unlock` or `VASK_VAULT_PASSPHRASE` (read once by `vaskd` and scrubbed from process environment).
 2. **Memory Handling**: Vault secrets live only in `vaskd` memory while unlocked; `vask auth lock` or daemon shutdown zeroes cached key buffers.
-3. **Event & Output Redaction**: Before any `tool.output_delta`, `assistant.delta`, or error payload is written to SQLite or broadcast to clients, `vaskd` runs a deterministic redaction pass matching known vault secrets and common token prefixes.
+3. **Event & Output Redaction**: Before any `tool.output_delta`, `assistant.delta`, or error payload is written to SQLite or broadcast to clients, `vaskd` runs a deterministic redaction pass matching known vault secrets and common token prefixes. Session export reapplies this redactor to stored payloads and user-supplied metadata so older rows are scrubbed on export.
 4. **Local Web UI Security (v0.5)**: Binds strictly to `127.0.0.1` with a per-launch random bearer token and Origin/CSRF validation; remote exposure requires SSH tunneling or explicit mTLS/reverse-proxy auth.
 
 ---

@@ -32,27 +32,30 @@ func (d *Daemon) sessionExport(ctx context.Context, params ipc.SessionExportPara
 	}
 	exported := make([]ipc.SessionExportEvent, 0, len(events))
 	for _, ev := range events {
+		if ev.Seq > sess.LastSeq {
+			break
+		}
 		exported = append(exported, ipc.SessionExportEvent{
 			SessionID: ev.SessionID,
 			Seq:       ev.Seq,
 			TurnID:    ev.TurnID,
-			OpID:      ev.OpID,
+			OpID:      d.redactor.Redact(ev.OpID),
 			Type:      ev.Type,
-			Payload:   ev.Payload,
+			Payload:   d.redactor.RedactJSON(ev.Payload),
 			TsUnixMs:  ev.TsUnixMs,
 		})
 	}
 	return &ipc.SessionExportResult{
 		Session: ipc.SessionSummary{
 			SessionID:     sess.SessionID,
-			Title:         sess.Title,
-			WorkspaceRoot: sess.WorkspaceRoot,
+			Title:         d.redactor.Redact(sess.Title),
+			WorkspaceRoot: d.redactor.Redact(sess.WorkspaceRoot),
 			Status:        sess.Status,
 			LastSeq:       sess.LastSeq,
 			UpdatedAt:     sess.UpdatedAtUnixMs,
 		},
-		ProviderProfile: sess.ProviderProfile,
-		Model:           sess.Model,
+		ProviderProfile: d.redactor.Redact(sess.ProviderProfile),
+		Model:           d.redactor.Redact(sess.Model),
 		Mode:            sess.Mode,
 		ApprovalPolicy:  sess.ApprovalPolicy,
 		CreatedAt:       sess.CreatedAtUnixMs,
