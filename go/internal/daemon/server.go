@@ -1013,6 +1013,25 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			sendErr(ipc.CodeInternalError, "daemon shutting down")
 		}
 
+	case "session.export":
+		var params ipc.SessionExportParams
+		if err := unmarshalParams(req.Params, &params); err != nil {
+			sendErr(ipc.CodeInvalidParams, err.Error())
+			return
+		}
+		if !cc.daemon.tryGo(func() {
+			reqCtx, cancel := context.WithTimeout(cc.connCtx, 30*time.Second)
+			defer cancel()
+			res, rpcErr := cc.daemon.sessionExport(reqCtx, params)
+			if rpcErr != nil {
+				sendErr(rpcErr.Code, rpcErr.Message)
+				return
+			}
+			sendOK(res)
+		}) {
+			sendErr(ipc.CodeInternalError, "daemon shutting down")
+		}
+
 	case "session.list":
 		var params ipc.SessionListParams
 		if err := unmarshalOptionalParams(req.Params, &params); err != nil {

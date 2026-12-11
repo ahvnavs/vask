@@ -41,6 +41,7 @@ Every interactive session is hosted inside `vaskd`, not inside the terminal proc
 2. **Disconnect Independence**: If the user closes the terminal, loses an SSH connection, or kills `vask`, `vaskd` logs client detachment and **continues executing active turns, tool runs, and scheduled jobs**.
 3. **Replay + Live Tail (`afterSeq`)**:
    - Every session event is assigned a strictly increasing integer `seq` (`1, 2, 3...`) committed to SQLite before broadcast.
+   - `session.export` assembles a read-only, redacted transcript from the session projection and stored events.
    - Any client (TUI, Web UI, Desktop bridge) attaches with `session.attach(sessionId, afterSeq)`.
    - `vaskd` streams persisted events with `seq > afterSeq` from SQLite and seamlessly transitions into live in-memory fan-out without gaps or duplicates.
 4. **Pending Approval Durability**: If a turn requests Tier 1/Tier 2 approval while zero clients are attached, the turn transitions to `awaiting_approval` and parks safely in SQLite until any authorized client reattaches and submits `approval.respond`.

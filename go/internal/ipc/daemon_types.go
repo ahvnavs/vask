@@ -383,6 +383,45 @@ func (r SessionRewindResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// SessionExportParams is the params payload for `session.export`.
+type SessionExportParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+// SessionExportEvent is one immutable event row returned by `session.export`.
+// It mirrors the persisted event log: transcript input, assistant output,
+// tool calls/results, approvals, and turn lifecycle events in seq order.
+type SessionExportEvent struct {
+	SessionID string          `json:"sessionId"`
+	Seq       int64           `json:"seq"`
+	TurnID    string          `json:"turnId,omitempty"`
+	OpID      string          `json:"opId,omitempty"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+	TsUnixMs  int64           `json:"tsUnixMs"`
+}
+
+// SessionExportResult is the result payload for `session.export`.
+type SessionExportResult struct {
+	Session         SessionSummary       `json:"session"`
+	ProviderProfile string               `json:"providerProfile,omitempty"`
+	Model           string               `json:"model,omitempty"`
+	Mode            string               `json:"mode,omitempty"`
+	ApprovalPolicy  string               `json:"approvalPolicy,omitempty"`
+	CreatedAt       int64                `json:"createdAt"`
+	Events          []SessionExportEvent `json:"events"`
+}
+
+// MarshalJSON ensures nil Events serializes as `[]`.
+func (r SessionExportResult) MarshalJSON() ([]byte, error) {
+	type alias SessionExportResult
+	out := alias(r)
+	if out.Events == nil {
+		out.Events = []SessionExportEvent{}
+	}
+	return json.Marshal(out)
+}
+
 // MCPListParams is the params payload for `mcp.list`.
 type MCPListParams struct {
 	WorkspaceRoot string `json:"workspaceRoot,omitempty"`

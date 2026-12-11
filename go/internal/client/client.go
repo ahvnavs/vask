@@ -478,6 +478,15 @@ func (c *Client) SessionRewind(ctx context.Context, params ipc.SessionRewindPara
 	return &res, nil
 }
 
+// SessionExport returns session metadata plus the full event log for export.
+func (c *Client) SessionExport(ctx context.Context, params ipc.SessionExportParams) (*ipc.SessionExportResult, error) {
+	var res ipc.SessionExportResult
+	if err := c.Call(ctx, "session.export", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 // WebStatus queries whether the embedded Web UI HTTP/WebSocket gateway is active.
 func (c *Client) WebStatus(ctx context.Context) (*ipc.WebStatusResult, error) {
 	var res ipc.WebStatusResult

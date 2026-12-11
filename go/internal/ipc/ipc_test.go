@@ -619,6 +619,16 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 			var r TurnSubmitResult
 			mustUnmarshalStrict(t, frame.Result, &r)
 			rebuilt, err = NewResponse(frame.ID, r)
+		case 57:
+			assertKind(t, kind, FrameRequest)
+			var p SessionExportParams
+			mustUnmarshalStrict(t, frame.Params, &p)
+			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
+		case 58:
+			assertKind(t, kind, FrameResponse)
+			var r SessionExportResult
+			mustUnmarshalStrict(t, frame.Result, &r)
+			rebuilt, err = NewResponse(frame.ID, r)
 		default:
 			t.Fatalf("unexpected line %d", lineCount)
 		}
@@ -634,8 +644,8 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("scan client/frames.ndjson: %v", err)
 	}
-	if lineCount != 56 {
-		t.Fatalf("expected 56 lines in client/frames.ndjson, got %d", lineCount)
+	if lineCount != 58 {
+		t.Fatalf("expected 58 lines in client/frames.ndjson, got %d", lineCount)
 	}
 }
 

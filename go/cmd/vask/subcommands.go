@@ -31,6 +31,13 @@ func cliHeading(text string) string {
 }
 
 func runSessionsCmd(opts commonOpts, args []string) int {
+	// `vask sessions export <id>` is a subcommand; everything else lists sessions.
+	if idx := firstPositionalArg(args); idx >= 0 && args[idx] == "export" {
+		rest := append([]string{}, args[:idx]...)
+		rest = append(rest, args[idx+1:]...)
+		return runSessionsExportCmd(opts, rest)
+	}
+
 	fs := flag.NewFlagSet("vask sessions", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bindCommonFlags(fs, &opts)
@@ -144,6 +151,36 @@ func runAttachCmd(opts commonOpts, args []string) int {
 		ToolScope:    *toolScope,
 		HasToolScope: opts.setFlags["tool-scope"],
 	})
+}
+
+// firstPositionalArg returns the index of the first argument that is not a
+// flag (or a flag value), or -1 when every argument is a flag. It understands
+// the common value flags plus --flag=value form so `vask sessions --socket X
+// export <id>` routes to the export subcommand.
+func firstPositionalArg(args []string) int {
+	valueFlags := map[string]bool{
+		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true,
+		"limit": true, "status": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return i + 1
+			}
+			return -1
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && valueFlags[name] {
+				i++
+			}
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 func rejectExtraArgs(fs *flag.FlagSet) bool {
