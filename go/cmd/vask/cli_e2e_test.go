@@ -353,6 +353,65 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		t.Fatalf("expected cli_note.txt diff output, got:\n%s", diffOut)
 	}
 
+	// 7a. Verify `vask sessions export <id> --format json|md`.
+	exportJSON, errOut, err := runVask("", "sessions", "export", sessID, "--format", "json", "--socket", sockPath, "--no-autostart")
+	if err != nil {
+		t.Fatalf("vask sessions export --format json failed: %v\nstdout: %s\nstderr: %s", err, exportJSON, errOut)
+	}
+	var exportRes ipc.SessionExportResult
+	if err := json.Unmarshal([]byte(exportJSON), &exportRes); err != nil {
+		t.Fatalf("parse sessions export json failed: %v raw=%q", err, exportJSON)
+	}
+	if exportRes.Session.SessionID != sessID {
+		t.Fatalf("expected export session %s, got %s", sessID, exportRes.Session.SessionID)
+	}
+	if len(exportRes.Events) == 0 {
+		t.Fatalf("expected export to contain events, got none")
+	}
+	var sawPrompt, sawToolCall, sawAssistant bool
+	for _, ev := range exportRes.Events {
+		var payload map[string]any
+		_ = json.Unmarshal(ev.Payload, &payload)
+		switch ev.Type {
+		case "op.accepted":
+			if payload["prompt"] == "Create cli_note.txt" {
+				sawPrompt = true
+			}
+		case "tool.proposed":
+			if payload["tool"] == "fs_patch" {
+				sawToolCall = true
+			}
+		case "assistant.message":
+			if s, _ := payload["text"].(string); strings.Contains(s, "Created cli_note.txt cleanly.") {
+				sawAssistant = true
+			}
+		}
+	}
+	if !sawPrompt || !sawToolCall || !sawAssistant {
+		t.Fatalf("expected export events to include prompt=%v tool call=%v assistant=%v\nraw=%s", sawPrompt, sawToolCall, sawAssistant, exportJSON)
+	}
+
+	exportMD, errOut, err := runVask("", "sessions", "export", sessID, "--socket", sockPath, "--no-autostart")
+	if err != nil {
+		t.Fatalf("vask sessions export (default md) failed: %v\nstdout: %s\nstderr: %s", err, exportMD, errOut)
+	}
+	for _, want := range []string{"# Session " + sessID, "### User", "Create cli_note.txt", "### Tool call: fs_patch", "### Assistant", "Created cli_note.txt cleanly."} {
+		if !strings.Contains(exportMD, want) {
+			t.Fatalf("expected markdown export to contain %q, got:\n%s", want, exportMD)
+		}
+	}
+
+	// Export rejects an unknown session and an unknown format.
+	if _, _, err := runVask("", "sessions", "export", "ses_does_not_exist", "--socket", sockPath, "--no-autostart"); err == nil {
+		t.Fatalf("expected vask sessions export to fail for unknown session")
+	}
+	if _, badErrOut, err := runVask("", "sessions", "export", sessID, "--format", "yaml", "--socket", sockPath, "--no-autostart"); err == nil || !strings.Contains(badErrOut, "invalid --format") {
+		t.Fatalf("expected invalid --format error, got err=%v stderr=%q", err, badErrOut)
+	}
+	if _, _, err := runVask("", "sessions", "export", "--socket", sockPath, "--no-autostart"); err == nil {
+		t.Fatalf("expected vask sessions export to fail without a session id")
+	}
+
 	rewindOut, errOut, err := runVask("", "rewind", sessID, "--turns", "2", "--socket", sockPath, "--no-autostart")
 	if err != nil {
 		t.Fatalf("vask rewind failed: %v\nstdout: %s\nstderr: %s", err, rewindOut, errOut)
