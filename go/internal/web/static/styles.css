@@ -1,18 +1,23 @@
+/* Obsidian Atelier */
 :root {
   color-scheme: dark;
-  --bg: #2C0107;
-  --glass: rgba(85, 4, 22, 0.24);
-  --active-glass: rgba(85, 4, 22, 0.55);
-  --border: rgba(121, 120, 120, 0.26);
-  --text: #D8D6D7;
-  --muted: #ABABAB;
-  --accent: #C42759;
-  --silver: #C3C3C3;
-  --slate: #797878;
-  --specular: inset 0 1px 0 rgba(216, 214, 215, 0.06);
-  --glow: 0 0 18px rgba(196, 39, 89, 0.22);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --bg: #0B0B0E;
+  --surface: #16151C;
+  --garnet: #3B0712;
+  --glass: rgba(59, 7, 18, 0.28);
+  --active-glass: linear-gradient(var(--glass), var(--glass)), var(--surface);
+  --text: #EDEAE6;
+  --muted: #9E9BA4;
+  --accent: #D9386A;
+  --bronze: #D4AF7A;
+  --mint: #5EEAD4;
+  --sandbox-fill: #13382E;
+  --slate: #32303C;
+  --border: rgba(237, 234, 230, 0.10);
+  --specular: inset 0 1px 0 rgba(212, 175, 122, 0.14);
+  --glow: 0 0 18px rgba(217, 56, 106, 0.22);
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: "Space Grotesk", system-ui, sans-serif;
 }
 
 * {
@@ -24,7 +29,7 @@ html, body {
   padding: 0;
   height: 100%;
   background-color: var(--bg);
-  color: var(--silver);
+  color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.45;
@@ -32,8 +37,11 @@ html, body {
 
 body {
   background-image:
-    radial-gradient(ellipse 60% 38% at 50% -12%, rgba(196, 39, 89, 0.14), transparent 72%),
-    repeating-linear-gradient(90deg, rgba(121, 120, 120, 0.10) 0, rgba(121, 120, 120, 0.10) 1px, transparent 1px, transparent 48px);
+    radial-gradient(ellipse at top left, rgba(217, 56, 106, 0.09), transparent 55%),
+    radial-gradient(ellipse at bottom right, rgba(212, 175, 122, 0.06), transparent 55%),
+    linear-gradient(rgba(237, 234, 230, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(237, 234, 230, 0.028) 1px, transparent 1px);
+  background-size: auto, auto, 28px 28px, 28px 28px;
 }
 
 ::selection {
@@ -47,7 +55,7 @@ body {
 }
 
 a, code {
-  color: var(--silver);
+  color: var(--text);
 }
 
 h1, h2, h3, strong {
@@ -103,6 +111,7 @@ input:focus, select:focus, textarea:focus {
   cursor: pointer;
   font: inherit;
   font-weight: 500;
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -129,12 +138,12 @@ input:focus, select:focus, textarea:focus {
 
 .btn-secondary {
   background: var(--glass);
-  border-color: var(--silver);
-  color: var(--silver);
+  border-color: var(--border);
+  color: var(--bronze);
 }
 
 .btn:disabled {
-  color: var(--slate);
+  color: var(--muted);
   border-color: var(--slate);
   background: var(--glass);
   box-shadow: none;
@@ -157,9 +166,9 @@ input:focus, select:focus, textarea:focus {
 }
 
 .badge-muted { background: var(--glass); color: var(--muted); }
-.badge-info  { background: var(--active-glass); color: var(--text); border-color: var(--accent); box-shadow: var(--glow); }
-.badge-ok    { background: var(--glass); color: var(--muted); }
-.badge-warn  { background: var(--glass); color: var(--text); border-color: var(--accent); }
+.badge-info  { background: var(--surface); color: var(--muted); }
+.badge-ok    { background: var(--sandbox-fill); color: var(--mint); }
+.badge-warn  { background: var(--glass); color: var(--bronze); }
 .badge-danger{ background: var(--glass); color: var(--text); border-color: var(--accent); }
 
 .auth-gate {
@@ -175,7 +184,7 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--specular);
   width: 100%;
   max-width: 440px;
-  background: var(--glass);
+  background: var(--active-glass);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 24px;
@@ -211,7 +220,7 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--specular);
   width: 290px;
   min-width: 240px;
-  background: var(--glass);
+  background: var(--active-glass);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -229,7 +238,7 @@ input:focus, select:focus, textarea:focus {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--muted);
+  color: var(--bronze);
   font-weight: 600;
 }
 
@@ -239,7 +248,7 @@ input:focus, select:focus, textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: var(--glass);
+  background: var(--active-glass);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px;
@@ -256,7 +265,10 @@ input:focus, select:focus, textarea:focus {
 .session-item {
   text-align: left;
   width: 100%;
-  background: var(--bg);
+  background: var(--surface);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--specular);
+  transition: background-color 180ms ease, border-color 180ms ease;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
@@ -341,6 +353,7 @@ input:focus, select:focus, textarea:focus {
 .entry-user {
   background: var(--glass);
   border: 1px solid var(--border);
+  border-left: 2px solid var(--bronze);
   border-radius: 8px;
   padding: 10px 12px;
 }
@@ -369,7 +382,7 @@ input:focus, select:focus, textarea:focus {
 .tool-card {
   backdrop-filter: blur(16px);
   box-shadow: var(--specular);
-  background: var(--glass);
+  background: var(--active-glass);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 9px 12px;
@@ -462,10 +475,11 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--specular);
   padding: 10px 14px 14px;
   border-top: 1px solid var(--border);
-  background: var(--glass);
+  background: var(--active-glass);
   display: flex;
   gap: 8px;
   align-items: flex-end;
+  flex-wrap: wrap;
 }
 
 .composer textarea {
@@ -485,7 +499,7 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--specular);
   width: 420px;
   max-width: 46vw;
-  background: var(--glass);
+  background: var(--active-glass);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -502,6 +516,7 @@ input:focus, select:focus, textarea:focus {
 .drawer-header h2 {
   margin: 0;
   font-size: 14px;
+  color: var(--bronze);
 }
 
 .drawer-header-actions {
@@ -529,9 +544,9 @@ input:focus, select:focus, textarea:focus {
   white-space: pre;
 }
 
-.diff-add { color: var(--silver); }
+.diff-add { color: var(--mint); }
 .diff-del { color: var(--accent); }
-.diff-hunk { color: var(--accent); }
+.diff-hunk { color: var(--muted); }
 
 .info-card {
   background: var(--bg);
@@ -546,4 +561,74 @@ input:focus, select:focus, textarea:focus {
 code {
   font-family: var(--mono);
   font-size: 12px;
+}
+
+
+.brand-name, .entry-user .entry-label {
+  color: var(--bronze);
+}
+
+#mode-select, kbd {
+  color: var(--bronze);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+#mode-select {
+  background-color: var(--garnet);
+  border-radius: 999px;
+}
+
+kbd {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 0.32em;
+  background: var(--surface);
+}
+
+.composer-input {
+  flex: 1 1 175px;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.composer-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#sandbox-badge::before {
+  content: "●";
+  margin-inline-end: 0.45em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn, .session-item { transition: none; }
+}
+
+@media (max-width: 700px) {
+  .app-shell {
+    display: grid;
+    grid-template-rows: minmax(120px, 28vh) minmax(0, 1fr);
+    position: relative;
+  }
+
+  .sidebar {
+    width: auto;
+    min-width: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    overflow-y: auto;
+  }
+
+  .sessions-list { flex: none; }
+  .drawer {
+    position: absolute;
+    inset: 28vh 0 0 auto;
+    width: min(420px, 100%);
+    max-width: none;
+    z-index: 1;
+  }
 }

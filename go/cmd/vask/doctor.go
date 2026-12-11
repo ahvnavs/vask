@@ -515,10 +515,10 @@ func detectCPUOnlyInference(ctx context.Context, runningModels []llm.OllamaRunni
 
 func printDoctorReport(r doctorReport) {
 	c := theme.UseColor(os.Stdout)
-	lbl := func(s string) string { return theme.Fg(c, theme.ArchAsh, s) }
-	val := func(s string) string { return theme.Fg(c, theme.ArchStone, s) }
-	okBadge := theme.Badge(c, theme.ArchStone, theme.DeepWine, "ok")
-	errBadge := theme.Bold(c, theme.VividMagenta, "error")
+	lbl := func(s string) string { return theme.Fg(c, theme.ArchitecturalAsh, s) }
+	val := func(s string) string { return theme.Fg(c, theme.AlabasterSilk, s) }
+	okBadge := theme.Badge(c, theme.VerdigrisMint, theme.SuccessFill, "ok")
+	errBadge := theme.Bold(c, theme.CrimsonRose, "error")
 
 	fmt.Printf("%s %s\n", lbl("vask:       "), val(fmt.Sprintf("%s (commit=%s built=%s)", r.Client.Version, r.Client.Commit, r.Client.BuildDate)))
 	if r.Daemon.Running {
@@ -527,14 +527,14 @@ func printDoctorReport(r doctorReport) {
 			commitPart = " commit=" + r.Daemon.Commit
 		}
 		fmt.Printf("%s %s\n", lbl("vaskd:      "),
-			theme.Bold(c, theme.ArchStone, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
+			theme.Bold(c, theme.Success, "running")+val(fmt.Sprintf(" (pid=%d version=%s%s vault=%s/%s runnerReady=%v socket=%s)",
 				r.Daemon.PID, r.Daemon.Version, commitPart, r.Daemon.VaultMode, lockedLabel(!r.Daemon.VaultUnlocked),
 				r.Daemon.RunnerReady, r.Daemon.SocketPath)))
 		if r.Daemon.Error != "" {
-			fmt.Printf("  %s     %s\n", errBadge, theme.Fg(c, theme.VividMagenta, r.Daemon.Error))
+			fmt.Printf("  %s     %s\n", errBadge, theme.Fg(c, theme.CrimsonRose, r.Daemon.Error))
 		}
 	} else {
-		fmt.Printf("%s %s\n", lbl("vaskd:      "), theme.Fg(c, theme.VividMagenta, "stopped")+val(fmt.Sprintf(" (socket=%s)", r.Daemon.SocketPath)))
+		fmt.Printf("%s %s\n", lbl("vaskd:      "), theme.Fg(c, theme.CrimsonRose, "stopped")+val(fmt.Sprintf(" (socket=%s)", r.Daemon.SocketPath)))
 	}
 
 	if r.Runner.OK {
@@ -546,7 +546,7 @@ func printDoctorReport(r doctorReport) {
 			val(fmt.Sprintf("(version=%s%s landlockAbi=%d seccomp=%v gitReadOnlyProtected=%v netNamespace=%v)",
 				r.Runner.Version, commitPart, r.Runner.LandlockABI, r.Runner.Seccomp, r.Runner.GitReadOnlyProtected, r.Runner.NetNamespace)))
 	} else {
-		fmt.Printf("%s %s (%s)\n", lbl("vask-runner:"), errBadge, theme.Fg(c, theme.VividMagenta, r.Runner.Error))
+		fmt.Printf("%s %s (%s)\n", lbl("vask-runner:"), errBadge, theme.Fg(c, theme.CrimsonRose, r.Runner.Error))
 	}
 
 	fmt.Printf("%s %s\n", lbl("Provider:   "),
@@ -560,7 +560,7 @@ func printDoctorReport(r doctorReport) {
 			val(fmt.Sprintf("reachable at %s (%d model(s), inference=%s)", r.Provider.OllamaBaseURL, len(r.Provider.OllamaModels), placement)))
 	} else {
 		fmt.Printf("%s %s\n", lbl("Ollama:     "),
-			theme.Fg(c, theme.VividMagenta, fmt.Sprintf("unreachable at %s (%s)", r.Provider.OllamaBaseURL, r.Provider.OllamaError)))
+			theme.Fg(c, theme.CrimsonRose, fmt.Sprintf("unreachable at %s (%s)", r.Provider.OllamaBaseURL, r.Provider.OllamaError)))
 	}
 	if len(r.Provider.LocalEngines) > 0 {
 		var engineSummaries []string
@@ -571,13 +571,13 @@ func printDoctorReport(r doctorReport) {
 				engineSummaries = append(engineSummaries, fmt.Sprintf("%s=down", eng.Name))
 			}
 		}
-		fmt.Printf("Engines:     %s\n", strings.Join(engineSummaries, " "))
+		fmt.Printf("%s     %s\n", cliHeading("Engines:"), val(strings.Join(engineSummaries, " ")))
 	}
 
 	if len(r.MCP.Servers) == 0 {
 		fmt.Println("MCP servers: (none)")
 	} else {
-		fmt.Println("MCP servers:")
+		fmt.Println(cliHeading("MCP servers:"))
 		for _, s := range r.MCP.Servers {
 			line := fmt.Sprintf("  - %s: status=%s tools=%d transport=%s source=%s trusted=%v",
 				s.Name, s.Status, s.ToolCount, s.Transport, s.Source, s.Trusted)
@@ -588,7 +588,7 @@ func printDoctorReport(r doctorReport) {
 		}
 	}
 	for _, w := range r.MCP.Warnings {
-		fmt.Printf("MCP warning: %s\n", w)
+		fmt.Printf("%s %s\n", theme.Bold(c, theme.Warning, "MCP warning:"), w)
 	}
 	for _, h := range r.Hints {
 		fmt.Printf("Hint:        %s\n", h)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#2C0107">
+  <meta name="theme-color" content="#0B0B0E">
   <title>vask — Local Control Plane</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -34,7 +34,7 @@
         <div class="brand-row">
           <span class="brand-dot"></span>
           <span class="brand-name">vask</span>
-          <span id="daemon-version" class="badge badge-muted">v0.6.0</span>
+          <span id="daemon-version" class="badge badge-muted">vaskd</span>
         </div>
         <button id="refresh-sessions-btn" class="btn btn-ghost btn-sm" title="Refresh sessions">Refresh</button>
       </div>
@@ -66,7 +66,7 @@
           <span id="active-session-badge" class="badge badge-muted">no session</span>
           <span id="active-ws-badge" class="badge badge-muted"></span>
           <span id="active-model-badge" class="badge badge-info"></span>
-          <span id="sandbox-badge" class="badge badge-ok">Sandbox Ready</span>
+          <span id="sandbox-badge" class="badge badge-muted">Sandbox</span>
           <span id="agents-badge" class="badge badge-muted">0 agents</span>
           <span id="ws-status-badge" class="badge badge-muted">disconnected</span>
         </div>
@@ -102,7 +102,10 @@
       </section>
 
       <form id="composer-form" class="composer">
-        <textarea id="prompt-input" rows="3" placeholder="Describe a task or paste a spec... Use @file or @dir/ for context (Enter: send, Shift+Enter/Alt+Enter: newline)"></textarea>
+        <div class="composer-input">
+          <textarea id="prompt-input" rows="3" aria-label="Task prompt" aria-describedby="composer-hint" placeholder="Describe a task or reference an @file for context"></textarea>
+          <div id="composer-hint" class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> or <kbd>Alt+Enter</kbd> newline</div>
+        </div>
         <div class="composer-actions">
           <select id="mode-select" title="Agent mode">
             <option value="code">mode: code</option>

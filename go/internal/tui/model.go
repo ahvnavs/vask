@@ -1588,17 +1588,22 @@ func (m Model) renderHeader() string {
 		sandboxLabel = "landlock"
 	case runtime.GOOS == "linux":
 		sandboxLabel = "landlock unavailable"
+		dot = m.theme.BadgeWarn.Render("○")
 	default:
 		sandboxLabel = "sandbox ready"
 	}
 	if !m.runnerReady || m.sandboxDegraded {
-		dot = m.theme.SandboxDot.Render("○")
-	} else if m.isTurnActive() {
+		dot = m.theme.BadgeWarn.Render("○")
+	} else if m.isTurnActive() && (m.landlockABI > 0 || runtime.GOOS != "linux") {
 		dot = m.theme.SandboxDot.Render(m.sp.View())
 	}
 	sandboxBadge := dot + " " + m.theme.HeaderMeta.Render(sandboxLabel)
 
-	mcpBadge := m.theme.BadgeNeutral.Render(fmt.Sprintf("mcp:%d", m.activeMCPCount))
+	mcpStyle := m.theme.BadgeNeutral
+	if m.activeMCPCount > 0 {
+		mcpStyle = m.theme.SandboxDot
+	}
+	mcpBadge := mcpStyle.Render(fmt.Sprintf("mcp:%d", m.activeMCPCount))
 
 	var connBadge string
 	if m.connStatus != "connected" {
@@ -1716,9 +1721,11 @@ func formatByteCount(n int) string {
 }
 
 func (m Model) renderFooter() string {
-	hint := "Enter send · Alt+C copy · Esc cancel · /help"
+	key := m.theme.ApprovalKey.Render
+	hint := key("Enter") + " send · " + key("Ctrl+V") + " paste · " +
+		key("Alt+C") + " copy · " + key("Esc") + " cancel · " + key("/help")
 	if m.showHelpOverlay {
-		hint = "PgUp/PgDn scroll · Esc closes help"
+		hint = key("PgUp/PgDn") + " scroll · " + key("Esc") + " closes help"
 	}
 	return m.theme.FooterHint.Width(m.width).Render(hint)
 }
@@ -1760,7 +1767,7 @@ func (m Model) renderHelpOverlay() string {
 	lines := m.helpLines()
 	page := m.helpPageSize()
 	start := min(m.helpOffset, max(0, len(lines)-page))
-	title := m.theme.HeaderModel.Render("vask Interactive Reference")
+	title := m.theme.SectionTitle.Render("vask Interactive Reference")
 	content := title + "\n\n" + strings.Join(lines[start:min(start+page, len(lines))], "\n")
 	return m.theme.HelpModal.Width(max(18, m.width-2)).Render(content)
 }
@@ -1782,11 +1789,11 @@ func (m Model) renderCompletionBar() string {
 			parts = append(parts, tok)
 		}
 	}
-	line := " @file (Tab): " + strings.Join(parts, "  ")
+	line := m.theme.SectionTitle.Render("@file (Tab)") + "  " + strings.Join(parts, "  ")
 	if len(m.atMatches) > maxShow {
 		line += fmt.Sprintf("  (+%d more)", len(m.atMatches)-maxShow)
 	}
-	return m.theme.CompletionBar.Width(m.width).Render(line)
+	return m.theme.CompletionBar.Width(max(18, m.width-2)).Render(line)
 }
 
 func (m *Model) clearAtCompletion() {

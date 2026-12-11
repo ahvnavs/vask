@@ -150,7 +150,7 @@
       apiFetch("/api/models", { method: "GET" }).catch(() => null),
     ]);
     state.status = status;
-    el.daemonVersion.textContent = "v" + (status.daemonVersion || "0.6.0");
+    el.daemonVersion.textContent = status.daemonVersion ? "v" + status.daemonVersion : "vaskd";
     if (status.defaultWorkspace && !el.newWsInput.value) {
       el.newWsInput.value = status.defaultWorkspace;
     }
@@ -158,7 +158,7 @@
       el.sandboxBadge.textContent = "runner:missing";
       el.sandboxBadge.className = "badge badge-warn";
     } else {
-      el.sandboxBadge.textContent = "Sandbox Ready";
+      el.sandboxBadge.textContent = status.landlockAbi > 0 ? "LANDLOCK" : "Runner ready";
       el.sandboxBadge.className = "badge badge-ok";
     }
 
@@ -722,7 +722,8 @@
         statusBadge.className =
           tc.status === "completed" ? "badge badge-ok" :
           tc.status === "failed" ? "badge badge-danger" : "badge badge-warn";
-        statusBadge.textContent = tc.status.toUpperCase();
+        const glyph = tc.status === "completed" ? "✓ " : tc.status === "running" ? "◈ " : "";
+        statusBadge.textContent = glyph + tc.status.toUpperCase();
 
         const title = document.createElement("strong");
         title.textContent = `${tc.tool} [T${tc.tier}]`;

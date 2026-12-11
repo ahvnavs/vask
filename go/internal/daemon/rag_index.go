@@ -333,12 +333,53 @@ var symbolBoundaryPrefixes = []string{
 	"export function ", "export async function ", "function ", "async function ",
 	"export class ", "class ", "export interface ", "interface ",
 	"def ", "async def ",
+	// Go
+	"func ", "type ",
+	// C / C++
+	"union ", "namespace ", "typedef ",
+	"template<", "template <",
+	"enum class ", "enum struct ",
+	`extern "C"`,
+	// Java / Kotlin
+	"record ", "@interface ",
+	"fun ", "object ", "companion object",
+}
+
+// Java/Kotlin modifiers that may precede a keyword in symbolBoundaryPrefixes.
+var symbolModifierPrefixes = []string{
+	"public ", "private ", "protected ", "internal ",
+	"static ", "final ", "abstract ", "open ", "sealed ",
+	"data ", "inline ", "suspend ", "override ", "operator ", "infix ",
 }
 
 func isSymbolBoundaryLine(line string) bool {
 	trimmed := strings.TrimSpace(line)
+	if hasSymbolPrefix(trimmed) {
+		return true
+	}
+	// Strip leading modifiers, then retry (e.g. "public static final class Foo").
+	rest := trimmed
+	for {
+		stripped := false
+		for _, m := range symbolModifierPrefixes {
+			if strings.HasPrefix(rest, m) {
+				rest = strings.TrimLeft(rest[len(m):], " \t")
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			return false
+		}
+		if hasSymbolPrefix(rest) {
+			return true
+		}
+	}
+}
+
+func hasSymbolPrefix(s string) bool {
 	for _, p := range symbolBoundaryPrefixes {
-		if strings.HasPrefix(trimmed, p) {
+		if strings.HasPrefix(s, p) {
 			return true
 		}
 	}

@@ -2,21 +2,25 @@ package theme
 
 import (
 	"bytes"
+	"math"
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestCanonicalPalette(t *testing.T) {
-	colors := map[string]string{
-		MidnightGarnet: "#2C0107",
-		DeepWine:       "#550416",
-		VividMagenta:   "#C42759",
-		ArchStone:      "#D8D6D7",
-		ArchSilver:     "#C3C3C3",
-		ArchAsh:        "#ABABAB",
-		ArchSlate:      "#797878",
+	colors := [][2]string{
+		{ObsidianVoid, "#0B0B0E"},
+		{VelvetPlinth, "#16151C"},
+		{ImperialGarnet, "#3B0712"},
+		{CrimsonRose, "#D9386A"},
+		{ChampagneBronze, "#D4AF7A"},
+		{VerdigrisMint, "#5EEAD4"},
+		{AlabasterSilk, "#EDEAE6"},
+		{ArchitecturalAsh, "#9E9BA4"},
 	}
-	for got, want := range colors {
+	for _, pair := range colors {
+		got, want := pair[0], pair[1]
 		if got != want {
 			t.Errorf("palette color = %q, want %q", got, want)
 		}
@@ -24,26 +28,47 @@ func TestCanonicalPalette(t *testing.T) {
 }
 
 func TestSemanticRoles(t *testing.T) {
-	if BgPrimary != MidnightGarnet || CanvasBg != MidnightGarnet {
-		t.Fatalf("MidnightGarnet semantic roles mismatch")
+	roles := []struct{ name, got, want string }{
+		{"canvas", CanvasBg, ObsidianVoid},
+		{"surface", SurfaceBg, VelvetPlinth},
+		{"active surface", AccentPrimaryBg, ImperialGarnet},
+		{"success fill", SuccessFill, "#13382E"},
+		{"success text", SuccessFg, VerdigrisMint},
+		{"primary text", TextPrimary, AlabasterSilk},
+		{"muted text", TextMuted, ArchitecturalAsh},
+		{"hairline", BorderSubtle, "#32303C"},
+		{"focus border", BorderFocus, CrimsonRose},
+		{"keybinding", Highlight, ChampagneBronze},
+		{"addition", DiffAdd, VerdigrisMint},
+		{"deletion", DiffDel, CrimsonRose},
+		{"tier 0", Tier0, ArchitecturalAsh},
+		{"tier 1", Tier1, ChampagneBronze},
+		{"tier 2", Tier2, CrimsonRose},
 	}
-	if BgElevated != DeepWine || SurfaceBg != DeepWine || BgSandbox != DeepWine || SuccessFill != DeepWine || AccentPrimaryBg != DeepWine || DangerFill != DeepWine {
-		t.Fatalf("DeepWine semantic roles mismatch")
+	for _, role := range roles {
+		if role.got != role.want {
+			t.Errorf("%s = %s, want %s", role.name, role.got, role.want)
+		}
 	}
-	if Accent != VividMagenta || BorderFocus != VividMagenta || Warning != VividMagenta || Danger != VividMagenta || DiffDel != VividMagenta || Tier2 != VividMagenta || DangerFg != VividMagenta {
-		t.Fatal("VividMagenta semantic roles mismatch")
+}
+
+func TestPrimaryTextContrast(t *testing.T) {
+	luminance := func(hex string) float64 {
+		r, g, b, _ := ParseHex(hex)
+		linear := func(component uint8) float64 {
+			value := float64(component) / 255
+			if value <= 0.04045 {
+				return value / 12.92
+			}
+			return math.Pow((value+0.055)/1.055, 2.4)
+		}
+		return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
 	}
-	if FgPrimary != ArchStone || TextPrimary != ArchStone || AccentPrimaryFg != ArchStone || SuccessFg != ArchStone || DangerFillFg != ArchStone {
-		t.Fatalf("ArchStone semantic roles mismatch")
-	}
-	if FgSecondary != ArchSilver || TextSecondary != ArchSilver || Success != ArchSilver || DiffAdd != ArchSilver || Tier1 != ArchSilver {
-		t.Fatal("ArchSilver semantic roles mismatch")
-	}
-	if TextMuted != ArchAsh || Tier0 != ArchAsh {
-		t.Fatal("ArchAsh semantic roles mismatch")
-	}
-	if Border != ArchSlate || BorderSubtle != ArchSlate {
-		t.Fatal("ArchSlate semantic roles mismatch")
+	for _, bg := range []string{CanvasBg, SurfaceBg} {
+		ratio := (luminance(TextPrimary) + 0.05) / (luminance(bg) + 0.05)
+		if ratio <= 14 {
+			t.Errorf("primary text contrast on %s = %.2f:1, want over 14:1", bg, ratio)
+		}
 	}
 }
 
@@ -53,25 +78,37 @@ func TestNoColorAndNonTTY(t *testing.T) {
 		t.Fatal("expected UseColor(bytes.Buffer) == false")
 	}
 
-	t.Setenv("NO_COLOR", "1")
-	if got := Fg(false, VividMagenta, "hello"); got != "hello" {
+	file, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if UseColor(file) {
+		t.Fatal("expected plain output for a redirected file")
+	}
+
+	t.Setenv("NO_COLOR", "")
+	if UseColor(os.Stdout) {
+		t.Fatal("expected plain output when NO_COLOR is present")
+	}
+	if got := Fg(false, CrimsonRose, "hello"); got != "hello" {
 		t.Fatalf("expected unstyled text when disabled, got %q", got)
 	}
-	if got := Badge(false, ArchStone, DeepWine, "ok"); got != "ok" {
+	if got := Badge(false, AlabasterSilk, VelvetPlinth, "ok"); got != "ok" {
 		t.Fatalf("expected unstyled badge when disabled, got %q", got)
 	}
 }
 
 func TestTruecolorStyleEnabled(t *testing.T) {
-	got := Style(true, ArchStone, DeepWine, true, "ok")
-	if !strings.Contains(got, "\x1b[1m") || !strings.Contains(got, "\x1b[38;2;216;214;215m") || !strings.Contains(got, "\x1b[48;2;85;4;22m") || !strings.HasSuffix(got, "\x1b[0m") {
+	got := Style(true, AlabasterSilk, VelvetPlinth, true, "ok")
+	if !strings.Contains(got, "\x1b[1m") || !strings.Contains(got, "\x1b[38;2;237;234;230m") || !strings.Contains(got, "\x1b[48;2;22;21;28m") || !strings.HasSuffix(got, "\x1b[0m") {
 		t.Fatalf("unexpected ANSI sequence: %q", got)
 	}
 }
 
 func TestInlineProseUsesForegroundOnly(t *testing.T) {
-	got := Fg(true, ArchSilver, "response")
-	if got != "\x1b[38;2;195;195;195mresponse\x1b[0m" {
+	got := Fg(true, AlabasterSilk, "response")
+	if got != "\x1b[38;2;237;234;230mresponse\x1b[0m" {
 		t.Fatalf("inline prose style = %q", got)
 	}
 }

@@ -500,7 +500,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 		WithMCP:         cfg.WithMCP,
 		ToolScope:       toolScopeOverride,
 		RunnerReady:     initRes.RunnerReady,
-		LandlockABI:     tui.ProbeLandlockABI(),
+		LandlockABI:     ipc.ProbeLandlockABI(),
 		InitialStatus:   attachRes.Status,
 		InitialLastSeq:  attachRes.LastSeq,
 		AfterSeq:        cfg.AfterSeq,

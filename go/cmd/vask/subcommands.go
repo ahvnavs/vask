@@ -23,7 +23,12 @@ import (
 	"github.com/vask-ai/vask/internal/client"
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
+	"github.com/vask-ai/vask/internal/theme"
 )
+
+func cliHeading(text string) string {
+	return theme.Bold(theme.UseColor(os.Stdout), theme.Highlight, text)
+}
 
 func runSessionsCmd(opts commonOpts, args []string) int {
 	// `vask sessions export <id>` is a subcommand; everything else lists sessions.
@@ -435,7 +440,7 @@ func runAuthCmd(opts commonOpts, args []string) int {
 			fmt.Fprintf(os.Stderr, "auth.unlock failed: %v\n", err)
 			return 1
 		}
-		fmt.Println("Vault unlocked.")
+		fmt.Println(theme.Fg(theme.UseColor(os.Stdout), theme.Success, "Vault unlocked."))
 		return 0
 
 	default:
@@ -576,15 +581,15 @@ func runModelsCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
-	fmt.Printf("Default: %s/%s\n", res.DefaultProfile, res.DefaultModel)
+	fmt.Printf("%s %s\n", cliHeading("Default:"), theme.Fg(theme.UseColor(os.Stdout), theme.TextPrimary, res.DefaultProfile+"/"+res.DefaultModel))
 	if res.OllamaReachable {
-		fmt.Printf("Ollama (%s): reachable (%d model(s))\n", res.OllamaBaseURL, len(res.OllamaModels))
+		fmt.Printf("Ollama (%s): %s (%d model(s))\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Success, "reachable"), len(res.OllamaModels))
 	} else {
-		fmt.Printf("Ollama (%s): unreachable (%s)\n", res.OllamaBaseURL, res.OllamaError)
+		fmt.Printf("Ollama (%s): %s (%s)\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Warning, "unreachable"), res.OllamaError)
 	}
 
 	if len(res.LocalEngines) > 0 {
-		fmt.Println("\nLocal Inference Engines:")
+		fmt.Println("\n" + cliHeading("Local Inference Engines:"))
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "ENGINE\tENDPOINT\tSTATUS\tMODELS")
 		for _, eng := range res.LocalEngines {
@@ -607,7 +612,7 @@ func runModelsCmd(opts commonOpts, args []string) int {
 	}
 
 	if len(res.OllamaModels) > 0 {
-		fmt.Println("\nLocal Ollama Models:")
+		fmt.Println("\n" + cliHeading("Local Ollama Models:"))
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "MODEL\tSIZE")
 		for _, m := range res.OllamaModels {
@@ -621,7 +626,7 @@ func runModelsCmd(opts commonOpts, args []string) int {
 	}
 
 	if len(res.Profiles) > 0 {
-		fmt.Println("\nConfigured Profiles:")
+		fmt.Println("\n" + cliHeading("Configured Profiles:"))
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "PROFILE\tPROVIDER\tMODEL\tBASE URL\tLOCAL ONLY")
 		for _, p := range res.Profiles {
@@ -993,7 +998,7 @@ func runMCPCmd(opts commonOpts, args []string) int {
 			_ = enc.Encode(res)
 			return 0
 		}
-		fmt.Println("MCP servers reloaded.")
+		fmt.Println(theme.Fg(theme.UseColor(os.Stdout), theme.Success, "MCP servers reloaded."))
 		printMCPServersTable(res.Servers, res.Warnings)
 		return 0
 
@@ -1092,7 +1097,7 @@ func printMCPServersTable(servers []ipc.MCPServerInfo, warnings []string) {
 		_ = tw.Flush()
 	}
 	for _, w := range warnings {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+		fmt.Fprintf(os.Stderr, "%s %s\n", theme.Bold(theme.UseColor(os.Stderr), theme.Warning, "warning:"), w)
 	}
 }
 

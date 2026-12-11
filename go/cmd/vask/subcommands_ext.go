@@ -22,6 +22,7 @@ import (
 	"github.com/vask-ai/vask/internal/config"
 	"github.com/vask-ai/vask/internal/ipc"
 	"github.com/vask-ai/vask/internal/packs"
+	"github.com/vask-ai/vask/internal/theme"
 )
 
 func runRunCmd(opts commonOpts, args []string) int {
@@ -100,7 +101,7 @@ func runRunCmd(opts commonOpts, args []string) int {
 			_ = tw.Flush()
 		}
 		for _, w := range warnings {
-			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+			fmt.Fprintf(os.Stderr, "%s %s\n", theme.Bold(theme.UseColor(os.Stderr), theme.Warning, "warning:"), w)
 		}
 		return 0
 	}
@@ -114,7 +115,7 @@ func runRunCmd(opts commonOpts, args []string) int {
 	cmdName := pos[0]
 	cmdDef, found, warnings := commands.Lookup(cfgDir, wsRoot, cmdName)
 	for _, w := range warnings {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+		fmt.Fprintf(os.Stderr, "%s %s\n", theme.Bold(theme.UseColor(os.Stderr), theme.Warning, "warning:"), w)
 	}
 	if !found {
 		fmt.Fprintf(os.Stderr, "custom command %q not found (looked in %s and %s)\n",
@@ -391,7 +392,7 @@ func runMCPInspectCmd(opts commonOpts, args []string) int {
 }
 
 func printMCPInspectReport(srv *ipc.MCPServerInfo, toolFilter string) {
-	fmt.Printf("Server:    %s\n", srv.Name)
+	fmt.Printf("%s    %s\n", cliHeading("Server:"), theme.Fg(theme.UseColor(os.Stdout), theme.TextPrimary, srv.Name))
 	if srv.ServerTitle != "" || srv.ServerVersion != "" {
 		fmt.Printf("Identity:  %s %s\n", srv.ServerTitle, srv.ServerVersion)
 	}
@@ -419,13 +420,13 @@ func printMCPInspectReport(srv *ipc.MCPServerInfo, toolFilter string) {
 		fmt.Printf("Caps:      %s\n", strings.Join(caps, ", "))
 	}
 	if srv.LastError != "" {
-		fmt.Fprintf(os.Stderr, "Error:     %s\n", srv.LastError)
+		fmt.Fprintf(os.Stderr, "%s     %s\n", theme.Bold(theme.UseColor(os.Stderr), theme.Danger, "Error:"), srv.LastError)
 	}
 	if srv.UntrustedReason != "" {
-		fmt.Fprintf(os.Stderr, "Warning:   %s\n", srv.UntrustedReason)
+		fmt.Fprintf(os.Stderr, "%s   %s\n", theme.Bold(theme.UseColor(os.Stderr), theme.Warning, "Warning:"), srv.UntrustedReason)
 	}
 
-	fmt.Printf("\nTools (%d):\n", len(srv.Tools))
+	fmt.Println("\n" + cliHeading(fmt.Sprintf("Tools (%d):", len(srv.Tools))))
 	for i, t := range srv.Tools {
 		if toolFilter != "" && t.OriginalName != toolFilter && t.Name != toolFilter {
 			continue
@@ -625,7 +626,7 @@ func runPackCmd(opts commonOpts, args []string) int {
 		}
 		fmt.Printf("%s — %s (%s)\n%s\n", p.Name, p.Title, p.Category, p.Description)
 		if len(prereqs) > 0 {
-			fmt.Println("\nPrerequisites:")
+			fmt.Println("\n" + cliHeading("Prerequisites:"))
 			for _, pr := range prereqs {
 				status := "missing"
 				if pr.Found {
@@ -638,13 +639,13 @@ func runPackCmd(opts commonOpts, args []string) int {
 			}
 		}
 		if len(p.MCPServers) > 0 {
-			fmt.Println("\nMCP Servers:")
+			fmt.Println("\n" + cliHeading("MCP Servers:"))
 			for _, srv := range p.MCPServers {
 				fmt.Printf("  - %s (%s)\n", srv.Name, srv.Transport)
 			}
 		}
 		if len(p.Commands) > 0 {
-			fmt.Println("\nSlash Commands:")
+			fmt.Println("\n" + cliHeading("Slash Commands:"))
 			for _, c := range p.Commands {
 				fmt.Printf("  - /%s: %s\n", c.Name, c.Description)
 			}
@@ -691,12 +692,12 @@ func runPackCmd(opts commonOpts, args []string) int {
 		}
 		fmt.Printf("Installed pack %q into %s\n", res.Pack, res.ConfigDir)
 		if len(res.Prerequisites) > 0 {
-			fmt.Println("\nPrerequisites:")
+			fmt.Println("\n" + cliHeading("Prerequisites:"))
 			for _, pr := range res.Prerequisites {
 				if pr.Found {
-					fmt.Printf("  [ok]      %s (%s)\n", pr.Binary, pr.Path)
+					fmt.Printf("  %s      %s (%s)\n", theme.Fg(theme.UseColor(os.Stdout), theme.Success, "[ok]"), pr.Binary, pr.Path)
 				} else {
-					fmt.Printf("  [missing] %s — %s\n", pr.Binary, pr.InstallHint)
+					fmt.Printf("  %s %s — %s\n", theme.Fg(theme.UseColor(os.Stdout), theme.Warning, "[missing]"), pr.Binary, pr.InstallHint)
 				}
 			}
 		}
@@ -715,13 +716,13 @@ func runPackCmd(opts commonOpts, args []string) int {
 			}
 		}
 		if len(res.Commands) > 0 {
-			fmt.Println("\nSlash Commands:")
+			fmt.Println("\n" + cliHeading("Slash Commands:"))
 			for _, cmd := range res.Commands {
 				fmt.Printf("  - /%s (%s: %s)\n", cmd.Name, cmd.Status, cmd.Path)
 			}
 		}
 		if len(res.NextSteps) > 0 {
-			fmt.Println("\nNext Steps:")
+			fmt.Println("\n" + cliHeading("Next Steps:"))
 			for _, step := range res.NextSteps {
 				fmt.Printf("  • %s\n", step)
 			}

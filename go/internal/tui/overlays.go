@@ -107,7 +107,8 @@ func (m Model) handleSessionsOverlayKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 
 func (m Model) renderSessionsOverlay() string {
 	var b strings.Builder
-	b.WriteString("Sessions Switcher (Up/Down or j/k, type to filter, Enter switch, c copy, Esc close)\n")
+	b.WriteString(m.theme.SectionTitle.Render("Sessions Switcher") + "\n")
+	b.WriteString(m.theme.HeaderMeta.Render("↑/↓ select · Enter switch · c copy · Esc close") + "\n")
 	b.WriteString(fmt.Sprintf("Filter: %s_\n\n", m.sessionsFilter))
 
 	filtered := m.filteredSessions()
@@ -234,6 +235,7 @@ func (m *Model) acceptAutocomplete() {
 
 func (m Model) renderAutocompletePopup() string {
 	var b strings.Builder
+	b.WriteString(m.theme.SectionTitle.Render("Completions") + "\n")
 	limit := min(len(m.acItems), 6)
 	start := max(0, min(m.acIndex-limit+1, len(m.acItems)-limit))
 	for i := start; i < start+limit; i++ {
@@ -242,7 +244,8 @@ func (m Model) renderAutocompletePopup() string {
 		if i == m.acIndex {
 			cursor = m.theme.CompletionMatch.Render("▎") + " "
 		}
-		b.WriteString(fmt.Sprintf("%s%-18s %s\n", cursor, it.Text, it.Desc))
+		row := fmt.Sprintf("%s%-18s %s", cursor, terminalText(it.Text), terminalText(it.Desc))
+		b.WriteString(ansi.Truncate(row, max(16, min(66, m.width-4)), "…") + "\n")
 	}
 	b.WriteString("  [Tab/Right: accept  Up/Down: cycle  Esc: dismiss]")
 	return m.theme.HelpModal.Padding(0, 1).Width(max(18, min(68, m.width-2))).Render(b.String())

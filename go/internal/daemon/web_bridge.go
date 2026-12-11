@@ -18,6 +18,7 @@ func (d *Daemon) Status(_ context.Context) web.StatusInfo {
 		VaultUnlocked:    !st.Locked,
 		VaultMode:        st.Mode,
 		RunnerReady:      d.runnerReady(),
+		LandlockABI:      ipc.ProbeLandlockABI(),
 		DefaultWorkspace: d.defaultWorkspace,
 		Capabilities: ipc.DaemonCapabilities{
 			Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini)},
