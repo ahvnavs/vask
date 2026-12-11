@@ -597,7 +597,7 @@ func runPackCmd(opts commonOpts, args []string) int {
 			_ = enc.Encode(map[string]any{"packs": catalog})
 			return 0
 		}
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		tw := newTerminalTable(os.Stdout)
 		fmt.Fprintln(tw, "PACK\tCATEGORY\tMCP\tCOMMANDS\tDESCRIPTION")
 		for _, p := range catalog {
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", p.Name, p.Category, len(p.MCPServers), len(p.Commands), p.Description)

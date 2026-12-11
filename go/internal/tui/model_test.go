@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/vask-ai/vask/internal/ipc"
 )
@@ -1270,5 +1272,60 @@ func TestAutocompleteDismissesBeforeCancelAndQuotesFileNames(t *testing.T) {
 	}
 	if !m.handleAtTabComplete() || m.ta.Value() != "Please read @notes/second.md" {
 		t.Fatalf("cycling after a quoted completion = %q", m.ta.Value())
+	}
+}
+
+func TestModelResponsiveLayout(t *testing.T) {
+	m := newTestModel(newFakeBackend())
+	long := strings.Repeat("a long segment ", 24)
+	m.model, m.workspaceBase = long, long
+	m.activeMCPCount = 7
+	for i := range 18 {
+		m.sessionsList = append(m.sessionsList, ipc.SessionSummary{
+			SessionID: fmt.Sprintf("ses_responsive_%d", i), Title: long, WorkspaceRoot: long,
+		})
+	}
+	m.sessionsSelected = len(m.sessionsList) - 1
+	m.ta.SetValue(strings.Repeat(long+"\n", 10))
+	m.transcript.entries = append(m.transcript.entries,
+		&transcriptEntry{Kind: entryUser, Text: long},
+		&transcriptEntry{Kind: entryAssistant, Text: long + "\n```go\n" + strings.Repeat("x", 175) + "\n```"},
+		&transcriptEntry{Kind: entryTool, Tool: &toolCardState{Tool: "fs_patch", Status: "completed", ArgsSummary: long, DiffPreview: []string{strings.Repeat("+", 230)}}},
+	)
+	command := strings.Repeat("inspect workspace ", 40)
+	for _, size := range []tea.WindowSizeMsg{{Width: 200, Height: 50}, {Width: 48, Height: 18}, {Width: 80, Height: 24}} {
+		updated, _ := m.Update(size)
+		m = updated.(Model)
+		for _, surface := range []string{"transcript", "help", "sessions", "approval", "autocomplete"} {
+			m.showHelpOverlay = surface == "help"
+			m.sessionsOverlayOpen = surface == "sessions"
+			m.pendingApprovals = nil
+			m.acItems = nil
+			switch surface {
+			case "approval":
+				m.pendingApprovals = []ipc.PendingApprovalSummary{{Tier: 2, Command: &command, Summary: long}}
+			case "autocomplete":
+				m.acItems = []autocompleteItem{{Text: "/help", Desc: long}}
+			}
+			m.refreshViewport()
+			view := m.View()
+			if view.AltScreen || view.MouseMode != tea.MouseModeNone {
+				t.Fatal("inline terminal ownership changed")
+			}
+			if rows := strings.Split(view.Content, "\n"); len(rows) > size.Height {
+				t.Errorf("%s at %dx%d consumed %d lines (chrome %d, modal %d):\n%s", surface, size.Width, size.Height, len(rows), m.chromeHeight(), m.modalHeight(), ansi.Strip(view.Content))
+			}
+			for row := range strings.SplitSeq(view.Content, "\n") {
+				if width := ansi.StringWidth(row); width > size.Width {
+					t.Errorf("%s at %dx%d produced a %d-column line", surface, size.Width, size.Height, width)
+				}
+			}
+		}
+		if size.Width < 72 {
+			header := ansi.Strip(m.renderHeader())
+			if strings.Contains(header, "\n") || !strings.Contains(header, "landlock") || !strings.Contains(header, "mcp:7") {
+				t.Errorf("invalid compact status strip: %q", header)
+			}
+		}
 	}
 }

@@ -31,11 +31,16 @@ func cliHeading(text string) string {
 }
 
 func runSessionsCmd(opts commonOpts, args []string) int {
-	// `vask sessions export <id>` is a subcommand; everything else lists sessions.
-	if idx := firstPositionalArg(args); idx >= 0 && args[idx] == "export" {
-		rest := append([]string{}, args[:idx]...)
-		rest = append(rest, args[idx+1:]...)
-		return runSessionsExportCmd(opts, rest)
+	if idx := firstPositionalArg(args); idx >= 0 {
+		switch args[idx] {
+		case "export":
+			rest := append([]string{}, args[:idx]...)
+			rest = append(rest, args[idx+1:]...)
+			return runSessionsExportCmd(opts, rest)
+		case "list":
+			rest := append([]string{}, args[:idx]...)
+			args = append(rest, args[idx+1:]...)
+		}
 	}
 
 	fs := flag.NewFlagSet("vask sessions", flag.ContinueOnError)
@@ -86,7 +91,7 @@ func runSessionsCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	tw := newTerminalTable(os.Stdout)
 	fmt.Fprintln(tw, "ID\tWORKSPACE\tSTATUS\tLAST SEQ\tUPDATED")
 	for _, s := range res.Sessions {
 		updated := time.UnixMilli(s.UpdatedAt).Local().Format("2006-01-02 15:04:05")
@@ -581,16 +586,17 @@ func runModelsCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
-	fmt.Printf("%s %s\n", cliHeading("Default:"), theme.Fg(theme.UseColor(os.Stdout), theme.TextPrimary, res.DefaultProfile+"/"+res.DefaultModel))
+	out := terminalWrapWriter{output: os.Stdout, width: terminalColumns(os.Stdout)}
+	fmt.Fprintf(out, "%s %s\n", cliHeading("Default:"), theme.Fg(theme.UseColor(os.Stdout), theme.TextPrimary, res.DefaultProfile+"/"+res.DefaultModel))
 	if res.OllamaReachable {
-		fmt.Printf("Ollama (%s): %s (%d model(s))\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Success, "reachable"), len(res.OllamaModels))
+		fmt.Fprintf(out, "Ollama (%s): %s (%d model(s))\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Success, "reachable"), len(res.OllamaModels))
 	} else {
-		fmt.Printf("Ollama (%s): %s (%s)\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Warning, "unreachable"), res.OllamaError)
+		fmt.Fprintf(out, "Ollama (%s): %s (%s)\n", res.OllamaBaseURL, theme.Fg(theme.UseColor(os.Stdout), theme.Warning, "unreachable"), res.OllamaError)
 	}
 
 	if len(res.LocalEngines) > 0 {
-		fmt.Println("\n" + cliHeading("Local Inference Engines:"))
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(out, "\n"+cliHeading("Local Inference Engines:"))
+		tw := newTerminalTable(os.Stdout)
 		fmt.Fprintln(tw, "ENGINE\tENDPOINT\tSTATUS\tMODELS")
 		for _, eng := range res.LocalEngines {
 			status := "unreachable"
@@ -612,8 +618,8 @@ func runModelsCmd(opts commonOpts, args []string) int {
 	}
 
 	if len(res.OllamaModels) > 0 {
-		fmt.Println("\n" + cliHeading("Local Ollama Models:"))
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(out, "\n"+cliHeading("Local Ollama Models:"))
+		tw := newTerminalTable(os.Stdout)
 		fmt.Fprintln(tw, "MODEL\tSIZE")
 		for _, m := range res.OllamaModels {
 			sizeStr := "-"
@@ -626,8 +632,8 @@ func runModelsCmd(opts commonOpts, args []string) int {
 	}
 
 	if len(res.Profiles) > 0 {
-		fmt.Println("\n" + cliHeading("Configured Profiles:"))
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(out, "\n"+cliHeading("Configured Profiles:"))
+		tw := newTerminalTable(os.Stdout)
 		fmt.Fprintln(tw, "PROFILE\tPROVIDER\tMODEL\tBASE URL\tLOCAL ONLY")
 		for _, p := range res.Profiles {
 			name := p.Name

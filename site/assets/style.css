@@ -605,7 +605,7 @@ h3 {
 
 .arch-panel svg {
   width: 100%;
-  min-width: 780px;
+  min-width: 0;
   height: auto;
   display: block;
 }
@@ -613,7 +613,7 @@ h3 {
 /* Config Generator */
 .generator-grid {
   display: grid;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 1.25rem;
   align-items: start;
 }
@@ -1088,7 +1088,6 @@ tr:last-child td {
 
 @media (max-width: 960px) {
   .hero-grid,
-  .generator-grid,
   .workflow-body,
   .docs-shell {
     grid-template-columns: minmax(0, 1fr);
@@ -1174,4 +1173,41 @@ tr:last-child td {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: 0s !important; }
   .t-line, .wf-step { animation: none; opacity: 1; transform: none; }
+}
+
+
+.nav-toggle { display: none; }
+.container, .docs-shell { padding-inline: clamp(14px, 3vw, 28px); }
+.hero h1 { font-size: clamp(2rem, 4.5vw, 4.1rem); letter-spacing: -0.03em; }
+.terminal-body { font-size: clamp(0.72rem, 0.55rem + 0.3vw, 0.88rem); }
+.arch-panel, .bento-card, .gen-controls, .gen-output {
+  padding: clamp(0.8rem, 2vw, 1.5rem);
+}
+.bento-grid, .tiers-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.arch-panel svg { width: 100%; height: auto; }
+.docs-content, .hero-grid > *, .generator-grid > *, .workflow-body > * { min-width: 0; }
+.docs-content { overflow-wrap: anywhere; }
+.docs-content pre, .code-block pre, .install-cmd-text, .table-wrap { max-width: 100%; overflow-x: auto; }
+.gen-controls select, .gen-controls input { max-width: 100%; }
+
+@media (width < 768px) {
+  .nav-inner { flex-wrap: wrap; gap: 0.5rem; }
+  .has-nav-toggle .nav-toggle {
+    display: inline-flex;
+    min-height: 44px;
+    margin-inline-start: auto;
+  }
+  .nav-links {
+    flex: 1 0 100%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+    gap: 0.2rem 0.55rem;
+  }
+  .nav-links a { padding: 0.65rem 0.45rem; min-height: 44px; }
+  .has-nav-toggle .nav-links:not(.nav-open) { display: none; }
+  .workflow-tabs, .terminal-header { overflow-wrap: anywhere; }
+  .terminal-header .tab-bar { max-width: 100%; }
+  .generator-grid { gap: 0.75rem; }
 }

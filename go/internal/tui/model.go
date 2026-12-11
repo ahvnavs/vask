@@ -160,6 +160,7 @@ type Model struct {
 	replayCutoff  int64
 
 	pendingApprovals []ipc.PendingApprovalSummary
+	approvalOffset   int
 	toolNamesByCall  map[string]string
 	finishedTurns    map[string]bool
 	transcript       *transcript
@@ -729,12 +730,20 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.helpOffset = max(0, m.helpOffset-m.helpPageSize())
 			return m, nil
 		}
+		if len(m.pendingApprovals) > 0 {
+			m.approvalOffset = max(0, min(m.approvalScrollLimit(m.pendingApprovals[0]), m.approvalOffset+(-3)))
+			return m, nil
+		}
 		m.vp.PageUp()
 		return m, nil
 
 	case "pgdown":
 		if m.showHelpOverlay {
 			m.helpOffset = min(max(0, len(m.helpLines())-m.helpPageSize()), m.helpOffset+m.helpPageSize())
+			return m, nil
+		}
+		if len(m.pendingApprovals) > 0 {
+			m.approvalOffset = max(0, min(m.approvalScrollLimit(m.pendingApprovals[0]), m.approvalOffset+(3)))
 			return m, nil
 		}
 		m.vp.PageDown()
@@ -1385,6 +1394,7 @@ func (m *Model) removePendingApproval(approvalID string) {
 	for i, ap := range m.pendingApprovals {
 		if ap.ApprovalID == approvalID {
 			m.pendingApprovals = append(m.pendingApprovals[:i], m.pendingApprovals[i+1:]...)
+			m.approvalOffset = 0
 			return
 		}
 	}
@@ -1450,43 +1460,19 @@ func (m *Model) resizeLayout() {
 		m.height = 10
 	}
 
-	taHeight := m.desiredComposerTAHeight()
-	m.ta.SetHeight(taHeight)
-
-	headerH := 2
-	footerH := 1
-	composerH := taHeight + 2 // textarea lines + rounded border
-	if m.composerMetaLine() != "" {
-		composerH++
+	m.ta.SetWidth(m.width - m.theme.ComposerBox.GetHorizontalFrameSize())
+	m.ta.SetHeight(min(m.desiredComposerTAHeight(), max(1, m.height/5)))
+	vpHeight := m.height - m.chromeHeight()
+	if !m.showHelpOverlay && !m.sessionsOverlayOpen && len(m.pendingApprovals) == 0 {
+		if len(m.acItems) > 0 && !m.acDismissed {
+			vpHeight -= lipgloss.Height(m.renderAutocompletePopup())
+		} else if len(m.atMatches) > 0 {
+			vpHeight -= lipgloss.Height(m.renderCompletionBar())
+		}
 	}
-	modalH := 0
-	if len(m.pendingApprovals) > 0 {
-		modalH = 6
-	}
-	compH := 0
-	if len(m.acItems) > 0 && !m.acDismissed {
-		compH = lipgloss.Height(m.renderAutocompletePopup())
-	} else if len(m.atMatches) > 0 {
-		compH = lipgloss.Height(m.renderCompletionBar())
-	}
-	noticeH := 0
-	if m.statusNotice != "" || m.clipboardNotice != "" {
-		noticeH = lipgloss.Height(m.renderStatus())
-	}
-
-	vpHeight := m.height - headerH - footerH - composerH - modalH - compH - noticeH
-	if vpHeight < 3 {
-		vpHeight = 3
-	}
-
 	m.vp.SetWidth(m.width)
-	m.vp.SetHeight(min(vpHeight, max(1, m.vp.TotalLineCount())))
+	m.vp.SetHeight(min(max(0, vpHeight), max(1, m.vp.TotalLineCount())))
 
-	taWidth := m.width - 4
-	if taWidth < 12 {
-		taWidth = 12
-	}
-	m.ta.SetWidth(taWidth)
 }
 
 func (m *Model) flushTranscript() tea.Cmd {
@@ -1506,7 +1492,7 @@ func (m *Model) refreshViewport() {
 	atBottom := m.vp.AtBottom()
 	content := m.transcript.renderFrom(m.theme, m.width-1, m.showReasoning, m.printedEntries)
 	if content == "" && m.showReasoning && m.printedEntries > 0 {
-		content = m.transcript.latestReasoning(m.theme, m.width-1, m.lastPrintedStart, m.printedEntries)
+		content = m.transcript.latestReasoning(m.theme, min(m.width-1, 110), m.lastPrintedStart, m.printedEntries)
 	}
 	m.vp.SetContent(content)
 	m.resizeLayout()
@@ -1523,27 +1509,29 @@ func (m Model) renderStatus() string {
 	if m.clipboardNotice != "" {
 		parts = append(parts, m.theme.BadgeOK.Render(m.clipboardNotice))
 	}
-	return m.theme.StatusBar.Width(m.width).Render(strings.Join(parts, "  "))
+	return ansi.Truncate(strings.Join(parts, "  "), m.width, "…")
 }
 
 // View keeps the live turn and composer inline below completed scrollback.
 func (m Model) View() tea.View {
 	var sections []string
 	sections = append(sections, m.renderHeader())
-	if m.showHelpOverlay {
-		sections = append(sections, m.renderHelpOverlay())
-	} else if m.sessionsOverlayOpen {
+	switch {
+	case m.sessionsOverlayOpen:
 		sections = append(sections, m.renderSessionsOverlay())
-	} else if m.vp.TotalLineCount() > 0 {
-		sections = append(sections, m.vp.View())
-	}
-	if len(m.pendingApprovals) > 0 {
+	case m.showHelpOverlay:
+		sections = append(sections, m.renderHelpOverlay())
+	case len(m.pendingApprovals) > 0:
 		sections = append(sections, m.renderApprovalModal(m.pendingApprovals[0]))
-	}
-	if len(m.acItems) > 0 && !m.acDismissed {
-		sections = append(sections, m.renderAutocompletePopup())
-	} else if len(m.atMatches) > 0 {
-		sections = append(sections, m.renderCompletionBar())
+	default:
+		if m.vp.TotalLineCount() > 0 && m.vp.Height() > 0 {
+			sections = append(sections, m.vp.View())
+		}
+		if len(m.acItems) > 0 && !m.acDismissed {
+			sections = append(sections, m.renderAutocompletePopup())
+		} else if len(m.atMatches) > 0 {
+			sections = append(sections, m.renderCompletionBar())
+		}
 	}
 	if m.statusNotice != "" || m.clipboardNotice != "" {
 		sections = append(sections, m.renderStatus())
@@ -1612,12 +1600,52 @@ func (m Model) renderHeader() string {
 		connBadge = m.theme.HeaderMeta.Render("connected")
 	}
 
-	line1 := strings.Join([]string{sessBadge, wsBadge, modeBadge, modelBadge}, "  ")
-	line2 := strings.Join([]string{approvalBadge, sandboxBadge, mcpBadge, connBadge}, "  ")
-	return m.theme.HeaderBar.Width(m.width).Render(line1 + "\n" + line2)
+	width := m.width - m.theme.HeaderBar.GetHorizontalFrameSize()
+	if m.width < 72 {
+		tail := "  " + modeBadge + "  " + mcpBadge
+		if room := width - ansi.StringWidth(sandboxBadge) - ansi.StringWidth(tail) - 2; room >= 4 {
+			return m.theme.HeaderBar.Render(sandboxBadge + "  " + ansi.Truncate(modelBadge, room, "…") + tail)
+		}
+		room := max(1, width-ansi.StringWidth(tail)-6)
+		return m.theme.HeaderBar.Render(ansi.Truncate(sandboxBadge, room, "…") + "  " + ansi.Truncate(modelBadge, 4, "…") + tail)
+	}
+	// Keep operator state visible when the workspace name or model is long.
+	status := strings.Join([]string{sandboxBadge, modeBadge, mcpBadge, connBadge, approvalBadge}, "  ")
+	modelRoom := max(1, width-ansi.StringWidth(status)-2)
+	line1 := ansi.Truncate(status, width, "…")
+	if modelRoom > 1 {
+		line1 += "  " + ansi.Truncate(modelBadge, modelRoom, "…")
+	}
+	line2 := ansi.Truncate(sessBadge+"  "+wsBadge, width, "…")
+	return m.theme.HeaderBar.Render(line1 + "\n" + line2)
 }
 
-func (m Model) renderApprovalModal(ap ipc.PendingApprovalSummary) string {
+func (m Model) chromeHeight() int {
+	height := lipgloss.Height(m.renderHeader()) + lipgloss.Height(m.renderComposer()) + lipgloss.Height(m.renderFooter())
+	if m.statusNotice != "" || m.clipboardNotice != "" {
+		height += lipgloss.Height(m.renderStatus())
+	}
+	return height
+}
+
+func (m Model) modalWidth(limit int) int {
+	return min(m.width-2, limit)
+}
+
+func (m Model) modalHeight() int {
+	return min(max(6, m.height-6), max(4, m.height-m.chromeHeight()))
+}
+
+func renderPanel(style lipgloss.Style, width int, content string) string {
+	inner := max(1, width-style.GetHorizontalFrameSize())
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, inner, "…")
+	}
+	return style.Width(width).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) approvalContent(ap ipc.PendingApprovalSummary) (lines, keys []string) {
 	var tierBadge string
 	if ap.Tier >= 2 {
 		tierBadge = m.theme.ApprovalTier2.Render(fmt.Sprintf("TIER %d ELEVATED", ap.Tier))
@@ -1636,44 +1664,58 @@ func (m Model) renderApprovalModal(ap ipc.PendingApprovalSummary) string {
 	if ap.Tool != "" {
 		toolPart += " " + m.theme.ToolHeader.Render(ap.Tool)
 	}
-	header := tierBadge + toolPart + " — " + ap.Summary
+	header := tierBadge + toolPart + " — " + terminalText(ap.Summary)
 
 	var details []string
 	if ap.Command != nil && *ap.Command != "" {
-		details = append(details, "Command: "+*ap.Command)
+		details = append(details, "Command: "+terminalText(*ap.Command))
 	}
 	if len(ap.Paths) > 0 {
-		details = append(details, "Paths:   "+strings.Join(ap.Paths, ", "))
+		details = append(details, "Paths:   "+terminalText(strings.Join(ap.Paths, ", ")))
 	}
 
 	// Tier 2 never permits session-wide allowance.
-	keys := m.theme.ApprovalKey.Render("[a]") + " Allow once"
+	actions := m.theme.ApprovalKey.Render("[a]") + " Allow once"
 	if ap.Tier < 2 {
-		keys += "   " + m.theme.ApprovalKey.Render("[s]") + " Allow for session"
-	} else {
-		keys += "   " + m.theme.ApprovalMuted.Render("(session grant disabled on Tier 2)")
+		actions += "   " + m.theme.ApprovalKey.Render("[s]") + " Allow for session"
 	}
-	keys += "   " + m.theme.ApprovalKey.Render("[d]") + " Deny"
+	actions += "   " + m.theme.ApprovalKey.Render("[d]") + " Deny"
+	if ap.Tier >= 2 {
+		actions += "\n" + m.theme.ApprovalMuted.Render("session grant disabled on Tier 2")
+	}
 
-	lines := append([]string{header}, details...)
-	lines = append(lines, keys)
-	boxWidth := m.width - 2
-	if boxWidth < 20 {
-		boxWidth = 20
+	width := m.modalWidth(96) - m.theme.ApprovalModal.GetHorizontalFrameSize()
+	content := strings.Join(append([]string{header}, details...), "\n")
+	return strings.Split(ansi.Wrap(content, width, ""), "\n"), strings.Split(ansi.Wrap(actions, width, ""), "\n")
+}
+
+func (m Model) approvalScrollLimit(ap ipc.PendingApprovalSummary) int {
+	lines, keys := m.approvalContent(ap)
+	return max(0, len(lines)-m.approvalPageSize(len(keys)))
+}
+
+func (m Model) approvalPageSize(keyRows int) int {
+	return max(1, m.modalHeight()-m.theme.ApprovalModal.GetVerticalFrameSize()-keyRows-1)
+}
+
+func (m Model) renderApprovalModal(ap ipc.PendingApprovalSummary) string {
+	lines, keys := m.approvalContent(ap)
+	page := m.approvalPageSize(len(keys))
+	start := min(m.approvalOffset, max(0, len(lines)-page))
+	end := min(start+page, len(lines))
+	content := strings.Join(lines[start:end], "\n")
+	if len(lines) > page {
+		content += "\n" + m.theme.HeaderMeta.Render(fmt.Sprintf("Details %d–%d/%d · PgUp/PgDn", start+1, end, len(lines)))
 	}
-	return m.theme.ApprovalModal.Width(boxWidth).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	return renderPanel(m.theme.ApprovalModal, m.modalWidth(96), content+"\n"+strings.Join(keys, "\n"))
 }
 
 func (m Model) renderComposer() string {
-	boxWidth := m.width - 2
-	if boxWidth < 20 {
-		boxWidth = 20
-	}
 	body := m.ta.View()
 	if meta := m.composerMetaLine(); meta != "" {
 		body = m.theme.SystemNotice.Render(meta) + "\n" + body
 	}
-	return m.theme.ComposerBox.Width(boxWidth).Render(body)
+	return renderPanel(m.theme.ComposerBox, m.width, body)
 }
 
 func (m *Model) handlePaste(raw string) {
@@ -1727,7 +1769,7 @@ func (m Model) renderFooter() string {
 	if m.showHelpOverlay {
 		hint = key("PgUp/PgDn") + " scroll · " + key("Esc") + " closes help"
 	}
-	return m.theme.FooterHint.Width(m.width).Render(hint)
+	return m.theme.FooterHint.Render(ansi.Truncate(hint, m.width-m.theme.FooterHint.GetHorizontalFrameSize(), "…"))
 }
 
 func (m Model) helpLines() []string {
@@ -1754,13 +1796,11 @@ func (m Model) helpLines() []string {
 	b.WriteString("  Esc            Cancel active turn (or close overlay)\n")
 	b.WriteString("  Ctrl+D         Detach cleanly without stopping active daemon turn\n")
 
-	return strings.Split(ansi.Wrap(terminalText(strings.TrimRight(b.String(), "\n")), max(12, m.width-6), ""), "\n")
+	return strings.Split(ansi.Wrap(terminalText(strings.TrimRight(b.String(), "\n")), m.modalWidth(96)-m.theme.HelpModal.GetHorizontalFrameSize(), ""), "\n")
 }
 
 func (m Model) helpPageSize() int {
-	chrome := lipgloss.Height(m.renderHeader()) + lipgloss.Height(m.renderComposer()) +
-		lipgloss.Height(m.renderFooter()) + 6
-	return max(1, m.height-chrome)
+	return max(1, m.modalHeight()-m.theme.HelpModal.GetVerticalFrameSize()-2)
 }
 
 func (m Model) renderHelpOverlay() string {
@@ -1769,7 +1809,7 @@ func (m Model) renderHelpOverlay() string {
 	start := min(m.helpOffset, max(0, len(lines)-page))
 	title := m.theme.SectionTitle.Render("vask Interactive Reference")
 	content := title + "\n\n" + strings.Join(lines[start:min(start+page, len(lines))], "\n")
-	return m.theme.HelpModal.Width(max(18, m.width-2)).Render(content)
+	return renderPanel(m.theme.HelpModal, m.modalWidth(96), content)
 }
 
 func (m Model) renderCompletionBar() string {
@@ -1793,7 +1833,7 @@ func (m Model) renderCompletionBar() string {
 	if len(m.atMatches) > maxShow {
 		line += fmt.Sprintf("  (+%d more)", len(m.atMatches)-maxShow)
 	}
-	return m.theme.CompletionBar.Width(max(18, m.width-2)).Render(line)
+	return renderPanel(m.theme.CompletionBar, m.modalWidth(96), line)
 }
 
 func (m *Model) clearAtCompletion() {

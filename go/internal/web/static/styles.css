@@ -211,15 +211,19 @@ input:focus, select:focus, textarea:focus {
 
 .app-shell {
   display: flex;
-  height: 100%;
+  position: relative;
+  height: 100dvh;
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
   overflow: hidden;
 }
 
 .sidebar {
   backdrop-filter: blur(16px);
   box-shadow: var(--specular);
-  width: 290px;
-  min-width: 240px;
+  flex: 0 0 clamp(260px, 19vw, 300px);
+  min-width: 0;
   background: var(--active-glass);
   border-right: 1px solid var(--border);
   display: flex;
@@ -608,27 +612,96 @@ kbd {
   .btn, .session-item { transition: none; }
 }
 
-@media (max-width: 700px) {
-  .app-shell {
-    display: grid;
-    grid-template-rows: minmax(120px, 28vh) minmax(0, 1fr);
-    position: relative;
-  }
+/* Keep the transcript itself as the scroll container across breakpoints. */
+.app-shell *, .auth-gate * { min-width: 0; }
+.auth-gate {
+  min-height: 100dvh;
+  height: 100dvh;
+  overflow: auto;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.auth-card { margin: auto; }
+.sidebar, .transcript, .drawer-body { min-height: 0; }
+.sidebar { overflow-y: auto; }
+.sessions-list { flex: 1 0 96px; }
+.topbar { flex: none; }
+.topbar-left, .topbar-actions { max-width: 100%; }
+.badge { max-width: 100%; }
+.topbar .badge {
+  display: inline-block;
+  max-width: min(240px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar .badge:empty { display: none; }
+.transcript { overflow-wrap: anywhere; }
+.transcript pre, .drawer-body pre, .diff-block, .tool-output {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+}
+.transcript table, .drawer-body table { display: block; overflow-x: auto; }
+.approval-banner { max-height: 35%; overflow: auto; overflow-wrap: anywhere; }
+.composer { flex: none; }
+.composer textarea { max-height: 26dvh; }
+.composer-actions { flex-wrap: wrap; }
+.sessions-toggle, .sessions-backdrop { display: none; }
 
-  .sidebar {
-    width: auto;
-    min-width: 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    overflow-y: auto;
+@media (min-width: 1600px) {
+  .transcript > *, .composer > .composer-input {
+    width: min(100%, 920px);
   }
+  .transcript > * { margin-inline: auto; }
+  .composer {
+    padding-inline: max(14px, calc((100% - 920px) / 2));
+  }
+}
 
-  .sessions-list { flex: none; }
+@media (width < 900px) {
+  .sessions-toggle { display: inline-flex; align-items: center; gap: 0.4em; }
+  .app-shell .sidebar {
+    position: absolute;
+    inset: env(safe-area-inset-top) auto env(safe-area-inset-bottom) env(safe-area-inset-left);
+    width: min(320px, calc(100% - env(safe-area-inset-left) - 40px));
+    z-index: 4;
+    transform: translateX(calc(-100% - env(safe-area-inset-left)));
+    visibility: hidden;
+    transition: transform 180ms ease, visibility 180ms;
+  }
+  .app-shell.sessions-open .sidebar { transform: none; visibility: visible; }
+  .sessions-open .sessions-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    background: rgb(11 11 14 / 70%);
+  }
   .drawer {
     position: absolute;
-    inset: 28vh 0 0 auto;
-    width: min(420px, 100%);
+    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) auto;
+    width: min(420px, calc(100% - env(safe-area-inset-right)));
     max-width: none;
-    z-index: 1;
+    z-index: 2;
   }
+  .sidebar-header { flex-wrap: wrap; gap: 4px; }
+  .sidebar-header .brand-row { margin-inline-end: auto; }
+  .app-shell button, .app-shell input, .app-shell select,
+  .auth-gate button, .auth-gate input, .composer textarea { min-height: 44px; }
+  .app-shell input, .app-shell select, .auth-gate input, .composer textarea { font-size: 16px; }
+  .composer textarea { min-height: 60px; }
+  .composer-hint { display: none; }
+  .composer-actions { flex-direction: row; }
+}
+
+@media (max-width: 600px) {
+  .topbar { padding: 6px 10px; gap: 4px; }
+  .topbar-left, .topbar-actions { gap: 4px; }
+  .topbar .badge { max-width: min(154px, 100%); }
+  .transcript, .composer { padding-inline: 10px; }
+  .composer-input { flex-basis: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .sidebar { transition: none; }
 }

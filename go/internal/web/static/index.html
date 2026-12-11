@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0B0B0E">
   <title>vask — Local Control Plane</title>
   <link rel="stylesheet" href="/styles.css">
@@ -29,13 +29,15 @@
   </div>
 
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar">
+    <div id="sessions-backdrop" class="sessions-backdrop" aria-hidden="true"></div>
+    <aside id="sessions-sidebar" class="sidebar" aria-label="Sessions">
       <div class="sidebar-header">
         <div class="brand-row">
           <span class="brand-dot"></span>
           <span class="brand-name">vask</span>
           <span id="daemon-version" class="badge badge-muted">vaskd</span>
         </div>
+        <button id="sessions-close" type="button" class="btn sessions-toggle" aria-label="Close sessions">×</button>
         <button id="refresh-sessions-btn" class="btn btn-ghost btn-sm" title="Refresh sessions">Refresh</button>
       </div>
 
@@ -63,6 +65,7 @@
     <main class="main-pane">
       <header class="topbar">
         <div class="topbar-left">
+          <button id="sessions-toggle" type="button" class="btn sessions-toggle" aria-controls="sessions-sidebar" aria-expanded="false">☰ <span>Sessions</span></button>
           <span id="active-session-badge" class="badge badge-muted">no session</span>
           <span id="active-ws-badge" class="badge badge-muted"></span>
           <span id="active-model-badge" class="badge badge-info"></span>
@@ -82,7 +85,7 @@
       <div id="transcript" class="transcript">
         <div class="empty-state muted">
           <strong>Vask isolates every edit and command inside a kernel sandbox.</strong><br>
-          Select an existing session on the left, or create a new session to inspect files, apply atomic patches, and review diffs.
+          Open Sessions to select an existing session or create a new one to inspect files, apply atomic patches, and review diffs.
         </div>
       </div>
 

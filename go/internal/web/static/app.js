@@ -69,6 +69,40 @@
     drawerCloseBtn: document.getElementById("drawer-close-btn"),
   };
 
+  const sidebar = document.querySelector("#app-shell > #sessions-sidebar");
+  const sidebarToggle = document.getElementById("sessions-toggle");
+  const sidebarClose = document.getElementById("sessions-close");
+  const sidebarBackdrop = document.getElementById("sessions-backdrop");
+  const narrowScreen = window.matchMedia("(width < 900px)");
+
+  function setSessionsOpen(open, restoreFocus = false) {
+    if (!sidebar) return;
+    const mobile = narrowScreen.matches;
+    open = mobile && open;
+    el.appShell.classList.toggle("sessions-open", open);
+    sidebar.inert = mobile && !open;
+    el.appShell.querySelector(".main-pane").inert = open;
+    el.sideDrawer.inert = open;
+    sidebarToggle.setAttribute("aria-expanded", String(open));
+    if (open) sidebarClose.focus();
+    else if (restoreFocus && mobile) sidebarToggle.focus();
+  }
+
+  if (sidebar) {
+    sidebarToggle.addEventListener("click", () => setSessionsOpen(true));
+    sidebarClose.addEventListener("click", () => setSessionsOpen(false, true));
+    sidebarBackdrop.addEventListener("click", () => setSessionsOpen(false, true));
+    sidebar.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && narrowScreen.matches) setSessionsOpen(false, true);
+    });
+    narrowScreen.addEventListener("change", () => {
+      const hadSidebarFocus = sidebar.contains(document.activeElement);
+      setSessionsOpen(false, hadSidebarFocus);
+      if (!narrowScreen.matches && hadSidebarFocus) el.refreshSessionsBtn.focus();
+    });
+    setSessionsOpen(false);
+  }
+
   async function apiFetch(path, opts = {}) {
     const res = await fetch(path, {
       credentials: "same-origin",
@@ -91,6 +125,7 @@
   }
 
   function showAuthGate(errText) {
+    setSessionsOpen(false);
     state.authenticated = false;
     state.activeSessionId = "";
     state.activeSession = null;
@@ -257,6 +292,7 @@
 
   function selectSession(sessionId) {
     if (!sessionId) return;
+    setSessionsOpen(false, el.appShell.classList.contains("sessions-open"));
     state.activeSessionId = sessionId;
     state.activeSession = null;
     state.sessionGeneration++;

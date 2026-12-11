@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/vask-ai/vask/internal/client"
@@ -166,9 +165,14 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	}
 
 	useColor := theme.UseColor(os.Stdout)
-	fmt.Printf("%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.ChampagneBronze, "Benchmark:"), report.Profile, report.Model, report.Runs)
-	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, theme.Fg(useColor, theme.ArchitecturalAsh, "CHECK\tRUN\tSTATUS\tTTFT\tTOTAL\tTOOL_MS\tSTEPS\tIN/OUT/CACHED\tTOK/S\tTOOLS"))
+	out := terminalWrapWriter{output: os.Stdout, width: terminalColumns(os.Stdout)}
+	fmt.Fprintf(out, "%s profile=%s model=%s runs=%d\n\n", theme.Bold(useColor, theme.ChampagneBronze, "Benchmark:"), report.Profile, report.Model, report.Runs)
+	tw := newTerminalTable(os.Stdout)
+	headings := strings.Fields("CHECK RUN STATUS TTFT TOTAL TOOL_MS STEPS IN/OUT/CACHED TOK/S TOOLS")
+	for i, heading := range headings {
+		headings[i] = theme.Fg(useColor, theme.ArchitecturalAsh, heading)
+	}
+	fmt.Fprintln(tw, strings.Join(headings, "\t"))
 	for _, ch := range report.Checks {
 		status := theme.Badge(useColor, theme.VerdigrisMint, theme.SuccessFill, "ok")
 		if !ch.OK {

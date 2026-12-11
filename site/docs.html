@@ -33,9 +33,10 @@
       <a href="index.html" class="brand">
         <span class="brand-mark">&gt;_</span>
         <span>vask</span>
-        <span class="version-pill">v0.8.0</span>
+        <span class="version-pill">v0.8.2</span>
       </a>
-      <nav class="nav-links" aria-label="Primary navigation">
+      <button type="button" class="nav-toggle btn" aria-controls="primary-nav" aria-expanded="false">☰ Menu</button>
+      <nav id="primary-nav" class="nav-links" aria-label="Primary navigation">
         <a href="index.html">Home</a>
         <a href="index.html#watch-vask">Workflows</a>
         <a href="docs.html" class="active">Documentation</a>
@@ -65,7 +66,7 @@
     </aside>
 
     <main class="docs-content">
-      <div class="eyebrow"><span class="eyebrow-dot"></span>vask v0.8.0 Documentation</div>
+      <div class="eyebrow"><span class="eyebrow-dot"></span>vask v0.8.2 Documentation</div>
       <h1 style="font-size: clamp(1.9rem, 3.2vw, 2.7rem); margin-bottom: 0.75rem;">User Guide &amp; Reference</h1>
       <p class="lead" style="margin-top:0;margin-bottom:1.25rem;">
         <strong>Vask</strong> isolates every file edit and shell command inside an OS-enforced Rust sandbox
@@ -107,7 +108,7 @@
           <pre><code id="doc-cmd-install">curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh</code></pre>
         </div>
         <p>
-          Supported overrides: <code>VASK_VERSION=v0.8.0</code>, <code>VASK_INSTALL_DIR=/custom/bin</code>, and
+          Supported overrides: <code>VASK_VERSION=v0.8.2</code>, <code>VASK_INSTALL_DIR=/custom/bin</code>, and
           <code>VASK_REPO=owner/repo</code>. The installer fetches the matching <code>linux/amd64</code> or
           <code>linux/arm64</code> release archive and verifies it against <code>SHA256SUMS.txt</code>.
         </p>
@@ -526,7 +527,7 @@ vask win-bridge install --allow-processes notepad.exe,Code.exe</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>vask · Documentation · v0.8.0</div>
+      <div>vask · Documentation · v0.8.2</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="install.sh">install.sh</a>

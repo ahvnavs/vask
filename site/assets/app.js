@@ -37,6 +37,30 @@
     });
   }
 
+  var menu = document.querySelector(".nav-toggle");
+  if (menu) {
+    var nav = document.getElementById("primary-nav");
+    var mobileNav = window.matchMedia("(width < 768px)");
+    var setMenu = function (open) {
+      menu.setAttribute("aria-expanded", String(open));
+      nav.classList.toggle("nav-open", open);
+    };
+    menu.closest("header").classList.add("has-nav-toggle");
+    menu.addEventListener("click", function () {
+      setMenu(menu.getAttribute("aria-expanded") !== "true");
+    });
+    nav.addEventListener("click", function (event) {
+      if (event.target.closest("a") && mobileNav.matches) setMenu(false);
+    });
+    menu.closest("header").addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+        setMenu(false);
+        menu.focus();
+      }
+    });
+    mobileNav.addEventListener("change", function () { setMenu(false); });
+  }
+
   // 2. Install bar tabs on index.html
   var installCommands = {
     curl: "curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh",

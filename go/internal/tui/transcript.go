@@ -708,7 +708,8 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 	if width < 20 {
 		width = 20
 	}
-	cardWidth := width - theme.ToolCard.GetHorizontalBorderSize()
+	cardWidth := width
+	proseWidth := min(width, 110)
 
 	blocks := make([]string, 0, len(t.entries)-start)
 	for i := start; i < len(t.entries); i++ {
@@ -722,7 +723,7 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 		switch e.Kind {
 		case entryUser:
 			gutter := theme.UserLabel.Render("▎") + " "
-			lines := strings.Split(ansi.Wrap(terminalText(e.Text), width-2, ""), "\n")
+			lines := strings.Split(ansi.Wrap(terminalText(e.Text), proseWidth-2, ""), "\n")
 			for i, line := range lines {
 				lines[i] = gutter + theme.UserText.Render(line)
 			}
@@ -739,7 +740,7 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 				)
 			} else {
 				header := theme.ReasoningHeader.Render("▾ reasoning:")
-				body := theme.ReasoningText.Width(width).Render(text)
+				body := theme.ReasoningText.Width(proseWidth).Render(text)
 				block = header + "\n" + body
 			}
 
@@ -801,15 +802,39 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 var inlineCode = regexp.MustCompile("`[^`\n]+`")
 
 func renderAssistantText(theme Theme, text string, width int) string {
-	var body strings.Builder
-	offset := 0
-	for _, match := range inlineCode.FindAllStringIndex(text, -1) {
-		body.WriteString(theme.AssistantText.Render(text[offset:match[0]]))
-		body.WriteString(theme.InlineCode.Render(text[match[0]:match[1]]))
-		offset = match[1]
+	lines := strings.Split(text, "\n")
+	var fence byte
+	var count int
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= 3 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			run := len(trimmed) - len(strings.TrimLeft(trimmed, string(trimmed[0])))
+			switch {
+			case count == 0 && run >= 3 && (trimmed[0] == '~' || !strings.ContainsRune(trimmed[run:], '`')):
+				fence, count = trimmed[0], run
+				lines[i] = theme.ReasoningText.Render(ansi.Hardwrap(line, width, true))
+				continue
+			case trimmed[0] == fence && run >= count && strings.TrimSpace(trimmed[run:]) == "":
+				count = 0
+				lines[i] = theme.ReasoningText.Render(ansi.Hardwrap(line, width, true))
+				continue
+			}
+		}
+		if count > 0 {
+			lines[i] = theme.AssistantText.Render(ansi.Hardwrap(strings.ReplaceAll(line, "\t", "    "), width, true))
+			continue
+		}
+		var prose strings.Builder
+		offset := 0
+		for _, match := range inlineCode.FindAllStringIndex(line, -1) {
+			prose.WriteString(theme.AssistantText.Render(line[offset:match[0]]))
+			prose.WriteString(theme.InlineCode.Render(line[match[0]:match[1]]))
+			offset = match[1]
+		}
+		prose.WriteString(theme.AssistantText.Render(line[offset:]))
+		lines[i] = ansi.Wrap(prose.String(), min(width, 110), "")
 	}
-	body.WriteString(theme.AssistantText.Render(text[offset:]))
-	return ansi.Wrap(body.String(), width, "")
+	return strings.Join(lines, "\n")
 }
 
 func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
@@ -841,7 +866,7 @@ func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
 	if e.Truncated {
 		rendered = append(rendered, theme.SystemNotice.Render("... (diff truncated)"))
 	}
-	return theme.ToolCard.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rendered...))
+	return renderToolTranscript(theme, width, rendered)
 }
 
 func renderToolCard(theme Theme, tc *toolCardState, width int) string {
@@ -913,8 +938,13 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 		}
 	}
 
-	inner := lipgloss.JoinVertical(lipgloss.Left, lines...)
-	return theme.ToolCard.Width(width).Render(inner)
+	return renderToolTranscript(theme, width, lines)
+}
+
+func renderToolTranscript(theme Theme, width int, lines []string) string {
+	inner := strings.ReplaceAll(lipgloss.JoinVertical(lipgloss.Left, lines...), "\t", "    ")
+	body := ansi.Hardwrap(inner, max(1, width-theme.ToolCard.GetHorizontalFrameSize()), true)
+	return theme.ToolCard.Width(width).Render(body)
 }
 
 func shortID(id string) string {

@@ -481,3 +481,26 @@ func TestChunkFileContentSymbolBoundaries(t *testing.T) {
 		t.Errorf("expected TS and Python symbol boundaries to be detected")
 	}
 }
+
+func TestChunkFileContentGoCCppJavaKotlin(t *testing.T) {
+	for _, tc := range []struct{ name, declaration string }{
+		{"Go function", "func (s *Server) Serve() {"},
+		{"Go type", "type Server struct {"},
+		{"C typedef", "typedef struct Value {"},
+		{"C++ template", "template<typename T> class Value {"},
+		{"Java record", "public static record Value(int id) {"},
+		{"Kotlin function", "internal suspend fun load(): Value {"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := strings.Repeat("// preceding declaration body\n", 45) + tc.declaration + "\n" +
+				strings.Repeat("// following declaration body\n", 25)
+			chunks := chunkFileContent(content)
+			if len(chunks) < 2 || chunks[0].EndLine != 45 || strings.Contains(chunks[0].Content, tc.declaration) {
+				t.Fatalf("expected chunk to end immediately before %q", tc.declaration)
+			}
+			if !strings.Contains(chunks[1].Content, tc.declaration) {
+				t.Fatalf("expected next chunk to include %q", tc.declaration)
+			}
+		})
+	}
+}

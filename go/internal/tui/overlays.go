@@ -115,7 +115,7 @@ func (m Model) renderSessionsOverlay() string {
 	if len(filtered) == 0 {
 		b.WriteString("  (no matching sessions)\n")
 	} else {
-		limit := min(len(filtered), max(1, min(12, m.height-15)))
+		limit := min(len(filtered), max(1, m.modalHeight()-m.theme.HelpModal.GetVerticalFrameSize()-4))
 		start := max(0, min(m.sessionsSelected-limit+1, len(filtered)-limit))
 		for i := start; i < start+limit; i++ {
 			s := filtered[i]
@@ -131,7 +131,7 @@ func (m Model) renderSessionsOverlay() string {
 			b.WriteString(ansi.Truncate(row, max(10, m.width-6), "…") + "\n")
 		}
 	}
-	return m.theme.HelpModal.Width(max(18, m.width-2)).Render(strings.TrimRight(b.String(), "\n"))
+	return renderPanel(m.theme.HelpModal, m.modalWidth(96), strings.TrimRight(b.String(), "\n"))
 }
 
 var builtinSlashAutocomplete = []autocompleteItem{
@@ -236,7 +236,8 @@ func (m *Model) acceptAutocomplete() {
 func (m Model) renderAutocompletePopup() string {
 	var b strings.Builder
 	b.WriteString(m.theme.SectionTitle.Render("Completions") + "\n")
-	limit := min(len(m.acItems), 6)
+	style := m.theme.HelpModal.Padding(0, 1)
+	limit := min(len(m.acItems), max(1, min(6, m.modalHeight()-style.GetVerticalFrameSize()-2)))
 	start := max(0, min(m.acIndex-limit+1, len(m.acItems)-limit))
 	for i := start; i < start+limit; i++ {
 		it := m.acItems[i]
@@ -248,5 +249,5 @@ func (m Model) renderAutocompletePopup() string {
 		b.WriteString(ansi.Truncate(row, max(16, min(66, m.width-4)), "…") + "\n")
 	}
 	b.WriteString("  [Tab/Right: accept  Up/Down: cycle  Esc: dismiss]")
-	return m.theme.HelpModal.Padding(0, 1).Width(max(18, min(68, m.width-2))).Render(b.String())
+	return renderPanel(style, m.modalWidth(68), b.String())
 }
