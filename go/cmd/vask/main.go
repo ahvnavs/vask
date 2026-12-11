@@ -644,6 +644,7 @@ Usage:
   vask init [flags]                    Configure a cloud or local provider in ~10 seconds
   vask bench [flags]                   Measure TTFT, tool round-trip latency, and tok/s
   vask sessions [flags]                List persisted sessions
+  vask sessions export <session-id> [--format md|json]  Export a session transcript as Markdown or JSON
   vask attach [session-id] [flags]     Attach TUI to an existing (or latest) session
   vask models [flags]                  List configured profiles and discovered local engines
   vask mcp <list|reload|test|inspect|trust>  Manage, inspect, and trust MCP servers
