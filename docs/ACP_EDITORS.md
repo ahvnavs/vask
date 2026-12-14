@@ -1,6 +1,44 @@
-# Editor ACP Integration Guide
+# Use vask in VS Code and Cursor
 
-`vask acp` exposes an Agent Client Protocol (ACP) server over standard input/output (`stdio`), allowing editors and IDEs to connect directly to `vaskd` with full Landlock/seccomp sandboxing and vault-backed credentials.
+Open the folder in the environment where you installed vask. For WSL, open a WSL window and run the extension there. Check `vask --version` and `vask acp --help` in the integrated terminal. Run `vask init` once to choose a provider.
+
+## Start an interactive task
+
+In either editor, save this as `.vscode/tasks.json` or add the task to your existing tasks array. Choose **Tasks → Run Task → vask**. The process runs in the workspace folder, so paths containing spaces need no shell quoting.
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [{
+    "label": "vask",
+    "type": "process",
+    "command": "vask",
+    "args": ["--approval", "ask"],
+    "options": { "cwd": "${workspaceFolder}" },
+    "problemMatcher": []
+  }]
+}
+```
+
+## Connect over stdio
+
+In VS Code install [ACP Client](https://github.com/formulahendry/vscode-acp) (`formulahendry.acp-client`). In Cursor use the same settings when that extension is available. Merge this entry into your user settings JSON.
+
+```json
+{
+  "acp.agents": {
+    "vask": {
+      "command": "vask",
+      "args": ["acp", "--approval", "ask"],
+      "env": {}
+    }
+  }
+}
+```
+
+Select **vask** in the ACP panel, connect and start a conversation. Ask for a summary of README.md. Review permission requests in the client. For another ACP client, set the executable to `vask` and pass `acp`, `--approval`, and `ask` as separate arguments. Add `--provider`, `anthropic` to select a configured profile.
+
+If the extension cannot find vask, use the absolute path from `command -v vask`. Keep keys in the daemon vault. The editor owns stdin and stdout for newline-delimited JSON-RPC. Running `vask acp` by hand waits for a client. Use the task for an interactive prompt.
 
 ## Supported Flags
 

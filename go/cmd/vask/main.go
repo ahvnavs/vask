@@ -489,6 +489,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 	}
 
 	m := tui.NewModel(tui.Options{
+		Terminal:        wsCfg.Terminal,
 		Backend:         tui.NewClientBackend(c),
 		SessionID:       sessID,
 		WorkspaceRoot:   wsRoot,

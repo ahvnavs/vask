@@ -224,6 +224,24 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 		hasProf = true
 	}
 
+	// A picker selection names an existing profile, never an arbitrary endpoint.
+	selection, picked := strings.CutPrefix(modelOverride, "profile/")
+	if picked {
+		name, id, valid := strings.Cut(selection, "/")
+		target, found := overrides.Profiles[name]
+		if !found {
+			r.mu.RLock()
+			target, found = r.profiles[name]
+			r.mu.RUnlock()
+		}
+		if !valid || !found || id == "" {
+			return ResolvedTarget{}, errors.New("invalid model profile selection")
+		}
+		if prof.LocalOnly && !target.LocalOnly {
+			return ResolvedTarget{}, errors.New("cannot leave local-only profile")
+		}
+		profile, prof, hasProf, modelOverride = name, target, true, id
+	}
 	rawModel := strings.TrimSpace(modelOverride)
 	if rawModel == "" {
 		rawModel = strings.TrimSpace(sessionModel)
@@ -253,6 +271,8 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 	explicitOpenAI := strings.EqualFold(strings.TrimSpace(profile), "openai")
 	hasDedicatedOpenAIBase := hasProf && prof.Provider == ProviderOpenAICompat && strings.TrimSpace(prof.BaseURL) != ""
 	switch {
+	case picked:
+	// Treat the selected model ID as opaque, even when it contains a provider prefix.
 	case strings.HasPrefix(model, "anthropic:"), strings.HasPrefix(model, "claude:"):
 		if localOnly {
 			return ResolvedTarget{}, errors.New("anthropic forbidden in local-only profile")

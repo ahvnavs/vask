@@ -31,6 +31,7 @@ const rpcTimeout = 10 * time.Second
 
 // Options configures a Bubble Tea v2 interactive vask session Model.
 type Options struct {
+	Terminal        config.Terminal
 	Backend         DaemonBackend
 	SessionID       string
 	WorkspaceRoot   string
@@ -130,7 +131,9 @@ type (
 
 // Model implements tea.Model for the interactive vask TUI.
 type Model struct {
-	backend DaemonBackend
+	terminal config.Terminal
+	pick     picker
+	backend  DaemonBackend
 
 	sessionID       string
 	workspaceRoot   string
@@ -215,7 +218,7 @@ type pastedBlock struct {
 // NewModel constructs the Bubble Tea v2 Model for an attached session.
 func NewModel(opts Options) Model {
 	hasDark := true
-	theme := newTheme(hasDark)
+	theme := newTheme(hasDark, opts.Terminal.Accent)
 
 	vp := viewport.New()
 	vp.SoftWrap = true
@@ -265,7 +268,7 @@ func NewModel(opts Options) Model {
 		cfgDir = config.DefaultConfigDir()
 	}
 
-	m := Model{
+	m := Model{terminal: opts.Terminal,
 		backend:          opts.Backend,
 		sessionID:        opts.SessionID,
 		workspaceRoot:    opts.WorkspaceRoot,
@@ -329,7 +332,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.BackgroundColorMsg:
 		m.hasDarkBg = msg.IsDark()
-		m.theme = newTheme(m.hasDarkBg)
+		m.theme = newTheme(m.hasDarkBg, m.terminal.Accent)
 		m.refreshViewport()
 		return m, nil
 
@@ -354,7 +357,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bracketedPaste = false
 		return m, nil
 
+	case loaded:
+		if m.pick.id == msg.id && m.pick.title != "" {
+			m.pick.rows = msg.rows
+			m.pick.status = msg.status
+			m.pick.pos = 0
+		}
+		return m, nil
+	case picked:
+		if m.pick.id == msg.id && m.pick.title == "Models" {
+			m.pick.title = ""
+			m.modelOverride = "profile/" + msg.row.profile + "/" + msg.row.model
+			m.model = msg.row.profile + "/" + msg.row.model
+			m.providerProfile = msg.row.profile
+			m.setStatusNotice(terminalText("Selected " + m.model))
+		}
+		return m, nil
 	case tea.PasteMsg:
+		if m.pick.title != "" {
+			m.pick.query += terminalText(msg.Content)
+			m.pick.pos = 0
+			return m, nil
+		}
 		m.clipboardPasteID++
 		if m.composerAcceptsPaste() {
 			m.handlePaste(msg.Content)
@@ -698,7 +722,7 @@ func (m *Model) setStatusNotice(notice string) {
 }
 
 func (m Model) composerAcceptsPaste() bool {
-	return len(m.pendingApprovals) == 0 && !m.detaching && m.sessionSwitch == nil && !m.showHelpOverlay && !m.sessionsOverlayOpen
+	return m.pick.title == "" && len(m.pendingApprovals) == 0 && !m.detaching && m.sessionSwitch == nil && !m.showHelpOverlay && !m.sessionsOverlayOpen
 }
 
 func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -710,6 +734,23 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.sessionsOverlayOpen {
 			return m.handleSessionsOverlayKey(msg)
 		}
+		if len(m.pendingApprovals) == 0 && !m.showHelpOverlay {
+			if m.pick.title != "" {
+				return m.pickKey(msg)
+			}
+			switch k {
+			case m.terminal.Key("history"):
+				return m.openPicker("History")
+			case m.terminal.Key("models"):
+				return m.openPicker("Models")
+			case m.terminal.Key("sessions"):
+				return m.handleSlashCommand("/sessions")
+			case m.terminal.Key("reasoning"):
+				m.showReasoning = !m.showReasoning
+				m.refreshViewport()
+				return m, nil
+			}
+		}
 	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
@@ -719,11 +760,6 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.detaching = true
 		m.setStatusNotice("Detaching without interrupting active turn...")
 		return m, detachCmd(m.backend, m.sessionID)
-
-	case "ctrl+r":
-		m.showReasoning = !m.showReasoning
-		m.refreshViewport()
-		return m, nil
 
 	case "pgup":
 		if m.showHelpOverlay {
@@ -948,10 +984,7 @@ func (m Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, listSessionsCmd(m.backend)
 
 	case "/models":
-		m.transcript.appendNotice("Discovering models & profiles...")
-		m.refreshViewport()
-		return m, listModelsCmd(m.backend, m.workspaceRoot)
-
+		return m.openPicker("Models")
 	case "/mcp":
 		sub := strings.ToLower(strings.TrimSpace(arg))
 		switch sub {
@@ -1517,6 +1550,8 @@ func (m Model) View() tea.View {
 	var sections []string
 	sections = append(sections, m.renderHeader())
 	switch {
+	case m.pick.title != "" && len(m.pendingApprovals) == 0:
+		sections = append(sections, m.pickerView())
 	case m.sessionsOverlayOpen:
 		sections = append(sections, m.renderSessionsOverlay())
 	case m.showHelpOverlay:
@@ -1790,7 +1825,8 @@ func (m Model) helpLines() []string {
 	b.WriteString("  Tab            Complete @file / @dir/ context mention in composer\n")
 	b.WriteString("  Enter          Submit prompt or slash command\n")
 	b.WriteString("  Shift/Alt+Ent  Insert newline without submitting (also Ctrl+J)\n")
-	b.WriteString("  Ctrl+R         Toggle collapsible reasoning blocks\n")
+	b.WriteString("  " + m.terminal.Key("history") + "         Search prompts\n  " + m.terminal.Key("reasoning") + "         Toggle reasoning\n")
+	fmt.Fprintf(&b, "  %-14s Choose model\n  %-14s Switch sessions\n", m.terminal.Key("models"), m.terminal.Key("sessions"))
 	b.WriteString("  Ctrl+V         Paste from the system clipboard\n")
 	b.WriteString("  Alt+C          Copy the latest assistant response\n")
 	b.WriteString("  Esc            Cancel active turn (or close overlay)\n")
@@ -1975,7 +2011,7 @@ func helpText() string {
 		"  /mode [mode]           Show or switch mode (code|plan|architect|ask)",
 		"  /commands              List custom slash commands (~/.config/vask/commands/)",
 		"  /sessions              List sessions from vaskd",
-		"  /models                List configured profiles and local Ollama models",
+		"  /models                Choose a local or cloud model",
 		"  /mcp [reload|on|off] List MCP servers, reload config, or force MCP schemas",
 		"  /agents [cancel <id>]  List background subagents or cancel one",
 		"  /schedule [subcmd]     List or manage persistent schedules",

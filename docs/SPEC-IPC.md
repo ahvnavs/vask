@@ -58,7 +58,7 @@ Hand-written Go (`go/internal/ipc`) and Rust (`runner/crates/vask-runner`) types
     "vaultMode": "keyfile",
     "runnerReady": true,
     "capabilities": {
-      "providers": ["openai_compat", "gemini"],
+      "providers": ["openai_compat", "gemini", "anthropic"],
       "mcp": true,
       "acp": false
     }
@@ -463,3 +463,7 @@ A synchronous runner response that would exceed the frame limit returns `ERR_FRA
 | `-32023` | `ERR_EXEC_CANCELLED` | Daemon<->Runner | Process cancelled via `exec.cancel` |
 | `-32024` | `ERR_TIMEOUT` | Shared | Request or subprocess exceeded timeout |
 | `-32025` | `ERR_FRAME_TOO_LARGE` | Shared | Message exceeded 16 MiB limit |
+
+## Client workflows in v0.9.0
+
+The picker reads `models.list` and submits `profile/<name>/<model>` in `turn.submit.modelOverride`. The daemon resolves the configured profile and preserves local-only restrictions. History search reads persisted `op.accepted` prompts through `session.list` and `session.export` for the current workspace. Keybindings and accents stay in the client. ACP editors use [stdio](ACP_EDITORS.md). Diff statistics derive from session diffs. Single-file restore uses `session.rewind_file`. The runner supplies the ignore digest for index invalidation. Benchmark JSON, pack installation and shell completion require no extra IPC methods.

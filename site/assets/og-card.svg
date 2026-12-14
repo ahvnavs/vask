@@ -34,7 +34,7 @@
     <path d="m16 18 12 10-12 10m16 0h14" fill="none" stroke="#D4AF7A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="80" y="44" fill="#D4AF7A" font-family="Georgia,serif" font-size="54" font-weight="650" letter-spacing="-2">vask</text>
     <rect x="216" y="12" width="88" height="36" rx="999" ry="18" fill="#16151C" stroke="#32303C"/>
-    <text x="229" y="37" fill="#9E9BA4" font-family="JetBrains Mono,Consolas,monospace" font-size="16">v0.8.3</text>
+    <text x="229" y="37" fill="#9E9BA4" font-family="JetBrains Mono,Consolas,monospace" font-size="16">v0.9.0</text>
 
     <text y="168" fill="#EDEAE6" font-family="Georgia,serif" font-size="77" font-weight="600" letter-spacing="-3">Local-first.</text>
     <text y="244" fill="#D4AF7A" font-family="Georgia,serif" font-size="54" font-style="italic" letter-spacing="-2">Kernel-sandboxed.</text>

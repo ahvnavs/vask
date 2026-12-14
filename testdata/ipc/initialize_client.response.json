@@ -11,7 +11,8 @@
     "capabilities": {
       "providers": [
         "openai_compat",
-        "gemini"
+        "gemini",
+        "anthropic"
       ],
       "mcp": true,
       "acp": false

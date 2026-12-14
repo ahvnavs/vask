@@ -736,7 +736,7 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 			}
 			if !showReasoning {
 				block = theme.ReasoningHeader.Render(
-					fmt.Sprintf("▸ reasoning (%d chars — Ctrl+R or /reasoning to expand)", len(text)),
+					fmt.Sprintf("▸ reasoning (%d chars — /reasoning to expand)", len(text)),
 				)
 			} else {
 				header := theme.ReasoningHeader.Render("▾ reasoning:")

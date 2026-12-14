@@ -48,6 +48,7 @@ type ProfileConfig struct {
 // Config holds merged configuration from built-in defaults, ~/.config/vask/vask.toml,
 // workspace .vask.toml, environment variables, and CLI flags.
 type Config struct {
+	Terminal          Terminal
 	Provider          string
 	Model             string
 	Mode              string
@@ -170,6 +171,8 @@ func DefaultConfig() Config {
 }
 
 type rawTOMLConfig struct {
+	TUI                        Terminal                 `toml:"tui"`
+	Theme                      struct{ Accent string }  `toml:"theme"`
 	Provider                   string                   `toml:"provider"`
 	DefaultProvider            string                   `toml:"default_provider"`
 	Model                      string                   `toml:"model"`
@@ -409,6 +412,23 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 		return err
 	}
 
+	for _, key := range meta.Undecoded() {
+		if len(key) > 0 && (key[0] == "theme" || key[0] == "tui") {
+			return fmt.Errorf("unknown setting %s", key)
+		}
+	}
+	if !isWorkspace {
+		if meta.IsDefined("theme", "accent") {
+			if meta.IsDefined("tui", "accent") {
+				return fmt.Errorf("set only one of theme.accent and tui.accent")
+			}
+			raw.TUI.Accent = raw.Theme.Accent
+		}
+		if err := raw.TUI.validate(); err != nil {
+			return err
+		}
+		cfg.Terminal = raw.TUI
+	}
 	if meta.IsDefined("default_provider") {
 		cfg.Provider = strings.TrimSpace(raw.DefaultProvider)
 		cfg.ExplicitProvider = true

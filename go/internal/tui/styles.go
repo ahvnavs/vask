@@ -56,13 +56,18 @@ type Theme struct {
 	CompletionMatch lipgloss.Style
 }
 
-func newTheme(isDark bool) Theme {
+func newTheme(isDark bool, presets ...string) Theme {
+	var name string
+	if len(presets) > 0 {
+		name = presets[0]
+	}
+	focus, title, _ := theme.Accents(name)
 	fg := lipgloss.Color(theme.TextPrimary)
 	muted := lipgloss.Color(theme.TextMuted)
 	surface := lipgloss.Color(theme.SurfaceBg)
 	border := lipgloss.Color(theme.BorderSubtle)
-	accent := lipgloss.Color(theme.Accent)
-	bronze := lipgloss.Color(theme.Highlight)
+	accent := lipgloss.Color(focus)
+	bronze := lipgloss.Color(title)
 	mint := lipgloss.Color(theme.Success)
 	sandbox := lipgloss.Color(theme.SuccessFill)
 	garnet := lipgloss.Color(theme.AccentPrimaryBg)

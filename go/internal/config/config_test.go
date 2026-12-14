@@ -812,3 +812,15 @@ func TestBootstrapAllConfiguredProvidersAndUsableLocalEngines(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalSettings(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := mergeTOMLBytes(&cfg, []byte("[theme]\naccent='nord'\n[tui.keybindings]\nhistory='ctrl+g'"), "", false); err != nil || cfg.Terminal.Key("history") != "ctrl+g" || cfg.Terminal.Accent != "nord" {
+		t.Fatalf("settings: %v", err)
+	}
+	for _, s := range []string{"theme.accent='missing'", "theme.bad=1", "tui.keybindings.unknown='ctrl+y'", "tui.keybindings.models='ctrl+r'", "tui.keybindings.history='ctrl+v'"} {
+		if mergeTOMLBytes(&cfg, []byte(s), "", false) == nil {
+			t.Fatal(s)
+		}
+	}
+}

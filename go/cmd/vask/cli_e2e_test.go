@@ -1096,8 +1096,8 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux UDS test requires Linux")
 	}
-	const wantVer = "0.8.3"
-	const wantCommit = "v0.8.3-rc1-gdeadbeef"
+	const wantVer = "0.9.0"
+	const wantCommit = "v0.9.0-rc1-gdeadbeef"
 	const wantDate = "2026-12-09T12:00:00Z"
 
 	vaskBin, vaskdBin, runnerBin := buildTestBinariesWithVersion(t, wantVer, wantCommit, wantDate)
@@ -1453,7 +1453,7 @@ func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
 	}))
 	defer mockLLM.Close()
 
-	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-inspector", Version: "0.8.3"}, nil)
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-inspector", Version: "0.9.0"}, nil)
 	mcp.AddTool(mcpSrv, &mcp.Tool{
 		Name:        "sum_pair",
 		Description: "Add two numbers",

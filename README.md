@@ -97,7 +97,8 @@ Vask supports multi-line bracketed paste without accidental premature submission
 - `Enter` — Submit prompt or slash command
 - `Shift+Enter` / `Alt+Enter` / `Ctrl+J` — Insert a newline
 - `Tab` — Autocomplete `@file` and `@dir/` workspace mentions
-- `Ctrl+R` — Expand or collapse reasoning blocks
+- `Ctrl+R` — Search prompt history
+- `Ctrl+T` — Expand or collapse reasoning blocks
 - `Esc` — Cancel the active turn or close overlays
 - `Ctrl+D` — Detach cleanly while `vaskd` keeps running active turns in the background
 - **Approvals:** `a` (Allow once), `s` (Allow for session — disabled on Elevated actions), `d` (Deny)
@@ -215,3 +216,26 @@ make demo              # Record docs/assets/demo.gif via Charm VHS (requires vhs
 - [`docs/ADR.md`](docs/ADR.md) — Architecture Decision Records
 - [`docs/GOOD_FIRST_ISSUES.md`](docs/GOOD_FIRST_ISSUES.md) — Scoped starter tasks for contributors
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md) · [`LICENSE`](LICENSE)
+
+## Terminal and editor workflows
+
+Choose a model from 9 cloud presets and 4 local engines with `/models`. Native Anthropic streaming supports tool calls and prompt caching. Filter by name, move with ↑/↓ or j/k and press Enter to select. Esc returns to your draft.
+
+Search recent prompts in this workspace with Ctrl+R. Press it again for the next match. Enter or Tab restores the full prompt for editing. Esc keeps your draft. Ctrl+T toggles reasoning.
+
+Fish and Zsh complete sessions, packs and models. Install the Docker or Terraform inspection templates with `vask pack install docker` or `vask pack install terraform`. Use `.vaskignore` to exclude paths from search and indexing. Review changes with `vask diff --stat`, restore one path with `vask rewind <id> --file <path>`, and collect metrics with `vask bench --json`.
+
+In your user vask.toml, choose obsidian-atelier (default), nord, catppuccin or mono. Each shortcut must be unique. Ctrl+V stays available for paste.
+
+```toml
+[theme]
+accent = "obsidian-atelier"
+
+[tui.keybindings]
+history = "ctrl+r"
+reasoning = "ctrl+t"
+models = "ctrl+o"
+sessions = "ctrl+s"
+```
+
+[Set up VS Code or Cursor with tasks and stdio ACP](docs/ACP_EDITORS.md).

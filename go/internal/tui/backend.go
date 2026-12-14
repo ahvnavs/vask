@@ -122,3 +122,7 @@ func (b *ClientBackend) Events() <-chan ipc.EventEmittedParams {
 func (b *ClientBackend) Close() error {
 	return b.c.Close()
 }
+
+func (b *ClientBackend) SessionExport(ctx context.Context, params ipc.SessionExportParams) (*ipc.SessionExportResult, error) {
+	return b.c.SessionExport(ctx, params)
+}

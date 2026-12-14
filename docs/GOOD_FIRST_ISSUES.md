@@ -1,6 +1,14 @@
 # Good First Issues (`vask`)
 
-Welcome! Each issue below is self-contained, well-scoped for a first contribution, and respects `vask`'s core invariants:
+These tasks shipped in v0.9.0. The original scopes below are archived for contributors. See [open issues](https://github.com/ahvnavs/vask/issues) for current work and [editor setup](ACP_EDITORS.md) for the ACP recipes.
+
+Choose a model from 9 cloud presets and 4 local engines with `/models`. Native Anthropic streaming supports tool calls and prompt caching. Filter by name, move with ↑/↓ or j/k and press Enter to select. Esc returns to your draft.
+
+Search recent prompts in this workspace with Ctrl+R. Press it again for the next match. Enter or Tab restores the full prompt for editing. Esc keeps your draft. Ctrl+T toggles reasoning.
+
+Fish and Zsh complete sessions, packs and models. Install the Docker or Terraform inspection templates with `vask pack install docker` or `vask pack install terraform`. Use `.vaskignore` to exclude paths from search and indexing. Review changes with `vask diff --stat`, restore one path with `vask rewind <id> --file <path>`, and collect metrics with `vask bench --json`.
+
+Contributor requirements
 
 - **Go (`go/`)**: `CGO_ENABLED=0` everywhere, pure-Go dependencies only, and **zero TUI dependencies** in `vaskd` (`go list -deps ./cmd/vaskd`).
 - **Rust (`runner/`)**: Fail-closed Landlock + `seccomp-bpf` sandboxing, zero panics across IPC.

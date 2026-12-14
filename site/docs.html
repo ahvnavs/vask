@@ -33,7 +33,7 @@
       <a href="index.html" class="brand">
         <span class="brand-mark">&gt;_</span>
         <span>vask</span>
-        <span class="version-pill">v0.8.3</span>
+        <span class="version-pill">v0.9.0</span>
       </a>
       <button type="button" class="nav-toggle btn" aria-controls="primary-nav" aria-expanded="false">☰ Menu</button>
       <nav id="primary-nav" class="nav-links" aria-label="Primary navigation">
@@ -66,7 +66,7 @@
     </aside>
 
     <main class="docs-content">
-      <div class="eyebrow"><span class="eyebrow-dot"></span>vask v0.8.3 Documentation</div>
+      <div class="eyebrow"><span class="eyebrow-dot"></span>vask v0.9.0 Documentation</div>
       <h1 style="font-size: clamp(1.9rem, 3.2vw, 2.7rem); margin-bottom: 0.75rem;">User Guide &amp; Reference</h1>
       <p class="lead" style="margin-top:0;margin-bottom:1.25rem;">
         <strong>Vask</strong> isolates every file edit and shell command inside an OS-enforced Rust sandbox
@@ -108,7 +108,7 @@
           <pre><code id="doc-cmd-install">curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh</code></pre>
         </div>
         <p>
-          Supported overrides: <code>VASK_VERSION=v0.8.3</code>, <code>VASK_INSTALL_DIR=/custom/bin</code>, and
+          Supported overrides: <code>VASK_VERSION=v0.9.0</code>, <code>VASK_INSTALL_DIR=/custom/bin</code>, and
           <code>VASK_REPO=owner/repo</code>. The installer fetches the matching <code>linux/amd64</code> or
           <code>linux/arm64</code> release archive and verifies it against <code>SHA256SUMS.txt</code>.
         </p>
@@ -163,7 +163,7 @@ vask --version</code></pre>
         <ul>
           <li><strong>Bracketed Paste &amp; Collapsing:</strong> Pasting multi-line prompts or stack traces never submits on the first newline. Long pasted blocks (6+ lines or 400+ characters) collapse cleanly into a compact badge (<code>[Pasted #1 · 24 lines]</code>) and expand transparently when sent.</li>
           <li><strong>Composer Shortcuts:</strong> <code>Enter</code> sends the prompt, while <code>Shift+Enter</code>, <code>Alt+Enter</code>, and <code>Ctrl+J</code> insert newlines. <code>Tab</code> autocompletes <code>@file</code> and <code>@dir/</code> workspace mentions.</li>
-          <li><strong>Live Timeline &amp; Session Controls:</strong> <code>Ctrl+R</code> toggles reasoning blocks, <code>Esc</code> cancels an active turn, and <code>Ctrl+D</code> detaches cleanly without stopping background execution inside <code>vaskd</code>.</li>
+          <li><strong>Live Timeline &amp; Session Controls:</strong> <code>Ctrl+R</code> searches history, <code>Ctrl+T</code> toggles reasoning blocks, <code>Esc</code> cancels an active turn, and <code>Ctrl+D</code> detaches cleanly without stopping background execution inside <code>vaskd</code>.</li>
           <li><strong>Approval Keys:</strong> Press <code>a</code> to allow once, <code>s</code> to allow for the session (disabled on Elevated actions), or <code>d</code> to deny.</li>
         </ul>
 
@@ -449,6 +449,32 @@ vask win-bridge install --allow-processes notepad.exe,Code.exe</code></pre>
       </section>
 
       <!-- 6. Governance -->
+      <section class="doc-section" id="editors"><h2>Work in the terminal or your editor</h2><p>Choose a model from 9 cloud presets and 4 local engines with <code>/models</code>. Native Anthropic streaming supports tool calls and prompt caching. Filter by name, move with ↑/↓ or j/k and press Enter to select. Esc returns to your draft.</p><p>Search recent prompts in this workspace with Ctrl+R. Press it again for the next match. Enter or Tab restores the full prompt for editing. Esc keeps your draft. Ctrl+T toggles reasoning.</p><p>Fish and Zsh complete sessions, packs and models. Install the Docker or Terraform inspection templates with <code>vask pack install docker</code> or <code>vask pack install terraform</code>. Use <code>.vaskignore</code> to exclude paths from search and indexing. Review changes with <code>vask diff --stat</code>, restore one path with <code>vask rewind &lt;id&gt; --file &lt;path&gt;</code>, and collect metrics with <code>vask bench --json</code>.</p><h3>Terminal preferences</h3><p>In your user vask.toml, choose obsidian-atelier (default), nord, catppuccin or mono. Each shortcut must be unique. Ctrl+V stays available for paste.</p><div class="code-block"><div class="code-header"><span>vask.toml</span><button type="button" class="copy-btn" data-copy-target="preferences">Copy</button></div><pre><code id="preferences">[theme]
+accent = &quot;obsidian-atelier&quot;
+
+[tui.keybindings]
+history = &quot;ctrl+r&quot;
+reasoning = &quot;ctrl+t&quot;
+models = &quot;ctrl+o&quot;
+sessions = &quot;ctrl+s&quot; </code></pre></div><h3>VS Code and Cursor</h3><p>Run vask init in the integrated terminal. Save the task and select Tasks → Run Task → vask.</p><div class="code-block"><div class="code-header"><span>.vscode/tasks.json</span><button type="button" class="copy-btn" data-copy-target="editor0">Copy</button></div><pre><code id="editor0">{
+  &quot;version&quot;: &quot;2.0.0&quot;,
+  &quot;tasks&quot;: [{
+    &quot;label&quot;: &quot;vask&quot;,
+    &quot;type&quot;: &quot;process&quot;,
+    &quot;command&quot;: &quot;vask&quot;,
+    &quot;args&quot;: [&quot;--approval&quot;, &quot;ask&quot;],
+    &quot;options&quot;: { &quot;cwd&quot;: &quot;${workspaceFolder}&quot; },
+    &quot;problemMatcher&quot;: []
+  }]
+}</code></pre></div><p>For stdio, install <a href="https://github.com/formulahendry/vscode-acp">ACP Client</a> where available. Merge these user settings, then connect to vask in the ACP panel. In WSL, run the extension in the Linux workspace.</p><div class="code-block"><div class="code-header"><span>User settings.json</span><button type="button" class="copy-btn" data-copy-target="editor1">Copy</button></div><pre><code id="editor1">{
+  &quot;acp.agents&quot;: {
+    &quot;vask&quot;: {
+      &quot;command&quot;: &quot;vask&quot;,
+      &quot;args&quot;: [&quot;acp&quot;, &quot;--approval&quot;, &quot;ask&quot;],
+      &quot;env&quot;: {}
+    }
+  }
+}</code></pre></div></section>
       <section id="governance" class="doc-section" style="border-bottom:none;margin-bottom:0;">
         <h2>6. Contributing &amp; Verification</h2>
         <p>
@@ -535,7 +561,7 @@ vask win-bridge install --allow-processes notepad.exe,Code.exe</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>vask · Documentation · v0.8.3</div>
+      <div>vask · Documentation · v0.9.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="install.sh">install.sh</a>

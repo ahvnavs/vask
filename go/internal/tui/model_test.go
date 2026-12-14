@@ -345,7 +345,7 @@ func TestModelStreamingEventsReasoningAndDegradedWarning(t *testing.T) {
 		"exec_run [T1]",
 		"PASS",
 		"in=100 out=25 cached=10",
-		"Ctrl+R or /reasoning to expand",
+		"/reasoning to expand",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected view to contain %q, got:\n%s", want, view)
@@ -355,10 +355,10 @@ func TestModelStreamingEventsReasoningAndDegradedWarning(t *testing.T) {
 		t.Fatalf("expected reasoning text to be collapsed initially")
 	}
 
-	// Ctrl+R expands reasoning.
-	m = updateModel(t, m, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	// Ctrl+T expands reasoning.
+	m = updateModel(t, m, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 	if !strings.Contains(m.View().Content, "thinking quietly") {
-		t.Fatalf("expected reasoning text after Ctrl+R")
+		t.Fatalf("expected reasoning text after Ctrl+T")
 	}
 }
 
@@ -615,6 +615,7 @@ func TestModelV02SlashCommandsModelsCompactDiffRewind(t *testing.T) {
 		t.Fatalf("expected /models output in transcript, got:\n%s", view)
 	}
 
+	m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	runSlash("/compact focus on tests")
 	if len(fb.compactCalls) != 1 || fb.compactCalls[0].Instructions != "focus on tests" {
 		t.Fatalf("unexpected compactCalls: %+v", fb.compactCalls)
@@ -1326,6 +1327,43 @@ func TestModelResponsiveLayout(t *testing.T) {
 			if strings.Contains(header, "\n") || !strings.Contains(header, "landlock") || !strings.Contains(header, "mcp:7") {
 				t.Errorf("invalid compact status strip: %q", header)
 			}
+		}
+	}
+}
+
+func TestPickerAndHistory(t *testing.T) {
+	for _, width := range []int{60, 80, 160} {
+		m := newTestModel(newFakeBackend())
+		m = updateModel(t, m, tea.WindowSizeMsg{Width: width, Height: 28})
+		m.ta.SetValue("draft\nsecond")
+		key := func(code rune) { m = updateModel(t, m, tea.KeyPressMsg{Code: code, Mod: tea.ModCtrl}) }
+		key('r')
+		m = updateModel(t, m, loaded{id: m.pick.id, rows: []choice{{label: "new\nneedle"}, {label: "old needle"}}})
+		m = updateModel(t, m, tea.PasteMsg{Content: "needle"})
+		key('r')
+		if m.pick.pos != 1 || !strings.Contains(stripANSI(m.View().Content), "old needle") {
+			t.Fatal("history cycle")
+		}
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+		if m.ta.Value() != "draft\nsecond" {
+			t.Fatal("lost draft")
+		}
+		key('r')
+		m = updateModel(t, m, loaded{id: m.pick.id, rows: []choice{{label: "new\nneedle"}}})
+		m = updateModel(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+		if m.ta.Value() != "new\nneedle" {
+			t.Fatal("multiline acceptance")
+		}
+		u, cmd := m.handleSlashCommand("/models")
+		m = updateModel(t, u.(Model), cmd())
+		m = updateModel(t, m, tea.PasteMsg{Content: "llama3.2"})
+		u, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil {
+			t.Fatal("missing model selection command")
+		}
+		m = updateModel(t, u.(Model), cmd())
+		if m.modelOverride != "profile/ollama/llama3.2:latest" {
+			t.Fatal(m.modelOverride)
 		}
 	}
 }

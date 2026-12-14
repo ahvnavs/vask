@@ -916,3 +916,16 @@ func TestSecretPretrackingCoversAllProviderPresets(t *testing.T) {
 		t.Fatal("provider key was not redacted before first model use")
 	}
 }
+
+func TestPickerRouting(t *testing.T) {
+	r := NewRouter(RouterConfig{})
+	got, err := r.Resolve("fast", "profile/ollama/anthropic:example/1", "")
+	if err != nil || got.Model != "anthropic:example/1" || got.Provider.Kind() != ProviderOpenAICompat {
+		t.Fatalf("unexpected routing: %v %s", err, got.Model)
+	}
+	for _, id := range []string{"profile/unknown/id", "profile/anthropic/id", "profile/ollama/"} {
+		if _, err := r.Resolve("local-only", id, ""); err == nil {
+			t.Fatal(id)
+		}
+	}
+}
