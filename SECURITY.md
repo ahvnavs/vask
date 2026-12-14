@@ -6,8 +6,8 @@ Security is a foundational invariant of **vask**. Please review [`docs/SECURITY.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.6.x` / `main` | Yes |
-| `< 0.6.0` | Upgrade to latest release |
+| `0.8.x` / `main` | Yes |
+| `< 0.8.0` | Upgrade to latest release |
 
 ## Reporting a Vulnerability
 

@@ -356,7 +356,7 @@ func runInteractiveTUI(opts commonOpts, cfg interactiveConfig) int {
 			if exitCode != 0 {
 				return exitCode
 			}
-			initialNotice = "Setup complete. Paste a task below or press /help to explore commands."
+			initialNotice = "Setup complete. Describe a task or type /help for commands."
 		}
 	}
 
@@ -605,9 +605,8 @@ func maybeRunFirstRunOnboarding(opts commonOpts) (handled bool, exitCode int) {
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "Welcome to vask — a local-first, kernel-sandboxed AI coding agent.")
 	fmt.Fprintln(os.Stderr)
-	fmt.Fprintln(os.Stderr, "No provider API key or local inference engine (Ollama, LM Studio, llama.cpp, vLLM)")
-	fmt.Fprintln(os.Stderr, "was detected yet. Vask can set up a free-tier cloud preset (Groq or Google Gemini)")
-	fmt.Fprintln(os.Stderr, "or a local engine in ~10 seconds.")
+	fmt.Fprintln(os.Stderr, "No provider key or local engine detected.")
+	fmt.Fprintln(os.Stderr, "Choose a cloud provider or connect a local engine to get started.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprint(os.Stderr, "Run quick setup now? [Y/n]: ")
 
@@ -641,21 +640,21 @@ Usage:
   vask -p "<prompt>" [flags]           Run a single headless turn (reads piped stdin automatically)
   vask run <command> [args...]         Run a reusable markdown command (/review, /fix, /test, ...)
   vask index [flags]                   Build or search the local SQLite FTS5 workspace index
-  vask init [flags]                    Configure a cloud or local provider in ~10 seconds
+  vask init [flags]                    Choose a provider, model, and approval mode
   vask bench [flags]                   Measure TTFT, tool round-trip latency, and tok/s
   vask sessions [list] [flags]         List persisted sessions
   vask sessions export <session-id> [--format md|json]  Export a session transcript as Markdown or JSON
-  vask attach [session-id] [flags]     Attach TUI to an existing (or latest) session
+  vask attach [session-id] [flags]     Resume a saved session in the terminal
   vask models [flags]                  List configured profiles and discovered local engines
   vask mcp <list|reload|test|inspect|trust>  Manage, inspect, and trust MCP servers
   vask pack <list|info|install>        Browse and install curated MCP + command packs
   vask diff [session-id] [flags]       Show unified diff of session workspace edits
-  vask rewind [session-id] [flags]     Revert session workspace edits back N turns
+  vask rewind [session-id] [flags]     Undo workspace edits from recent turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
   vask agents [--session <id>]         List durable background subagents
   vask schedule <add|list|enable|disable|delete|run>  Manage persistent SQLite cron jobs
   vask win-bridge <status|install>     Inspect or install the WSL2 Windows GUI MCP bridge
-  vask doctor [flags]                  Check daemon, sandbox, provider, and MCP health
+  vask doctor [--fix] [flags]          Check system health and optionally repair setup issues
   vask web [flags]                     Start the localhost Web UI and print a one-time login link
   vask acp [flags]                     Run the stdio Agent Client Protocol (ACP) bridge
   vask auth <set|status|lock|unlock>   Manage encrypted provider credentials

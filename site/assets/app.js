@@ -306,9 +306,12 @@
   var presetDefaults = {
     groq:       { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1", secret: "GROQ_API_KEY", local: false },
     gemini:     { model: "gemini-3.5-flash-lite", baseUrl: "https://generativelanguage.googleapis.com", secret: "GEMINI_API_KEY", local: false },
-    openrouter: { model: "google/gemini-2.5-flash", baseUrl: "https://openrouter.ai/api/v1", secret: "OPENROUTER_API_KEY", local: false },
+    openrouter: { model: "google/gemini-3.5-flash-lite", baseUrl: "https://openrouter.ai/api/v1", secret: "OPENROUTER_API_KEY", local: false },
     openai:     { model: "gpt-4.1-mini", baseUrl: "https://api.openai.com/v1", secret: "OPENAI_API_KEY", local: false },
     deepseek:   { model: "deepseek-chat", baseUrl: "https://api.deepseek.com/v1", secret: "DEEPSEEK_API_KEY", local: false },
+    mistral: { model: "mistral-large-latest", baseUrl: "https://api.mistral.ai/v1", secret: "MISTRAL_API_KEY", local: false },
+    together: { model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", baseUrl: "https://api.together.xyz/v1", secret: "TOGETHER_API_KEY", local: false },
+    fireworks: { model: "accounts/fireworks/models/llama-v3p3-70b-instruct", baseUrl: "https://api.fireworks.ai/inference/v1", secret: "FIREWORKS_API_KEY", local: false },
     ollama:     { model: "qwen2.5-coder:32b", baseUrl: "http://127.0.0.1:11434", secret: "", local: true },
     lmstudio:   { model: "default", baseUrl: "http://127.0.0.1:1234/v1", secret: "", local: true },
     vllm:       { model: "default", baseUrl: "http://127.0.0.1:8000/v1", secret: "", local: true },

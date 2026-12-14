@@ -68,7 +68,7 @@ func newTheme(isDark bool) Theme {
 	garnet := lipgloss.Color(theme.AccentPrimaryBg)
 
 	frame := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
-		BorderForeground(border).Padding(0, 1)
+		BorderForeground(border).Padding(0, 2)
 	panel := frame.Background(surface).BorderBackground(surface).Foreground(fg)
 	mode := lipgloss.NewStyle().Foreground(bronze).Background(garnet).Padding(0, 1).Bold(true)
 
@@ -79,7 +79,7 @@ func newTheme(isDark bool) Theme {
 			Padding(0, 1),
 		HeaderMeta: lipgloss.NewStyle().
 			Foreground(muted),
-		HeaderModel:  lipgloss.NewStyle().Foreground(muted),
+		HeaderModel:  lipgloss.NewStyle().Foreground(fg),
 		SectionTitle: lipgloss.NewStyle().Foreground(bronze).Bold(true),
 		SandboxDot:   lipgloss.NewStyle().Foreground(mint),
 		BadgeOK: lipgloss.NewStyle().
@@ -126,7 +126,7 @@ func newTheme(isDark bool) Theme {
 		SystemNotice: lipgloss.NewStyle().
 			Foreground(muted).
 			Italic(true),
-		ApprovalModal: panel,
+		ApprovalModal: panel.Padding(1, 2),
 		ApprovalTier1: lipgloss.NewStyle().
 			Foreground(bronze).
 			Background(surface).

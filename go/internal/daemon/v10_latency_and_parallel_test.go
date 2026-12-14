@@ -120,7 +120,7 @@ func TestKVCachePromptAndToolStability(t *testing.T) {
 	var initRes ipc.InitializeClientResult
 	c.call(t, "initialize", ipc.InitializeClientParams{
 		ProtocolVersion: ipc.ProtocolVersion,
-		Client:          ipc.ClientInfo{Name: "kv-test", Version: "0.6.0"},
+		Client:          ipc.ClientInfo{Name: "kv-test", Version: "0.8.3"},
 	}, &initRes)
 
 	var created ipc.SessionCreateResult
@@ -195,7 +195,7 @@ func TestParallelTier0ExecutionAndDeterministicOrder(t *testing.T) {
 	}
 	readOnlyTrue := true
 	openWorldFalse := false
-	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "parallel-ro", Version: "0.6.0"}, nil)
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "parallel-ro", Version: "0.8.3"}, nil)
 	mcp.AddTool(mcpSrv, &mcp.Tool{
 		Name:        "slow_probe",
 		Description: "Read-only probe",
@@ -355,7 +355,7 @@ trust_readonly_annotations = true
 	var initRes ipc.InitializeClientResult
 	c.call(t, "initialize", ipc.InitializeClientParams{
 		ProtocolVersion: ipc.ProtocolVersion,
-		Client:          ipc.ClientInfo{Name: "parallel-test", Version: "0.6.0"},
+		Client:          ipc.ClientInfo{Name: "parallel-test", Version: "0.8.3"},
 	}, &initRes)
 
 	// 1. Parallel Tier 0 MCP batch (6 calls, max 4 concurrent, deterministic SQLite & LLM order).

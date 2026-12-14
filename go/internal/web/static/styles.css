@@ -13,11 +13,11 @@
   --mint: #5EEAD4;
   --sandbox-fill: #13382E;
   --slate: #32303C;
-  --border: rgba(237, 234, 230, 0.10);
-  --specular: inset 0 1px 0 rgba(212, 175, 122, 0.14);
+  --border: rgba(212, 175, 122, 0.18);
+  --specular: inset 0 1px 0 rgba(212, 175, 122, 0.22), inset 0 0 0 1px rgba(237, 234, 230, 0.04);
   --glow: 0 0 18px rgba(217, 56, 106, 0.22);
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sans: "Space Grotesk", system-ui, sans-serif;
+  --sans: "Plus Jakarta Sans", system-ui, sans-serif;
 }
 
 * {
@@ -111,7 +111,7 @@ input:focus, select:focus, textarea:focus {
   cursor: pointer;
   font: inherit;
   font-weight: 500;
-  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .btn:hover:not(:disabled) {
@@ -272,7 +272,7 @@ input:focus, select:focus, textarea:focus {
   background: var(--surface);
   backdrop-filter: blur(16px);
   box-shadow: var(--specular);
-  transition: background-color 180ms ease, border-color 180ms ease;
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
@@ -667,7 +667,7 @@ kbd {
     z-index: 4;
     transform: translateX(calc(-100% - env(safe-area-inset-left)));
     visibility: hidden;
-    transition: transform 180ms ease, visibility 180ms;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), visibility 200ms;
   }
   .app-shell.sessions-open .sidebar { transform: none; visibility: visible; }
   .sessions-open .sessions-backdrop {
@@ -704,4 +704,28 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   .app-shell .sidebar { transition: none; }
+}
+
+.auth-card, .main-pane, .drawer, .info-card {
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  box-shadow: var(--specular), 0 24px 60px -16px rgba(0, 0, 0, 0.72);
+}
+.main-pane { overflow: hidden; }
+.entry, .tool-card, .approval-banner, .session-item {
+  border-radius: 14px;
+  box-shadow: var(--specular);
+}
+.composer, input, textarea, select, .diff-block { border-radius: 12px; }
+.composer { box-shadow: var(--specular); }
+.btn, .badge, #mode-select { border-radius: 9999px; }
+@media (prefers-reduced-motion: no-preference) {
+  .btn, .session-item, #mode-select {
+    transition: transform 200ms ease, border-color 200ms ease, box-shadow 200ms ease, background-color 200ms ease;
+  }
+  .btn:hover:not(:disabled), .session-item:hover, #mode-select:hover {
+    transform: translateY(-1px);
+    border-color: var(--bronze);
+    box-shadow: var(--specular), 0 4px 18px rgba(212, 175, 122, 0.12);
+  }
 }

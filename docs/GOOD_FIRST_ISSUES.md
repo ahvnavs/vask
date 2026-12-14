@@ -40,14 +40,6 @@ Welcome! Each issue below is self-contained, well-scoped for a first contributio
   - `CGO_ENABLED=0` preserved; `vaskd` remains TUI-free.
   - Unit tests in `packs_test.go` and `make verify` pass.
 
-## Issue #13 — Session Export to Markdown & JSON
-- **Area:** `go/cmd/vask/subcommands.go`, `go/cmd/vask/cli_e2e_test.go`
-- **Scope:** Add `vask sessions export <id> --format md|json` to export a session's transcript, tool calls, and metadata to stdout or `--output <path>`.
-- **Acceptance Criteria:**
-  - Cleanly formats Markdown (headings, code blocks) and structured JSON; exits `2` on invalid format.
-  - `CGO_ENABLED=0` preserved; `vaskd` remains TUI-free.
-  - E2E tests in `cli_e2e_test.go` and `make verify` pass.
-
 ## Issue #14 — Custom Keybindings & Theme Accent Presets in `vask.toml`
 - **Area:** `go/internal/config/`, `go/internal/tui/styles.go`
 - **Scope:** Support `[tui]` configuration in `vask.toml` for accent color presets (`default`, `nord`, `catppuccin`, `mono`) and custom keybinding overrides while preserving transparent terminal-native backgrounds.
@@ -109,10 +101,3 @@ Welcome! Each issue below is self-contained, well-scoped for a first contributio
 - **Acceptance Criteria:**
   - `cargo clippy` and `cargo test` pass cleanly.
   - `make verify` passes.
-
-## Issue #22 — Symbol-Boundary Chunking for Go, C/C++, and Java/Kotlin
-- **Area:** `go/internal/daemon/rag_index.go`, `go/internal/daemon/v07_features_test.go`
-- **Scope:** Extend `isSymbolBoundaryLine` in `rag_index.go` to recognize Go (`func `, `type `), C/C++ (`struct `, `class `, `namespace `), and Java/Kotlin (`public class `, `fun `, `class `) symbol boundaries.
-- **Acceptance Criteria:**
-  - Pure-Go implementation with `CGO_ENABLED=0` preserved; `vaskd` remains TUI-free.
-  - Unit tests in `v07_features_test.go` and `make verify` pass.

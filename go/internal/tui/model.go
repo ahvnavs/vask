@@ -223,7 +223,7 @@ func NewModel(opts Options) Model {
 
 	ta := textarea.New()
 	ta.Prompt = "› "
-	ta.Placeholder = "Describe a task or paste a spec... (Enter: send, Shift+Enter/Alt+Enter: newline, /help)"
+	ta.Placeholder = "Describe a task or paste a spec · /help"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	ta.SetHeight(3)
@@ -1562,7 +1562,7 @@ func (m Model) renderHeader() string {
 
 	approvalBadge := m.theme.BadgeNeutral.Render("approval:" + m.approvalMode)
 	if m.approvalMode == "auto" {
-		approvalBadge = m.theme.BadgeWarn.Render("approval:auto")
+		approvalBadge = m.theme.BadgeWarn.Render("( auto )")
 	}
 
 	var sandboxLabel string
@@ -1585,7 +1585,7 @@ func (m Model) renderHeader() string {
 	} else if m.isTurnActive() && (m.landlockABI > 0 || runtime.GOOS != "linux") {
 		dot = m.theme.SandboxDot.Render(m.sp.View())
 	}
-	sandboxBadge := dot + " " + m.theme.HeaderMeta.Render(sandboxLabel)
+	sandboxBadge := "( " + dot + " " + m.theme.HeaderMeta.Render(sandboxLabel) + " )"
 
 	mcpStyle := m.theme.BadgeNeutral
 	if m.activeMCPCount > 0 {
@@ -1971,7 +1971,7 @@ func normalizeModelArg(arg string) string {
 func helpText() string {
 	return strings.Join([]string{
 		"Slash commands:",
-		"  /help                  Toggle interactive help overlay",
+		"  /help                  Show or hide keyboard shortcuts and commands",
 		"  /mode [mode]           Show or switch mode (code|plan|architect|ask)",
 		"  /commands              List custom slash commands (~/.config/vask/commands/)",
 		"  /sessions              List sessions from vaskd",

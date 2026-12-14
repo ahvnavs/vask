@@ -38,7 +38,7 @@ var builtinPresets = []ProviderPreset{
 		DisplayName:   "OpenRouter",
 		Kind:          ProviderOpenAICompat,
 		BaseURL:       "https://openrouter.ai/api/v1",
-		DefaultModel:  "google/gemini-2.5-flash",
+		DefaultModel:  "google/gemini-3.5-flash-lite",
 		SecretKey:     "OPENROUTER_API_KEY",
 		EnvVar:        "OPENROUTER_API_KEY",
 		RequireAPIKey: true,

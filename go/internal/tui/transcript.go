@@ -842,7 +842,7 @@ func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
 	rawLines := strings.Split(strings.TrimRight(terminalText(e.Text), "\n"), "\n")
 	rendered := make([]string, 0, len(rawLines)+2)
 	rendered = append(rendered, header)
-	innerW := width - 4
+	innerW := width - theme.ToolCard.GetHorizontalFrameSize()
 	if innerW < 16 {
 		innerW = 16
 	}
@@ -897,7 +897,7 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 	lines = append(lines, header)
 
 	if len(tc.DiffPreview) > 0 {
-		innerW := width - 4
+		innerW := width - theme.ToolCard.GetHorizontalFrameSize()
 		if innerW < 16 {
 			innerW = 16
 		}

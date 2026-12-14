@@ -73,8 +73,7 @@ Applied immediately before `execve` (after `PR_SET_NO_NEW_PRIVS`):
 
 ### 3.4 Network Egress Modes
 - **`deny` (default)**: `seccomp-bpf` socket filtering (plus network namespace when permitted) blocks outbound TCP/UDP/ICMP.
-- **`localhost_only`**: Permits loopback testing (`127.0.0.1` / `::1`) via host-scoped socket rules or isolated netns.
-- **`proxy_allowlist` (v0.3+)**: Routes HTTP/HTTPS through a daemon-controlled egress proxy inside `vaskd` enforcing domain allowlists and stripping daemon credentials.
+- **`localhost_only` and `proxy_allowlist`** require dedicated network isolation or a proxy. The runner rejects these modes by default. In explicitly degraded mode, it still blocks egress for both.
 
 ---
 
@@ -102,7 +101,7 @@ Reply-only benchmark turns expose no tools and fail if a provider returns a tool
    - **Argon2id Passphrase Mode**: Activated via `vask auth lock` with a passphrase; unlocked at runtime via `vask auth unlock` or `VASK_VAULT_PASSPHRASE` (read once by `vaskd` and scrubbed from process environment).
 2. **Memory Handling**: Vault secrets live only in `vaskd` memory while unlocked; `vask auth lock` or daemon shutdown zeroes cached key buffers.
 3. **Event & Output Redaction**: Before any `tool.output_delta`, `assistant.delta`, or error payload is written to SQLite or broadcast to clients, `vaskd` runs a deterministic redaction pass matching known vault secrets and common token prefixes. Session export reapplies this redactor to stored payloads and user-supplied metadata so older rows are scrubbed on export.
-4. **Local Web UI Security (v0.5)**: Binds strictly to `127.0.0.1` with a per-launch random bearer token and Origin/CSRF validation; remote exposure requires SSH tunneling or explicit mTLS/reverse-proxy auth.
+4. **Local Web UI security**: Binds strictly to `127.0.0.1` with a per-launch random bearer token and Origin/CSRF validation; remote exposure requires SSH tunneling or explicit mTLS/reverse-proxy auth.
 
 ---
 

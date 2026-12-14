@@ -7,7 +7,7 @@
 [![CI](https://github.com/ahvnavs/vask/actions/workflows/ci.yml/badge.svg)](https://github.com/ahvnavs/vask/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ahvnavs/vask?include_prereleases&display_name=tag)](https://github.com/ahvnavs/vask/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-D4AF7A.svg)](LICENSE)
-[![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B%20(CGO__ENABLED%3D0)-16151C?logo=go&logoColor=5EEAD4)](go/go.mod)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B%20(CGO_ENABLED%3D0)-16151C?logo=go&logoColor=5EEAD4)](go/go.mod)
 [![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20(2024)-16151C?logo=rust&logoColor=D4AF7A)](runner/Cargo.toml)
 [![Live Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-13382E)](https://ahvnavs.github.io/vask/)
 
@@ -35,19 +35,13 @@ curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
 
 ---
 
-## Why Vask? (Verifiable Comparison)
+## Choose where to work
 
-| Capability | **vask** | Claude Code | Codex CLI | Gemini CLI | Aider |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **OS Sandboxing** | Linux Landlock + `seccomp-bpf` + `openat2(RESOLVE_BENEATH)` + RO `.git` (fail-closed) | macOS Seatbelt / Linux `bwrap` | macOS Seatbelt / Linux Landlock + `seccomp` | macOS Seatbelt / Docker/Podman | None (runs directly on host) |
-| **Runtime Footprint** | Compiled Go (`CGO_ENABLED=0`) + Rust binaries; zero Node/Python | Node.js / npm package | Rust + npm wrapper | Node.js / npm package | Python / pip package |
-| **Multi-Frontend Sync** | Headless `vaskd` + SQLite WAL + `afterSeq` replay across TUI, Web UI & ACP | Terminal CLI / IDE extension | Terminal CLI / IDE extension | Terminal CLI | Terminal CLI / browser UI |
-| **Provider Freedom** | Groq, Gemini, OpenRouter, OpenAI, DeepSeek, Ollama, LM Studio, `llama.cpp`, vLLM | Anthropic / Bedrock / Vertex | OpenAI / ChatGPT / OpenAI-compat | Google Gemini / Vertex | Cloud & local models (LiteLLM) |
-| **WSL2 Windows GUI Bridge** | `vask-win-bridge.exe` (stdio MCP, 0 TCP ports, host-escape blocklist) | Not built in | Not built in | Not built in | Not built in |
+Use the inline terminal, local Web UI, or an ACP editor. The daemon keeps sessions in SQLite and continues running tasks when you disconnect.
 
----
+Choose from 8 cloud presets (Groq, Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Together AI, Fireworks), 4 local engines (Ollama, LM Studio, llama.cpp, vLLM), or a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`.
 
-## Install in 30 Seconds
+## Install
 
 ### Public Installer (Linux / WSL2)
 
@@ -59,11 +53,11 @@ The installer verifies SHA-256 checksums from GitHub Releases and installs `vask
 
 ### Zero-Config First Launch
 
-On first launch, Vask seeds starter slash commands (`/review`, `/fix`, `/test`, `/commit`, `/explain`) and automatically detects active API keys (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`) or local inference engines (**Ollama**, **LM Studio**, **llama.cpp**, **vLLM**). When none are present, Vask guides the user through a 10-second `vask init` setup:
+On first launch, vask installs `/review`, `/fix`, `/test`, `/commit`, and `/explain`. It checks for provider keys and running local engines. If it finds neither, it offers guided setup.
 
 ```bash
-vask          # Launches the interactive workspace (or 10-second onboarding on first run)
-vask init     # Explicitly pick a cloud preset or local engine and verify latency
+vask          # Open the inline terminal workspace
+vask init     # Choose a cloud preset or local engine
 vask doctor   # Verify Landlock ABI, seccomp-bpf, vask-runner, and discovered models
 vask bench    # Measure time-to-first-token, tool round-trip latency, and tok/s
 ```
@@ -109,7 +103,7 @@ Vask supports multi-line bracketed paste without accidental premature submission
 - **Approvals:** `a` (Allow once), `s` (Allow for session — disabled on Elevated actions), `d` (Deny)
 
 **Built-in Slash Commands:**
-`/help`, `/mode [code|plan|architect|ask]`, `/commands`, `/<custom_cmd> [args]`, `/sessions`, `/models`, `/mcp [reload|on|off]`, `/agents [list|all|cancel <id>]`, `/schedule [list|run|enable|disable|delete <id>]`, `/model <provider/model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
+`/help`, `/mode [code|plan|architect|ask]`, `/commands`, `/<custom_cmd> [args]`, `/sessions`, `/copy`, `/copy code`, `/models`, `/mcp [reload|on|off]`, `/agents [list|all|cancel <id>]`, `/schedule [list|run|enable|disable|delete <id>]`, `/model <provider/model>`, `/compact [focus]`, `/diff`, `/rewind [N] [--force]`, `/approval <ask|auto>`, `/reasoning`, `/cancel`, `/detach`, `/quit`
 
 ### Unix Pipes, `@file` Mentions, Checkpoints & Starter Commands
 
@@ -134,12 +128,14 @@ vask attach
 
 ### Local Code Search, Web UI, ACP, Packs, MCP & Schedules
 
-### What's New in v0.7.0
+### Everyday commands in v0.8.3
 
-- **Terminal-Native TUI & Live Autocomplete:** Transparent terminal-blending canvas, unobtrusive `sandbox:landlock` status pill, interactive `/sessions` switcher overlay (`Up/Down`/`j/k`, filter, `Enter` switch, `c` copy), and live `/` command, subcommand, `--flag`, and `@file` autocomplete (`Tab`/`Right` to accept).
-- **Shell Completions & Safe Remediation:** `vask completion <bash|zsh|fish>` for all subcommands and flags, plus `vask doctor --fix` to safely seed missing starter commands and clean up stale `vaskd.sock` files.
-- **New Presets & Offline DB Pack:** Built-in `mistral`, `together`, and `fireworks` OpenAI-compatible presets with env auto-detection, plus `vask pack install db` for read-only PostgreSQL & SQLite MCP templates and `/sql-explain` / `/migration-review`.
-- **Editor ACP Guides & Symbol-Boundary RAG:** Copy-pasteable Neovim, Zed, and JetBrains stdio ACP guides ([`docs/ACP_EDITORS.md`](docs/ACP_EDITORS.md)) and pure-Go symbol-boundary chunking for `fs_rag_search`.
+- Switch sessions with `/sessions`. Copy the latest reply with `/copy` or its code with `/copy code`.
+- Save a transcript with `vask sessions export <id> --format md|json`.
+- Generate shell completions with `vask completion bash|zsh|fish`.
+- Restore missing starter commands and remove stale sockets with `vask doctor --fix`.
+- Install PostgreSQL and SQLite templates with `vask pack install db`.
+- Search by symbol with `fs_rag_search`. The index recognizes declarations in Rust, Go, Python, JavaScript, TypeScript, C, C++, Java, and Kotlin.
 
 ```bash
 # Build and search the zero-dependency SQLite FTS5 workspace index
@@ -191,7 +187,7 @@ Workspace `.vask.toml` files cannot set non-loopback provider URLs, bind the Web
 
 ## Build & Verify from Source
 
-**Prerequisites:** Linux (Landlock + `seccomp-bpf`), **Go 1.25+** (`CGO_ENABLED=0`), and **Rust 1.85+** (2024 edition).
+**Prerequisites:** Linux (Landlock + `seccomp-bpf`), **Go 1.26+** (`CGO_ENABLED=0`), and **Rust 1.85+** (2024 edition).
 
 ```bash
 make verify            # Run Go vet, zero-TUI dependency check, Rust fmt/clippy, and all tests

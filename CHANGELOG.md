@@ -2,7 +2,13 @@
 
 All notable changes to **vask** are documented in this file.
 
-## [0.6.0] — Unreleased
+## [0.8.3]
+
+- Refined typography, spacing, and rounded controls across the website, documentation, local Web UI, and inline terminal.
+- Updated the configuration generator and provider reference to include Mistral, Together AI, and Fireworks.
+- Updated the OpenRouter default to `google/gemini-3.5-flash-lite`.
+
+## [0.6.0]
 
 ### Added
 - **Release Version Wiring**: Added `go/internal/version`, `-ldflags` injection (`Version`, `Commit`, `BuildDate`), Rust `0.6.0` workspace version, and unified `vask --version`, `vaskd --version`, `vask-runner --health`, and `vask doctor` reporting.

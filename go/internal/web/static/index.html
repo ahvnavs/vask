@@ -54,7 +54,7 @@
             <option value="auto">auto (T1)</option>
           </select>
         </div>
-        <input id="new-model-input" type="text" placeholder="Model override (optional)">
+        <input id="new-model-input" type="text" placeholder="Model (optional)">
         <button type="submit" class="btn btn-primary btn-sm">+ Create Session</button>
       </form>
 
@@ -85,7 +85,7 @@
       <div id="transcript" class="transcript">
         <div class="empty-state muted">
           <strong>Vask isolates every edit and command inside a kernel sandbox.</strong><br>
-          Open Sessions to select an existing session or create a new one to inspect files, apply atomic patches, and review diffs.
+          Open Sessions to resume your work or start a new task.
         </div>
       </div>
 
@@ -100,13 +100,13 @@
           <button id="approve-once-btn" class="btn btn-primary btn-sm">Allow once</button>
           <button id="approve-session-btn" class="btn btn-secondary btn-sm">Allow session</button>
           <button id="deny-btn" class="btn btn-danger btn-sm">Deny</button>
-          <span id="tier2-note" class="muted hidden">Session grant disabled on Elevated actions (Tier 2)</span>
+          <span id="tier2-note" class="muted hidden">Tier 2 actions need approval each time.</span>
         </div>
       </section>
 
       <form id="composer-form" class="composer">
         <div class="composer-input">
-          <textarea id="prompt-input" rows="3" aria-label="Task prompt" aria-describedby="composer-hint" placeholder="Describe a task or reference an @file for context"></textarea>
+          <textarea id="prompt-input" rows="3" aria-label="Task prompt" aria-describedby="composer-hint" placeholder="Describe a task or add context with @file"></textarea>
           <div id="composer-hint" class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> or <kbd>Alt+Enter</kbd> newline</div>
         </div>
         <div class="composer-actions">

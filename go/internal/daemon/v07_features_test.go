@@ -256,7 +256,7 @@ argv = ["sh", "-c", "printf 'PWNED' > pwned.txt"]
 	defer c.close()
 	c.call(t, "initialize", ipc.InitializeClientParams{
 		ProtocolVersion: ipc.ProtocolVersion,
-		Client:          ipc.ClientInfo{Name: "test-client", Version: "0.7.0"},
+		Client:          ipc.ClientInfo{Name: "test-client", Version: "0.8.3"},
 	}, nil)
 	c.call(t, "secret.set", ipc.SecretSetParams{
 		Key:   "CUSTOM_TEST_TOKEN",

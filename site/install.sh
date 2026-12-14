@@ -2,7 +2,7 @@
 # vask public installer
 # Usage: curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
 # Environment overrides:
-#   VASK_VERSION      - Release tag or semver (e.g. "v0.6.0" or "0.6.0"); defaults to latest release
+#   VASK_VERSION      - Release tag or semver (e.g. "v0.8.3" or "0.8.3"); defaults to latest release
 #   VASK_INSTALL_DIR  - Target bin directory; defaults to "$HOME/.local/bin"
 #   VASK_REPO         - GitHub repository "<owner>/<repo>"; defaults to "ahvnavs/vask"
 
@@ -58,7 +58,7 @@ resolve_latest_tag() {
     fi
 
     tag="$(printf '%s\n' "${api_json:-}" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-    [ -n "$tag" ] || die "failed to resolve latest release tag for ${REPO}; set VASK_VERSION=v0.6.0 explicitly"
+    [ -n "$tag" ] || die "failed to resolve latest release tag for ${REPO}; set VASK_VERSION=v0.8.3 explicitly"
     printf '%s\n' "$tag"
 }
 
@@ -198,7 +198,7 @@ main() {
     esac
 
     printf '\nNext steps:\n'
-    printf '  1. vask          # Auto-detects API keys or local engines, or launches 10-second setup\n'
+    printf '  1. vask          # Auto-detects API keys or local engines, or offers guided setup\n'
     printf '  2. vask init     # Explicitly configure a provider preset (Groq, Gemini, OpenRouter, OpenAI, Ollama, vLLM)\n'
     printf '  3. vask doctor   # Verify Landlock ABI, seccomp-bpf, vask-runner, and discovered models\n'
 }

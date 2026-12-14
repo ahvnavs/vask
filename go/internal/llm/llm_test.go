@@ -315,7 +315,7 @@ func TestRouterVaultKeyResolutionAndRedactedError(t *testing.T) {
 	})
 
 	// local-only profile must block gemini models.
-	if _, _, _, err := router.StreamTurn(context.Background(), "local-only", "gemini-2.5-flash", TurnRequest{
+	if _, _, _, err := router.StreamTurn(context.Background(), "local-only", "gemini-3.5-flash-lite", TurnRequest{
 		Messages: []Message{TextMessage(RoleUser, "hi")},
 	}); err == nil {
 		t.Fatal("expected local-only to reject gemini model")

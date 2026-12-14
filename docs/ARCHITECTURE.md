@@ -1,6 +1,6 @@
 # System Architecture (`vask`)
 
-**vask** is a clean-room, local-first AI coding agent platform split across a **Go 1.25+ control plane** (`CGO_ENABLED=0`, two binaries: `vask` and `vaskd`) and a **Rust 2024 edition (1.85+) execution sandbox** (`vask-runner`). `vaskd` owns durable state, credentials, LLM routing, and policy enforcement; clients (`vask` TUI, future Web/Desktop GUIs, ACP editors) are stateless views over a replayable event stream.
+**vask** is a clean-room, local-first AI coding agent platform split across a **Go 1.26+ control plane** (`CGO_ENABLED=0`, two binaries: `vask` and `vaskd`) and a **Rust 2024 edition (1.85+) execution sandbox** (`vask-runner`). `vaskd` owns durable state, credentials, LLM routing, and policy enforcement; clients (`vask` TUI, local Web UI, ACP editors) are stateless views over a replayable event stream.
 
 ---
 
@@ -11,8 +11,8 @@
 ```mermaid
 flowchart LR
     TUI["vask (Go CLI + Bubble Tea v2)"] -->|UDS JSON-RPC 2.0| Daemon["vaskd (Go Headless Daemon)"]
-    GUI["Web / Desktop GUI (v0.5)"] -->|UDS / Relay JSON-RPC 2.0| Daemon
-    IDE["Editor via ACP (v0.3)"] -->|stdio / UDS ACP| Daemon
+    GUI["Local Web UI"] -->|HTTP / WebSocket| Web["vask web"] -->|UDS JSON-RPC 2.0| Daemon
+    IDE["Editor"] -->|stdio| ACP["vask acp"] -->|UDS JSON-RPC 2.0| Daemon
     Daemon -->|modernc.org/sqlite| SQLite["SQLite Event Store"]
     Daemon -->|AEAD| Vault["Encrypted Secret Vault"]
     Daemon -->|HTTP / HTTPS| LLM["LLM Router (OpenAI-compat, Gemini, etc.)"]
@@ -25,8 +25,8 @@ flowchart LR
 
 | Component | Binary / Module | Core Responsibilities | Forbidden Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **`vask` CLI / TUI** | `go/cmd/vask` (Go 1.25+, `charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`) | User input (`Op` submission), live event rendering, approval prompts, auto-starting/attaching to `vaskd`, clean detach on SIGTERM/SIGHUP/SSH drop | Running LLM requests directly, opening SQLite directly, storing keys, touching sandboxed execution directly |
-| **`vaskd` Control Plane** | `go/cmd/vaskd` (Go 1.25+, `CGO_ENABLED=0`, headless) | Session lifecycle, `Op` queue, agent turn loop, SQLite event log, secret vault, LLM provider router, policy engine, scheduler, MCP/ACP servers | Importing TUI packages (`bubbletea`/`lipgloss`), linking Rust via `cgo`, executing untrusted shell commands directly without `vask-runner` |
+| **`vask` CLI / TUI** | `go/cmd/vask` (Go 1.26+, `charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`) | User input (`Op` submission), live event rendering, approval prompts, auto-starting/attaching to `vaskd`, clean detach on SIGTERM/SIGHUP/SSH drop | Running LLM requests directly, opening SQLite directly, storing keys, touching sandboxed execution directly |
+| **`vaskd` Control Plane** | `go/cmd/vaskd` (Go 1.26+, `CGO_ENABLED=0`, headless) | Session lifecycle, `Op` queue, agent turn loop, SQLite event log, secret vault, LLM provider router, policy engine, scheduler, MCP/ACP servers | Importing TUI packages (`bubbletea`/`lipgloss`), linking Rust via `cgo`, executing untrusted shell commands directly without `vask-runner` |
 | **SQLite Event Store** | `go/internal/store` (`modernc.org/sqlite` + `//go:embed` SQL migrations) | Append-only `events` table, monotonic per-session `seq`, `schema_migrations`, session projections, periodic snapshots, scheduler jobs | Storing unredacted API keys, mutating historical event rows |
 | **Encrypted Secret Vault** | `go/internal/secrets` (inside `vaskd`) | Keyring-free file encryption: default `0600` local keyfile + AEAD `secrets.vault`, plus optional Argon2id passphrase lock mode | Requiring D-Bus or `gnome-keyring`; passing secrets to `vask-runner` env |
 | **`vask-runner`** | `runner/crates/vask-runner` (Rust 2024 edition) | Long-lived per-workspace server for `fs.read`, `fs.search`, `fs.patch`; spawns fresh child per `exec.run` applying Landlock + `seccomp-bpf` before `execve` | Holding LLM credentials, making autonomous LLM calls, bypassing daemon approval tokens |
@@ -97,8 +97,8 @@ Migrations live as sequential `NNNN_<name>.sql` files embedded via `//go:embed` 
 | :--- | :--- |
 | **Normalized Request** | Canonical message list (`system`, `user`, `assistant`, `tool_result`), normalized JSON Schema tool definitions, temperature/max_tokens, and optional reasoning effort hint. |
 | **Normalized Stream Events** | `stream.text_delta`, `stream.reasoning_delta`, `stream.tool_call_delta`, `stream.tool_call_ready`, `stream.usage`, `stream.done`, `stream.error`. |
-| **v0.1 Launch Adapters** | **(1) OpenAI-compatible `/v1/chat/completions`** (covering Ollama, vLLM, LM Studio, and OpenAI-compatible gateways) and **(2) Native Google Gemini API** (`generateContent` / `streamGenerateContent`). |
-| **v0.2+ Adapters** | Native Anthropic Messages API and native OpenAI Responses API. |
+| **Provider adapters** | **(1) OpenAI-compatible `/v1/chat/completions`** (covering Ollama, vLLM, LM Studio, and OpenAI-compatible gateways) and **(2) Native Google Gemini API** (`generateContent` / `streamGenerateContent`). |
+| **Provider presets** | 8 cloud presets and 4 local engines, plus a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`. |
 | **Routing & Failover** | Profile-based selection (`fast`, `coding`, `reasoning`, `local-only`). Supports per-provider rate-limit backoff, context-window validation, and optional fallback chain (disabled in strict `local-only` privacy mode). |
 | **Token & Cost Accounting** | Extracts provider-reported input/output/cached tokens into `turn.usage` events stored in SQLite. |
 

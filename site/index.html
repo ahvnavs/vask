@@ -24,7 +24,7 @@
   <meta name="twitter:image" content="https://ahvnavs.github.io/vask/assets/og-card.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&amp;family=JetBrains+Mono:wght@400;600&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&amp;family=JetBrains+Mono:wght@400;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600&amp;display=swap">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -33,7 +33,7 @@
       <a href="index.html" class="brand">
         <span class="brand-mark">&gt;_</span>
         <span>vask</span>
-        <span class="version-pill">v0.8.2</span>
+        <span class="version-pill">v0.8.3</span>
       </a>
       <button type="button" class="nav-toggle btn" aria-controls="primary-nav" aria-expanded="false">☰ Menu</button>
       <nav id="primary-nav" class="nav-links" aria-label="Primary navigation">
@@ -58,18 +58,16 @@
             <span class="pill">MIT Licensed</span>
           </div>
           <h1>
-            Paste a Task.<br>
-            <em class="display-accent">Ship Inside a Kernel Sandbox.</em>
+            Work locally.<br>
+            <em class="display-accent">Review every change.</em>
           </h1>
           <p class="lead">
-            <strong>Vask</strong> isolates every file edit and shell command inside an OS-enforced Rust sandbox
-            (<code>vask-runner</code>), while credentials, SQLite session state, and policy live inside a separate
-            Go control daemon (<code>vaskd</code>). Users can paste complete multi-paragraph specifications on launch
-            and watch Vask inspect, patch, verify, and summarize with zero ambient host access.
+            Describe the change you want. vask inspects your workspace, proposes a patch, and runs checks in a Linux sandbox.
+            Review the diff in your terminal, browser, or editor. Your session stays on your machine, even after you disconnect.
           </p>
 
           <div class="hero-actions">
-            <a href="docs.html#quickstart" class="btn btn-primary">Install in 30 Seconds</a>
+            <a href="docs.html#quickstart" class="btn btn-primary">Install vask</a>
             <a href="#watch-vask" class="btn">Watch Vask Work</a>
             <a href="docs.html#security" class="btn">Safety Tiers</a>
           </div>
@@ -91,7 +89,6 @@
 
         <!-- Interactive Terminal Preview -->
         <div class="frame-corners">
-          <span class="frame-corner" aria-hidden="true"></span>
           <div class="terminal-window" aria-label="Interactive vask terminal preview">
             <div class="terminal-header">
               <div class="traffic-lights" aria-hidden="true">
@@ -121,7 +118,7 @@
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Paste &amp; Watch Vask Work</div>
-          <h2>From Multi-Line Prompt to Verified Diff</h2>
+          <h2>From a prompt to a tested patch</h2>
           <p class="lead">
             Select a scenario below to see how Vask executes multi-step engineering tasks across terminal,
             read-only planning, Unix pipe automation, and WSL2 desktop inspection.
@@ -176,7 +173,7 @@
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Capabilities</div>
-          <h2>Built for Autonomous Speed and Deterministic Containment</h2>
+          <h2>How vask protects your workspace</h2>
           <p class="lead">Vask enforces every boundary in compiled Go and Rust code rather than relying on model instructions alone.</p>
         </div>
 
@@ -205,12 +202,12 @@
 
           <article class="bento-card">
             <span class="card-tag">Low Latency</span>
-            <h3>1–3s Cloud &amp; Local Routing</h3>
+            <h3>Cloud and local models</h3>
             <p>
               Shared HTTP/2 keep-alive transports eliminate repeat TLS handshakes, stable system prefixes maximize
               KV-cache hits, and parallel Read-Only tool batches keep multi-step turns responsive.
             </p>
-            <div class="card-meta">Groq · Gemini · OpenRouter · OpenAI · Ollama · vLLM</div>
+            <div class="card-meta">8 cloud presets · 4 local engines · Custom endpoints</div>
           </article>
 
           <article class="bento-card">
@@ -253,7 +250,7 @@
       <div class="container">
         <div class="section-header">
           <div class="eyebrow"><span class="eyebrow-dot"></span>Process Architecture</div>
-          <h2>Strict Two-Binary Go + Rust Trust Boundary</h2>
+          <h2>How the daemon and runner work together</h2>
           <p class="lead">
             <code>vaskd</code> never imports terminal UI libraries and never executes untrusted workspace code directly.
             <code>vask-runner</code> never holds API keys, vault keyfiles, or host environment secrets.
@@ -261,9 +258,8 @@
         </div>
 
         <div class="frame-corners">
-          <span class="frame-corner" aria-hidden="true"></span>
           <div class="arch-panel">
-            <svg viewBox="0 0 960 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="vask two-binary architecture diagram">
+            <svg viewBox="0 0 960 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="vask process architecture diagram">
               <!-- Zone backgrounds -->
               <rect x="14" y="16" width="235" height="328" rx="12" fill="#3B0712" fill-opacity="0.64" stroke="#32303C" />
               <rect x="295" y="16" width="350" height="328" rx="12" fill="#3B0712" fill-opacity="0.64" stroke="#32303C" />
@@ -360,6 +356,9 @@
                 <option value="openrouter">openrouter — OpenRouter Multi-Model</option>
                 <option value="openai">openai — OpenAI API</option>
                 <option value="deepseek">deepseek — DeepSeek API</option>
+                <option value="mistral">mistral — Mistral AI</option>
+                <option value="together">together — Together AI</option>
+                <option value="fireworks">fireworks — Fireworks AI</option>
                 <option value="ollama">ollama — Local Ollama (127.0.0.1:11434)</option>
                 <option value="lmstudio">lmstudio — Local LM Studio (127.0.0.1:1234)</option>
                 <option value="vllm">vllm — Local vLLM Server (127.0.0.1:8000)</option>
@@ -436,30 +435,36 @@
           <div>
             <strong style="font-size:1.05rem;">Explore the Goal-Oriented Documentation</strong>
             <div style="color:var(--text-secondary);margin-top:0.25rem;">
-              Walk through 30-second installation, multi-line paste workflows, provider presets, safety tiers, and MCP packs.
+              Install vask, connect a provider, and choose when to approve changes.
             </div>
           </div>
           <a href="docs.html" class="btn btn-primary">Open Documentation &rarr;</a>
         </div>
       </div>
     </section>
-    <section class="section" id="v070">
-      <div class="section-head">
-        <h2>New in v0.7.0</h2>
-        <p>Terminal-native TUI, live command autocomplete, shell completions, and offline database tooling.</p>
-      </div>
-      <div class="bento-grid">
-        <div class="bento-card">
-          <h3>Terminal-Native TUI &amp; Autocomplete</h3>
-          <p>Inherits your host terminal background with a compact <code>sandbox:landlock</code> pill, interactive <code>/sessions</code> switcher overlay, and live <code>/</code>, <code>--flag</code>, and <code>@file</code> autocomplete.</p>
+    <section id="terminal-workflows">
+      <div class="container">
+        <div class="section-header">
+          <h2>Inside the terminal</h2>
+          <p>Keep native scrollback and selection. Use <code>/copy</code> for the latest reply, <code>/copy code</code> for the last code block, and Ctrl+V to paste.</p>
         </div>
-        <div class="bento-card">
-          <h3>Shell Completions &amp; <code>doctor --fix</code></h3>
-          <p>Generate static completions via <code>vask completion &lt;bash|zsh|fish&gt;</code> and safely remediate missing starter commands or stale sockets with <code>vask doctor --fix</code>.</p>
-        </div>
-        <div class="bento-card">
-          <h3>Mistral, Together, Fireworks &amp; <code>db</code> Pack</h3>
-          <p>Zero-config presets for Mistral, Together AI, and Fireworks, plus <code>vask pack install db</code> for read-only PostgreSQL &amp; SQLite MCP templates.</p>
+        <div class="bento-grid">
+          <div class="bento-card">
+            <h3>Terminal-Native TUI &amp; Autocomplete</h3>
+            <p>Switch sessions with <code>/sessions</code>. Get suggestions with <code>/</code>, <code>--flag</code>, and <code>@file</code>.</p>
+          </div>
+          <div class="bento-card">
+            <h3>Shell Completions &amp; <code>doctor --fix</code></h3>
+            <p>Generate completions with <code>vask completion &lt;bash|zsh|fish&gt;</code> and restore missing starter commands or clear stale sockets with <code>vask doctor --fix</code>.</p>
+          </div>
+          <div class="bento-card">
+            <h3>Mistral, Together, Fireworks &amp; <code>db</code> Pack</h3>
+            <p>Zero-config presets for Mistral, Together AI, and Fireworks, plus <code>vask pack install db</code> for read-only PostgreSQL &amp; SQLite MCP templates.</p>
+          </div>
+          <div class="bento-card">
+            <h3>Search and export</h3>
+            <p>Index symbols in Rust, Go, Python, JS/TS, C/C++, Java, and Kotlin. Save a transcript with <code>vask sessions export &lt;id&gt; --format md|json</code>.</p>
+          </div>
         </div>
       </div>
     </section>

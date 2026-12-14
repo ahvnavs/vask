@@ -298,7 +298,7 @@ func runInteractiveInitPrompts(opts commonOpts, defaultApproval string) (profile
 	}
 
 	presets := llm.BuiltinPresets()
-	fmt.Fprintln(os.Stderr, "vask setup wizard — choose a fast cloud provider or local inference engine:")
+	fmt.Fprintln(os.Stderr, "Choose a cloud provider or local engine for vask.")
 	fmt.Fprintln(os.Stderr)
 	for i, p := range presets {
 		tag := "cloud"

@@ -231,7 +231,7 @@
     if (state.sessions.length === 0) {
       const empty = document.createElement("div");
       empty.className = "muted";
-      empty.textContent = "No sessions yet.";
+      empty.textContent = "Choose a workspace to start your first session.";
       el.sessionsList.appendChild(empty);
       return;
     }
@@ -875,7 +875,7 @@
       if (subs.length === 0) {
         const empty = document.createElement("div");
         empty.className = "muted";
-        empty.textContent = "No subagents spawned yet.";
+        empty.textContent = "No subagents in this session.";
         el.drawerBody.appendChild(empty);
       } else {
         for (const sa of subs) {
@@ -1025,7 +1025,7 @@
       const pre = document.createElement("div");
       pre.className = "diff-block";
       if (!res.diff) {
-        pre.textContent = "No workspace changes recorded for this session.";
+        pre.textContent = "No workspace changes in this session.";
       } else {
         for (const line of res.diff.split("\n")) {
           const span = document.createElement("div");

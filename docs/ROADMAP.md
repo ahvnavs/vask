@@ -1,6 +1,6 @@
 # Delivery Roadmap (`vask`)
 
-This roadmap takes **vask** from an initial thin vertical slice (**v0.1**) to a durable multi-agent platform with browser MCP, WSL-to-Windows desktop integration, and a local Web UI (**v0.5**). Every milestone has strict, testable exit criteria.
+This historical roadmap covers v0.1 through v0.5. See the [user guide](https://ahvnavs.github.io/vask/docs.html) for current commands and the [release history](https://github.com/ahvnavs/vask/releases) for later milestones.
 
 ---
 

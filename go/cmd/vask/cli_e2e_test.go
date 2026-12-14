@@ -223,7 +223,7 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		"--socket", sockPath,
 		"--no-autostart",
 		"--provider", "fast",
-		"--model", "gemini-2.5-flash",
+		"--model", "gemini-3.5-flash-lite",
 		"--approval", "auto",
 		"--with-mcp",
 		"--tool-scope", "core_tools_first",
@@ -236,7 +236,7 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 	if !strings.Contains(out, "Created cli_note.txt cleanly.") {
 		t.Fatalf("expected final text in stdout, got %q", out)
 	}
-	if !strings.Contains(errOut, "Waiting for gemini-2.5-flash...") {
+	if !strings.Contains(errOut, "Waiting for gemini-3.5-flash-lite...") {
 		t.Fatalf("expected immediate step.started status in stderr during -p text mode, got %q", errOut)
 	}
 	noteBytes, rerr := os.ReadFile(filepath.Join(wsDir, "cli_note.txt"))
@@ -311,7 +311,7 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		"--socket", sockPath,
 		"--no-autostart",
 		"--provider", "fast",
-		"--model", "gemini-2.5-flash",
+		"--model", "gemini-3.5-flash-lite",
 		"--approval", "ask",
 		"-p", "Create blocked.txt",
 	)
@@ -1083,8 +1083,8 @@ func TestVersionLdflagsAndDoctorConsistency(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux UDS test requires Linux")
 	}
-	const wantVer = "0.6.0"
-	const wantCommit = "v0.6.0-rc1-gdeadbeef"
+	const wantVer = "0.8.3"
+	const wantCommit = "v0.8.3-rc1-gdeadbeef"
 	const wantDate = "2026-12-09T12:00:00Z"
 
 	vaskBin, vaskdBin, runnerBin := buildTestBinariesWithVersion(t, wantVer, wantCommit, wantDate)
@@ -1332,7 +1332,7 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 		provider string
 		model    string
 	}{
-		{"openrouter", "google/gemini-2.5-flash"},
+		{"openrouter", "google/gemini-3.5-flash-lite"},
 		{"gemini", "gemini-3.5-flash-lite"},
 		{"openai", "gpt-4.1-mini"},
 		{"lmstudio", "qwen2.5-7b-instruct"},
@@ -1381,7 +1381,7 @@ func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
 	}))
 	defer mockLLM.Close()
 
-	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-inspector", Version: "0.7.0"}, nil)
+	mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "e2e-inspector", Version: "0.8.3"}, nil)
 	mcp.AddTool(mcpSrv, &mcp.Tool{
 		Name:        "sum_pair",
 		Description: "Add two numbers",

@@ -5,7 +5,7 @@ Thank you for helping improve **vask**! Please read [`AGENTS.md`](AGENTS.md) and
 ## Prerequisites
 
 - **Linux** (with Landlock + `seccomp-bpf`, or WSL2)
-- **Go 1.25+** (`CGO_ENABLED=0` enforced everywhere)
+- **Go 1.26+** (`CGO_ENABLED=0` enforced everywhere)
 - **Rust 1.85+** (`edition = "2024"`, with `rustfmt` and `clippy`)
 - Optional for Windows UI Bridge cross-compilation: `gcc-mingw-w64-x86-64` + `rustup target add x86_64-pc-windows-gnu`
 

@@ -21,45 +21,39 @@
       <stop stop-color="#D9386A"/>
       <stop offset="1" stop-color="#D9386A" stop-opacity=".15"/>
     </linearGradient>
-    <path id="crosshair" d="M-8 0H8M0-8V8" fill="none" stroke="#D4AF7A"/>
   </defs>
 
   <path d="M0 0H1280V640H0Z" fill="#0B0B0E"/>
-  <path d="M0 0H1280V640H0Z" fill="url(#grid)" opacity=".58"/>
+  <path d="M0 0H1280V640H0Z" fill="url(#grid)" opacity=".18"/>
   <path d="M0 0H1280V640H0Z" fill="url(#rose)"/>
   <path d="M0 0H1280V640H0Z" fill="url(#bronze)"/>
-  <rect x="38" y="38" width="1204" height="564" rx="4" fill="none" stroke="#32303C"/>
-  <use href="#crosshair" x="38" y="38"/>
-  <use href="#crosshair" x="1242" y="38"/>
-  <use href="#crosshair" x="38" y="602"/>
-  <use href="#crosshair" x="1242" y="602"/>
+  <rect x="38" y="38" width="1204" height="564" rx="22" fill="none" stroke="#32303C"/>
 
   <g transform="translate(82 98)">
     <rect width="62" height="56" rx="11" fill="#16151C" stroke="#D4AF7A" stroke-opacity=".64"/>
     <path d="m16 18 12 10-12 10m16 0h14" fill="none" stroke="#D4AF7A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="80" y="44" fill="#D4AF7A" font-family="Segoe UI,system-ui,sans-serif" font-size="54" font-weight="650" letter-spacing="-2">vask</text>
-    <text x="211" y="37" fill="#9E9BA4" font-family="Consolas,monospace" font-size="16">v0.8.2</text>
+    <text x="80" y="44" fill="#D4AF7A" font-family="Georgia,serif" font-size="54" font-weight="650" letter-spacing="-2">vask</text>
+    <rect x="216" y="12" width="88" height="36" rx="999" ry="18" fill="#16151C" stroke="#32303C"/>
+    <text x="229" y="37" fill="#9E9BA4" font-family="JetBrains Mono,Consolas,monospace" font-size="16">v0.8.3</text>
 
-    <text y="168" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="77" font-weight="600" letter-spacing="-3">Local-first.</text>
+    <text y="168" fill="#EDEAE6" font-family="Georgia,serif" font-size="77" font-weight="600" letter-spacing="-3">Local-first.</text>
     <text y="244" fill="#D4AF7A" font-family="Georgia,serif" font-size="54" font-style="italic" letter-spacing="-2">Kernel-sandboxed.</text>
     <path d="M0 278H465" stroke="url(#laser)" stroke-width="2"/>
     <text y="324" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="25">An AI coding agent for your terminal,</text>
     <text y="358" fill="#EDEAE6" font-family="Segoe UI,system-ui,sans-serif" font-size="25">browser, and editor.</text>
 
     <g transform="translate(0 407)">
-      <rect width="232" height="38" rx="19" fill="#13382E" stroke="#5EEAD4" stroke-opacity=".36"/>
+      <rect width="232" height="38" rx="999" ry="19" fill="#13382E" stroke="#5EEAD4" stroke-opacity=".36"/>
       <circle cx="19" cy="19" r="4" fill="#5EEAD4"/>
-      <text x="33" y="24" fill="#5EEAD4" font-family="Consolas,monospace" font-size="16" font-weight="700">LANDLOCK + SECCOMP</text>
+      <text x="33" y="24" fill="#5EEAD4" font-family="JetBrains Mono,Consolas,monospace" font-size="16" font-weight="700">LANDLOCK + SECCOMP</text>
     </g>
   </g>
 
-  <g transform="translate(635 100)" font-family="Consolas,monospace">
-    <rect x="7" y="9" width="560" height="448" rx="15" fill="#0B0B0E" opacity=".58"/>
-    <rect width="560" height="448" rx="14" fill="#16151C" stroke="#32303C"/>
-    <rect x="1" y="1" width="558" height="446" rx="13" fill="url(#glass)"/>
-    <path d="M16 1H544M1 54H559M1 396H559" stroke="#D4AF7A" stroke-opacity=".22"/>
-    <use href="#crosshair" x="0" y="0"/>
-    <use href="#crosshair" x="560" y="448"/>
+  <g transform="translate(635 100)" font-family="JetBrains Mono,Consolas,monospace">
+    <rect x="7" y="9" width="560" height="448" rx="22" fill="#0B0B0E" opacity=".58"/>
+    <rect width="560" height="448" rx="22" fill="#16151C" stroke="#32303C"/>
+    <rect x="1" y="1" width="558" height="446" rx="22" fill="url(#glass)"/>
+    <path d="M22 1H538M1 54H559M1 396H559" stroke="#D4AF7A" stroke-opacity=".22"/>
 
     <text x="26" y="34" fill="#D4AF7A" font-size="16">vask / workspace</text>
     <text x="436" y="34" fill="#9E9BA4" font-size="15">vaskd.sock</text>
@@ -68,7 +62,7 @@
     <text x="42" y="93" fill="#EDEAE6" font-size="17">Fix the session state transition.</text>
     <text x="42" y="119" fill="#EDEAE6" font-size="17">Then run the regression test.</text>
 
-    <rect x="23" y="149" width="514" height="179" rx="9" fill="#0B0B0E" stroke="#32303C"/>
+    <rect x="23" y="149" width="514" height="179" rx="12" fill="#0B0B0E" stroke="#32303C"/>
     <circle cx="43" cy="174" r="5" fill="#5EEAD4"/>
     <text x="58" y="179" fill="#EDEAE6" font-size="16">fs_patch · session.go</text>
     <text x="442" y="179" fill="#D4AF7A" font-size="14">TIER 1</text>
@@ -82,7 +76,7 @@
 
     <circle cx="28" cy="423" r="4" fill="#5EEAD4"/>
     <text x="43" y="428" fill="#9E9BA4" font-size="15">landlock</text>
-    <rect x="151" y="411" width="120" height="24" rx="12" fill="#3B0712" stroke="#32303C"/>
+    <rect x="151" y="411" width="120" height="24" rx="999" ry="12" fill="#3B0712" stroke="#32303C"/>
     <text x="165" y="428" fill="#D4AF7A" font-size="14">mode: code</text>
     <text x="461" y="428" fill="#9E9BA4" font-size="15">mcp:2</text>
   </g>

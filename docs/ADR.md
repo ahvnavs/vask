@@ -1,6 +1,6 @@
 # Architecture Decision Records (`vask`)
 
-This document records the locked foundational architecture decisions for **vask** prior to module scaffolding (`go/go.mod` and `runner/Cargo.toml`).
+This document records the locked foundational architecture decisions for **vask** as originally adopted. For current build requirements, see [go.mod](../go/go.mod) and [Cargo.toml](../runner/Cargo.toml).
 
 ---
 

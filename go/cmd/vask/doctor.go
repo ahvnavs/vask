@@ -351,7 +351,7 @@ func collectDoctorReport(ctx context.Context, opts commonOpts, ws string) doctor
 			reason = append(reason, "CPU-only Ollama inference")
 		}
 		report.Hints = append(report.Hints, fmt.Sprintf(
-			"Detected %s; tool calling may be slow or unreliable. Run `vask init` to configure a fast cloud provider (Groq, OpenRouter, Gemini, OpenAI, DeepSeek) or `ollama pull qwen2.5-coder:7b` on GPU.",
+			"Detected %s. Tool calls may be slow or unreliable. Choose a cloud provider with `vask init` or try `ollama pull qwen2.5-coder:7b` on a GPU.",
 			strings.Join(reason, " with "),
 		))
 	}
@@ -518,8 +518,11 @@ func printDoctorReport(r doctorReport) {
 	out := terminalWrapWriter{output: os.Stdout, width: terminalColumns(os.Stdout)}
 	lbl := func(s string) string { return theme.Fg(c, theme.ArchitecturalAsh, s) }
 	val := func(s string) string { return theme.Fg(c, theme.AlabasterSilk, s) }
-	okBadge := theme.Badge(c, theme.VerdigrisMint, theme.SuccessFill, "ok")
-	errBadge := theme.Bold(c, theme.CrimsonRose, "error")
+	okBadge, errBadge := "ok", "error"
+	if c {
+		okBadge = theme.Badge(c, theme.VerdigrisMint, theme.SuccessFill, "( ok )")
+		errBadge = theme.Bold(c, theme.CrimsonRose, "( error )")
+	}
 
 	fmt.Fprintf(out, "%s %s\n", lbl("vask:       "), val(fmt.Sprintf("%s (commit=%s built=%s)", r.Client.Version, r.Client.Commit, r.Client.BuildDate)))
 	if r.Daemon.Running {

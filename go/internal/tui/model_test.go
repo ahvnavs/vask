@@ -456,15 +456,15 @@ func TestModelComposerSubmitCancelDetachAndSlashCommands(t *testing.T) {
 	}
 
 	// Slash command /model updates model override for subsequent turn.submit.
-	m.ta.SetValue("/model gemini/gemini-2.5-flash")
+	m.ta.SetValue("/model gemini/gemini-3.5-flash-lite")
 	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(Model)
 	if cmd != nil {
 		// /model updates local state synchronously without RPC
 		_ = cmd
 	}
-	if m.modelOverride != "gemini:gemini-2.5-flash" {
-		t.Fatalf("expected normalized modelOverride gemini:gemini-2.5-flash, got %q", m.modelOverride)
+	if m.modelOverride != "gemini:gemini-3.5-flash-lite" {
+		t.Fatalf("expected normalized modelOverride gemini:gemini-3.5-flash-lite, got %q", m.modelOverride)
 	}
 
 	// Regular prompt + Enter submits turn via tea.Cmd.
@@ -481,7 +481,7 @@ func TestModelComposerSubmitCancelDetachAndSlashCommands(t *testing.T) {
 		fb.mu.Unlock()
 		t.Fatalf("unexpected submitted turns: %+v", fb.submitted)
 	}
-	if fb.submitted[0].ModelOverride == nil || *fb.submitted[0].ModelOverride != "gemini:gemini-2.5-flash" {
+	if fb.submitted[0].ModelOverride == nil || *fb.submitted[0].ModelOverride != "gemini:gemini-3.5-flash-lite" {
 		fb.mu.Unlock()
 		t.Fatalf("expected modelOverride propagated, got %+v", fb.submitted[0].ModelOverride)
 	}
@@ -1293,7 +1293,7 @@ func TestModelResponsiveLayout(t *testing.T) {
 		&transcriptEntry{Kind: entryTool, Tool: &toolCardState{Tool: "fs_patch", Status: "completed", ArgsSummary: long, DiffPreview: []string{strings.Repeat("+", 230)}}},
 	)
 	command := strings.Repeat("inspect workspace ", 40)
-	for _, size := range []tea.WindowSizeMsg{{Width: 200, Height: 50}, {Width: 48, Height: 18}, {Width: 80, Height: 24}} {
+	for _, size := range []tea.WindowSizeMsg{{Width: 60, Height: 24}, {Width: 160, Height: 40}, {Width: 200, Height: 50}, {Width: 48, Height: 18}, {Width: 80, Height: 24}} {
 		updated, _ := m.Update(size)
 		m = updated.(Model)
 		for _, surface := range []string{"transcript", "help", "sessions", "approval", "autocomplete"} {

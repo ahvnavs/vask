@@ -135,7 +135,7 @@ func (m Model) renderSessionsOverlay() string {
 }
 
 var builtinSlashAutocomplete = []autocompleteItem{
-	{Text: "/help", Desc: "Show keybindings & slash commands"},
+	{Text: "/help", Desc: "Show shortcuts and commands"},
 	{Text: "/sessions", Desc: "Interactive session switcher"},
 	{Text: "/models", Desc: "List available models & profiles"},
 	{Text: "/mode", Desc: "Switch mode (code|plan|architect|ask)"},

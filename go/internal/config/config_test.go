@@ -24,7 +24,7 @@ func TestLoadPrecedenceAndWorkspaceSafety(t *testing.T) {
 
 	userTOML := `
 provider = "fast"
-model = "gemini-2.5-flash"
+model = "gemini-3.5-flash-lite"
 approval_mode = "ask"
 ollama_base_url = "http://127.0.0.1:11434"
 auto_compact_tokens = 16000
@@ -531,7 +531,7 @@ args = ["ok"]
 		wantProv string
 	}{
 		{"groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1", "openai_compat"},
-		{"openrouter", "google/gemini-2.5-flash", "https://openrouter.ai/api/v1", "openai_compat"},
+		{"openrouter", "google/gemini-3.5-flash-lite", "https://openrouter.ai/api/v1", "openai_compat"},
 		{"gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com", "gemini"},
 		{"openai", "gpt-4.1-mini", "https://api.openai.com/v1", "openai_compat"},
 		{"lmstudio", "qwen2.5-7b-instruct", "http://127.0.0.1:1234/v1", "openai_compat"},
