@@ -1170,4 +1170,94 @@ mod tests {
             .unwrap();
         assert_eq!(bad_type.result.unwrap()["isError"], true);
     }
+
+    fn server_with_notepad_at(bounds: Rect) -> McpBridgeServer<MockBackend> {
+        let mut backend = MockBackend::sample();
+        backend.windows[0].bounds = bounds;
+        let mut srv = McpBridgeServer::new(backend, ProcessPolicy::default());
+        srv.handle_raw_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
+        srv
+    }
+
+    fn call(srv: &mut McpBridgeServer<MockBackend>, name: &str, args: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        srv.handle_raw_line(&req.to_string())
+            .unwrap()
+            .result
+            .unwrap()
+    }
+
+    #[test]
+    fn window_relative_clicks_map_to_negative_virtual_screen_coordinates() {
+        // A monitor left of and above the primary one.
+        let mut srv = server_with_notepad_at(Rect {
+            x: -1920,
+            y: -200,
+            width: 800,
+            height: 600,
+        });
+        for (x, y) in [(0, 0), (799, 599)] {
+            let res = call(
+                &mut srv,
+                "win_click",
+                json!({"hwnd": "0x1001", "x": x, "y": y}),
+            );
+            assert_eq!(res["isError"], false, "({x}, {y})");
+        }
+        assert_eq!(
+            *srv.backend.clicks.borrow(),
+            ["0x1001:(-1920,-200)", "0x1001:(-1121,399)"]
+        );
+    }
+
+    #[test]
+    fn out_of_bounds_clicks_are_rejected_not_clamped() {
+        let mut srv = server_with_notepad_at(Rect {
+            x: -400,
+            y: -300,
+            width: 800,
+            height: 600,
+        });
+        for (x, y) in [(-1, 0), (0, -1), (800, 0), (0, 600), (i64::MAX, 0)] {
+            let res = call(
+                &mut srv,
+                "win_click",
+                json!({"hwnd": "0x1001", "x": x, "y": y}),
+            );
+            assert_eq!(res["isError"], true, "({x}, {y})");
+        }
+        assert!(srv.backend.clicks.borrow().is_empty());
+    }
+
+    #[test]
+    fn element_center_is_checked_against_window_edges() {
+        // The mock "Save" button (el_0) is centered at (160, 145).
+        for (x, y, allowed) in [
+            (160, 145, true),  // on the left/top edge
+            (61, 96, true),    // last pixel inside right/bottom
+            (161, 145, false), // left of the window
+            (160, 146, false), // above the window
+            (60, 96, false),   // on the exclusive right edge
+            (61, 95, false),   // on the exclusive bottom edge
+        ] {
+            let mut srv = server_with_notepad_at(Rect {
+                x,
+                y,
+                width: 100,
+                height: 50,
+            });
+            call(&mut srv, "win_inspect_tree", json!({"hwnd": "0x1001"}));
+            let res = call(
+                &mut srv,
+                "win_click",
+                json!({"hwnd": "0x1001", "elementId": "el_0"}),
+            );
+            assert_eq!(res["isError"], !allowed, "window at ({x}, {y})");
+        }
+    }
 }
