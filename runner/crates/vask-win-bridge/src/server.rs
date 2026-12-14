@@ -1223,7 +1223,16 @@ mod tests {
             width: 800,
             height: 600,
         });
-        for (x, y) in [(-1, 0), (0, -1), (800, 0), (0, 600), (i64::MAX, 0)] {
+        for (x, y) in [
+            (-1, 0),
+            (0, -1),
+            (800, 0),
+            (0, 600),
+            (i64::MAX, 0),
+            (0, i64::MAX),
+            (i64::MIN, 0),
+            (0, i64::MIN),
+        ] {
             let res = call(
                 &mut srv,
                 "win_click",
@@ -1251,13 +1260,20 @@ mod tests {
                 width: 100,
                 height: 50,
             });
-            call(&mut srv, "win_inspect_tree", json!({"hwnd": "0x1001"}));
+            let tree = call(&mut srv, "win_inspect_tree", json!({"hwnd": "0x1001"}));
+            assert_eq!(tree["isError"], false, "window at ({x}, {y})");
             let res = call(
                 &mut srv,
                 "win_click",
                 json!({"hwnd": "0x1001", "elementId": "el_0"}),
             );
             assert_eq!(res["isError"], !allowed, "window at ({x}, {y})");
+            let clicks = srv.backend.clicks.borrow();
+            if allowed {
+                assert_eq!(*clicks, ["0x1001:el_0"]);
+            } else {
+                assert!(clicks.is_empty(), "unexpected click at ({x}, {y})");
+            }
         }
     }
 }
