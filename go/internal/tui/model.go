@@ -229,7 +229,7 @@ func NewModel(opts Options) Model {
 	ta.Placeholder = "Describe a task or paste a spec · /help"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
-	ta.SetHeight(3)
+	ta.SetHeight(1)
 	ta.KeyMap.InsertNewline.SetKeys("shift+enter", "alt+enter", "ctrl+j")
 	ta.SetStyles(composerStyles())
 	ta.Focus()
@@ -1449,8 +1449,8 @@ func (m *Model) isTurnActive() bool {
 
 func (m *Model) desiredComposerTAHeight() int {
 	lines := m.ta.LineCount()
-	if lines < 3 {
-		return 3
+	if lines < 1 {
+		return 1
 	}
 	if lines > 6 {
 		return 6

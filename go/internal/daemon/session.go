@@ -1988,13 +1988,17 @@ func (a *sessionActor) executeRunnerTool(
 		stderrStr := stderrBuf.String()
 		outMu.Unlock()
 
+		const maxExecHistoryOutputBytes = 6 * 1024
+		stdoutStr, outTrunc := truncateHeadTail(stdoutStr, maxExecHistoryOutputBytes)
+		stderrStr, errTrunc := truncateHeadTail(stderrStr, maxExecHistoryOutputBytes)
+
 		execOK := res.ExitCode != nil && *res.ExitCode == 0 && !res.TimedOut && !res.Cancelled
 		payload := map[string]any{
 			"exitCode":        res.ExitCode,
 			"signal":          res.Signal,
 			"timedOut":        res.TimedOut,
 			"cancelled":       res.Cancelled,
-			"outputTruncated": res.OutputTruncated,
+			"outputTruncated": res.OutputTruncated || outTrunc || errTrunc,
 			"durationMs":      res.DurationMs,
 			"stdout":          stdoutStr,
 			"stderr":          stderrStr,
@@ -2245,4 +2249,26 @@ func compactInTurnMessages(messages []llm.Message, maxTokens int64) ([]llm.Messa
 		}
 	}
 	return out, changed
+}
+
+// truncateHeadTail caps s to at most maxBytes by keeping equal head and tail
+// slices with an explicit omitted byte/line marker in the middle.
+func truncateHeadTail(s string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s, false
+	}
+	half := maxBytes / 2
+	head := s[:half]
+	tail := s[len(s)-half:]
+	for len(head) > 0 && (head[len(head)-1]&0xC0) == 0x80 {
+		head = head[:len(head)-1]
+	}
+	for len(tail) > 0 && (tail[0]&0xC0) == 0x80 {
+		tail = tail[1:]
+	}
+	omitted := s[len(head) : len(s)-len(tail)]
+	omittedBytes := len(omitted)
+	omittedLines := strings.Count(omitted, "\n")
+	marker := fmt.Sprintf("\n... [omitted %d bytes / %d lines] ...\n", omittedBytes, omittedLines)
+	return head + marker + tail, true
 }

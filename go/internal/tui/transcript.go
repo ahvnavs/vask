@@ -802,39 +802,114 @@ func (t *transcript) renderFrom(theme Theme, width int, showReasoning bool, star
 var inlineCode = regexp.MustCompile("`[^`\n]+`")
 
 func renderAssistantText(theme Theme, text string, width int) string {
-	lines := strings.Split(text, "\n")
+	rawLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var out []string
 	var fence byte
-	var count int
-	for i, line := range lines {
+	var fenceCount int
+	var fenceLang string
+	var codeLines []string
+
+	flushCodeBlock := func() {
+		if len(codeLines) == 0 && fenceLang == "" {
+			return
+		}
+		innerW := max(16, min(width, 106)-4)
+		var content []string
+		if fenceLang != "" {
+			content = append(content, theme.ToolHeader.Render(fenceLang))
+		}
+		for _, cl := range codeLines {
+			content = append(content, theme.AssistantText.Render(ansi.Hardwrap(strings.ReplaceAll(cl, "\t", "    "), innerW, true)))
+		}
+		box := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#2D2A26")).
+			Padding(0, 1).
+			Width(min(width, 108)).
+			Render(strings.Join(content, "\n"))
+		out = append(out, box)
+		codeLines = nil
+		fenceLang = ""
+	}
+
+	for _, line := range rawLines {
 		trimmed := strings.TrimLeft(line, " ")
 		if len(line)-len(trimmed) <= 3 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			run := len(trimmed) - len(strings.TrimLeft(trimmed, string(trimmed[0])))
 			switch {
-			case count == 0 && run >= 3 && (trimmed[0] == '~' || !strings.ContainsRune(trimmed[run:], '`')):
-				fence, count = trimmed[0], run
-				lines[i] = theme.ReasoningText.Render(ansi.Hardwrap(line, width, true))
+			case fenceCount == 0 && run >= 3 && (trimmed[0] == '~' || !strings.ContainsRune(trimmed[run:], '`')):
+				fence, fenceCount = trimmed[0], run
+				fenceLang = strings.TrimSpace(trimmed[run:])
 				continue
-			case trimmed[0] == fence && run >= count && strings.TrimSpace(trimmed[run:]) == "":
-				count = 0
-				lines[i] = theme.ReasoningText.Render(ansi.Hardwrap(line, width, true))
+			case trimmed[0] == fence && run >= fenceCount && strings.TrimSpace(trimmed[run:]) == "":
+				fenceCount = 0
+				flushCodeBlock()
 				continue
 			}
 		}
-		if count > 0 {
-			lines[i] = theme.AssistantText.Render(ansi.Hardwrap(strings.ReplaceAll(line, "\t", "    "), width, true))
+		if fenceCount > 0 {
+			codeLines = append(codeLines, line)
 			continue
 		}
-		var prose strings.Builder
-		offset := 0
-		for _, match := range inlineCode.FindAllStringIndex(line, -1) {
-			prose.WriteString(theme.AssistantText.Render(line[offset:match[0]]))
-			prose.WriteString(theme.InlineCode.Render(line[match[0]:match[1]]))
-			offset = match[1]
+
+		// Headings (#, ##, ###, ...)
+		if strings.HasPrefix(trimmed, "#") {
+			hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
+			if hashes >= 1 && hashes <= 6 && len(trimmed) > hashes && trimmed[hashes] == ' ' {
+				headingText := strings.TrimSpace(trimmed[hashes+1:])
+				out = append(out, ansi.Wrap(theme.ToolHeader.Bold(true).Render(headingText), min(width, 110), ""))
+				continue
+			}
 		}
-		prose.WriteString(theme.AssistantText.Render(line[offset:]))
-		lines[i] = ansi.Wrap(prose.String(), min(width, 110), "")
+
+		// Bullet lists (- or * )
+		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+			indent := strings.Repeat(" ", len(line)-len(trimmed))
+			body := renderInlineMarkdown(theme, trimmed[2:])
+			out = append(out, ansi.Wrap(theme.AssistantText.Render(indent+"• ")+body, min(width, 110), ""))
+			continue
+		}
+
+		out = append(out, ansi.Wrap(renderInlineMarkdown(theme, line), min(width, 110), ""))
 	}
-	return strings.Join(lines, "\n")
+	if fenceCount > 0 {
+		flushCodeBlock()
+	}
+	return strings.Join(out, "\n")
+}
+
+func renderInlineMarkdown(theme Theme, line string) string {
+	var b strings.Builder
+	i := 0
+	n := len(line)
+	for i < n {
+		if line[i] == '`' {
+			if end := strings.IndexByte(line[i+1:], '`'); end >= 0 {
+				code := line[i+1 : i+1+end]
+				b.WriteString(theme.InlineCode.Render(code))
+				i = i + 1 + end + 1
+				continue
+			}
+		}
+		if i+1 < n && line[i] == '*' && line[i+1] == '*' {
+			if end := strings.Index(line[i+2:], "**"); end >= 0 {
+				bold := line[i+2 : i+2+end]
+				b.WriteString(theme.AssistantText.Bold(true).Render(bold))
+				i = i + 2 + end + 2
+				continue
+			}
+		}
+		next := n
+		if idx := strings.IndexByte(line[i+1:], '`'); idx >= 0 && i+1+idx < next {
+			next = i + 1 + idx
+		}
+		if idx := strings.Index(line[i+1:], "**"); idx >= 0 && i+1+idx < next {
+			next = i + 1 + idx
+		}
+		b.WriteString(theme.AssistantText.Render(line[i:next]))
+		i = next
+	}
+	return b.String()
 }
 
 func renderUnifiedDiffCard(theme Theme, e *transcriptEntry, width int) string {
@@ -918,7 +993,7 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 		}
 	}
 
-	if out := strings.TrimRight(terminalText(tc.Output.String()), "\n"); out != "" {
+	if out := normalizeAndClampToolOutput(terminalText(tc.Output.String()), 14); out != "" {
 		lines = append(lines, theme.ToolOutput.Render(out))
 		if tc.OutputTrimmed {
 			lines = append(lines, theme.SystemNotice.Render("... (output truncated in view)"))
@@ -939,6 +1014,31 @@ func renderToolCard(theme Theme, tc *toolCardState, width int) string {
 	}
 
 	return renderToolTranscript(theme, width, lines)
+}
+
+func normalizeAndClampToolOutput(raw string, maxLines int) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	norm = strings.ReplaceAll(norm, "\r", "\n")
+	norm = strings.TrimRight(norm, "\n")
+	if norm == "" {
+		return ""
+	}
+	rawLines := strings.Split(norm, "\n")
+	compact := make([]string, 0, len(rawLines))
+	prevBlank := false
+	for _, l := range rawLines {
+		isBlank := strings.TrimSpace(l) == ""
+		if isBlank && prevBlank {
+			continue
+		}
+		compact = append(compact, l)
+		prevBlank = isBlank
+	}
+	if maxLines > 0 && len(compact) > maxLines {
+		omitted := len(compact) - maxLines
+		compact = append(compact[:maxLines], fmt.Sprintf("… %d lines omitted", omitted))
+	}
+	return strings.Join(compact, "\n")
 }
 
 func renderToolTranscript(theme Theme, width int, lines []string) string {

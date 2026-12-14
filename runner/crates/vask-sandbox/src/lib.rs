@@ -75,6 +75,7 @@ pub struct ExecSandboxConfig {
     pub allow_git_write: bool,
     pub allow_degraded_sandbox: bool,
     pub requested_env: BTreeMap<String, String>,
+    pub allow_read_paths: Vec<PathBuf>,
 }
 
 /// Failure when preparing a sandbox before `fork()`.
@@ -295,6 +296,7 @@ pub fn prepare_sandbox(
                         &config.scratch_dir,
                         config.profile,
                         config.network_mode,
+                        &config.allow_read_paths,
                     )
                     .map_err(SandboxPrepareError::Setup)?,
                 )
@@ -396,6 +398,57 @@ pub fn build_sanitized_env(
     let scratch_str = scratch_dir.to_string_lossy().into_owned();
     env.insert("HOME".to_string(), scratch_str.clone());
     env.insert("TMPDIR".to_string(), scratch_str);
+    env.insert(
+        "GOCACHE".to_string(),
+        scratch_dir.join("gocache").to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "GOTMPDIR".to_string(),
+        scratch_dir.join("gotmp").to_string_lossy().into_owned(),
+    );
+
+    // Preserve safe toolchain environment variables from the host so offline
+    // `go test` / `cargo check` can locate read-only toolchains and caches
+    // even though `HOME` is isolated to `scratch_dir`.
+    for key in [
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "GOPATH",
+        "GOMODCACHE",
+        "GOTOOLCHAIN",
+        "GOROOT",
+    ] {
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+            && !val.contains('\0')
+        {
+            env.insert(key.to_string(), val);
+        }
+    }
+
+    if let Some(real_home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if !env.contains_key("CARGO_HOME") {
+            let p = real_home.join(".cargo");
+            if p.is_dir() {
+                env.insert("CARGO_HOME".to_string(), p.to_string_lossy().into_owned());
+            }
+        }
+        if !env.contains_key("RUSTUP_HOME") {
+            let p = real_home.join(".rustup");
+            if p.is_dir() {
+                env.insert("RUSTUP_HOME".to_string(), p.to_string_lossy().into_owned());
+            }
+        }
+        if !env.contains_key("GOMODCACHE") {
+            let p = env
+                .get("GOPATH")
+                .map(|g| PathBuf::from(g).join("pkg/mod"))
+                .unwrap_or_else(|| real_home.join("go/pkg/mod"));
+            if p.is_dir() {
+                env.insert("GOMODCACHE".to_string(), p.to_string_lossy().into_owned());
+            }
+        }
+    }
 
     for (k, v) in requested_env {
         if is_allowed_child_env_key(k) && !v.contains('\0') {
@@ -434,6 +487,12 @@ fn is_allowed_child_env_key(key: &str) -> bool {
             | "RUST_LOG"
             | "CARGO_TERM_COLOR"
             | "CARGO_INCREMENTAL"
+            | "CARGO_HOME"
+            | "RUSTUP_HOME"
+            | "GOPATH"
+            | "GOMODCACHE"
+            | "GOTOOLCHAIN"
+            | "GOROOT"
             | "MAKEFLAGS"
     )
 }
@@ -475,12 +534,82 @@ fn statvfs_preserved_mount_flags(path: &Path) -> libc::c_ulong {
 }
 
 #[cfg(target_os = "linux")]
+fn is_sensitive_read_path(path: &Path, real_home: Option<&Path>) -> bool {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(home) = real_home {
+        let canon_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        if canon == canon_home {
+            return true;
+        }
+        for sensitive in [".ssh", ".aws", ".gnupg", ".config/vask"] {
+            let s_path = canon_home.join(sensitive);
+            if canon == s_path || canon.starts_with(&s_path) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn collect_toolchain_ro_paths(allow_read_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let real_home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+
+    // System Go installation
+    paths.push(PathBuf::from("/usr/local/go"));
+
+    // Environment-configured toolchain roots
+    for var in ["CARGO_HOME", "RUSTUP_HOME", "GOMODCACHE", "GOROOT"] {
+        if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            paths.push(PathBuf::from(val));
+        }
+    }
+    if let Some(gopath) = std::env::var_os("GOPATH").filter(|v| !v.is_empty()) {
+        let gp = PathBuf::from(gopath);
+        paths.push(gp.join("pkg/mod"));
+        paths.push(gp.join("bin"));
+    }
+
+    // Standard $HOME toolchain & package cache subdirectories (never $HOME itself)
+    if let Some(home) = real_home.as_ref() {
+        for rel in [
+            ".cargo",
+            ".rustup",
+            "go/pkg/mod",
+            "go/bin",
+            ".cache/go-build",
+            ".local/bin",
+            ".nvm",
+            ".volta",
+            ".pyenv",
+            ".asdf",
+            ".local/share/mise",
+        ] {
+            paths.push(home.join(rel));
+        }
+    }
+
+    for extra in allow_read_paths {
+        paths.push(extra.clone());
+    }
+
+    paths
+        .into_iter()
+        .filter(|p| !is_sensitive_read_path(p, real_home.as_deref()))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
 fn build_landlock_ruleset_fd(
     kernel_abi: i32,
     workspace_root: &Path,
     scratch_dir: &Path,
     profile: ExecSandboxProfile,
     network_mode: ExecNetworkMode,
+    allow_read_paths: &[PathBuf],
 ) -> Result<OwnedFd, String> {
     use landlock::{
         Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
@@ -531,6 +660,11 @@ fn build_landlock_ruleset_fd(
             access_file_ro,
             &mut seen,
         )?;
+    }
+
+    for tc_path in collect_toolchain_ro_paths(allow_read_paths) {
+        created =
+            add_path_rule_if_exists(created, &tc_path, access_dir_ro, access_file_ro, &mut seen)?;
     }
 
     if network_mode != ExecNetworkMode::Deny {

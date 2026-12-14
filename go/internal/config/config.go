@@ -45,6 +45,11 @@ type ProfileConfig struct {
 	modelDefined bool
 }
 
+// SandboxConfig holds optional sandbox configuration from vask.toml.
+type SandboxConfig struct {
+	AllowReadPaths []string `toml:"allow_read_paths"`
+}
+
 // Config holds merged configuration from built-in defaults, ~/.config/vask/vask.toml,
 // workspace .vask.toml, environment variables, and CLI flags.
 type Config struct {
@@ -67,11 +72,47 @@ type Config struct {
 	MCPWarnings       []string
 	Hooks             HooksConfig
 	HookWarnings      []string
+	Sandbox           SandboxConfig
 
 	ExplicitProvider bool
 	ExplicitModel    bool
 	ExplicitMode     bool
 	ExplicitApproval bool
+}
+
+// SanitizeAllowReadPaths filters out sensitive directories (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/vask, or $HOME itself).
+func SanitizeAllowReadPaths(paths []string) []string {
+	home, _ := os.UserHomeDir()
+	home = filepath.Clean(home)
+	var out []string
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "~/") && home != "" {
+			p = filepath.Join(home, p[2:])
+		}
+		clean := filepath.Clean(p)
+		if home != "" {
+			if clean == home {
+				continue
+			}
+			blocked := false
+			for _, sens := range []string{".ssh", ".aws", ".gnupg", filepath.Join(".config", "vask")} {
+				sp := filepath.Join(home, sens)
+				if clean == sp || strings.HasPrefix(clean, sp+string(filepath.Separator)) {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				continue
+			}
+		}
+		out = append(out, clean)
+	}
+	return out
 }
 
 // CLIOverrides captures explicit CLI flags that take highest precedence.
@@ -192,6 +233,7 @@ type rawTOMLConfig struct {
 	WebAddr                    string                   `toml:"web_addr"`
 	WebAllowRemote             bool                     `toml:"web_allow_remote"`
 	Profiles                   map[string]ProfileConfig `toml:"profiles"`
+	Sandbox                    SandboxConfig            `toml:"sandbox"`
 	MCPServers                 []rawMCPServerConfig     `toml:"mcp_servers"`
 	MCP                        rawMCPBlock              `toml:"mcp"`
 	Hooks                      rawHooksBlock            `toml:"hooks"`
@@ -608,6 +650,10 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 		if err := addMCP(k, raw.MCP.Servers[k]); err != nil {
 			return err
 		}
+	}
+
+	if len(raw.Sandbox.AllowReadPaths) > 0 {
+		cfg.Sandbox.AllowReadPaths = append(cfg.Sandbox.AllowReadPaths, SanitizeAllowReadPaths(raw.Sandbox.AllowReadPaths)...)
 	}
 
 	rawHooks := make([]rawPostPatchHook, 0, len(raw.Hooks.PostPatch)+len(raw.PostPatch))

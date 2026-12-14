@@ -221,6 +221,7 @@ pub fn start_exec_run<'scope, 'env, W: Write + Send + 'env>(
         allow_git_write: params.allow_git_write,
         allow_degraded_sandbox,
         requested_env: params.env.clone(),
+        allow_read_paths: Vec::new(),
     };
 
     let prepared = prepare_sandbox(&sandbox_cfg, probe).map_err(|err| match err {
