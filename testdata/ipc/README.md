@@ -6,6 +6,7 @@ This directory is the **cross-language contract test suite** shared by Go (`go/i
 
 | File | Link | Covers |
 | :--- | :--- | :--- |
+| `client/lifecycle.ndjson` | Daemon -> Client | Subagent approvals and terminal states, schedule triggers and status, file restoration |
 | `initialize_client.request.json` | Client -> Daemon | `initialize` handshake request (`1.0`) |
 | `initialize_client.response.json` | Daemon -> Client | `initialize` result (`vaultMode`, v0.1 `providers`) |
 | `initialize_runner.request.json` | Daemon -> Runner | `initialize` handshake with `allowDegradedSandbox` |

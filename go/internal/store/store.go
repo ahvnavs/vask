@@ -1523,6 +1523,11 @@ func (s *Store) ListTurnFileSnapshotsForTurns(ctx context.Context, sessionID str
 
 // MarkTurnFileSnapshotsRewound marks snapshots for the given turnIDs as rewound without deleting audit rows.
 func (s *Store) MarkTurnFileSnapshotsRewound(ctx context.Context, sessionID string, turnIDs []string) error {
+	return s.MarkSnapshotsRewound(ctx, sessionID, turnIDs, "")
+}
+
+// MarkSnapshotsRewound retains all other paths when restoring a single file.
+func (s *Store) MarkSnapshotsRewound(ctx context.Context, sessionID string, turnIDs []string, file string) error {
 	if len(turnIDs) == 0 {
 		return nil
 	}
@@ -1536,7 +1541,11 @@ func (s *Store) MarkTurnFileSnapshotsRewound(ctx context.Context, sessionID stri
 	query := fmt.Sprintf(`
 		UPDATE turn_file_snapshots
 		SET rewound = 1
-		WHERE session_id = ? AND rewound = 0 AND turn_id IN (%s)`, strings.Join(placeholders, ","))
+ WHERE session_id = ? AND rewound = 0 AND turn_id IN (%s)`, strings.Join(placeholders, ","))
+	if file != "" {
+		query += " AND path = ?"
+		args = append(args, file)
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writerDB.ExecContext(ctx, query, args...)

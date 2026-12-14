@@ -267,14 +267,32 @@ agents_md_max_bytes = 160
 		t.Fatalf("expected created.txt untouched after conflict rejection: %v", statErr)
 	}
 
-	// 6. Rewind with force=true restores existing.txt, deletes created.txt, and emits durable session.rewound.
+	// A scoped rewind leaves unrelated files and the active turn intact.
+	for _, file := range []string{"", "../existing.txt", "/tmp/outside", "a/../existing.txt", ".git/config", "missing.txt", "existing.txt"} {
+		if err := c.callErr("session.rewind_file", ipc.SessionRewindParams{SessionID: sessRes.SessionID, File: file}, &ipc.SessionRewindResult{}); err == nil {
+			t.Fatalf("unexpected success for %q", file)
+		}
+	}
+	var scoped ipc.SessionRewindResult
+	c.call(t, "session.rewind_file", ipc.SessionRewindParams{SessionID: sessRes.SessionID, File: "created.txt"}, &scoped)
+	if scoped.RewoundTurns != 0 || len(scoped.DeletedFiles) != 1 {
+		t.Fatalf("bad scoped result: %+v", scoped)
+	}
+	if data, _ := os.ReadFile(filepath.Join(wsDir, "existing.txt")); string(data) != "external edit\n" {
+		t.Fatal("unrelated file changed")
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "created.txt")); !os.IsNotExist(err) {
+		t.Fatal("scoped file not removed")
+	}
+	// Full rewind still handles the remaining snapshot.
+
 	var rewindRes ipc.SessionRewindResult
 	c.call(t, "session.rewind", ipc.SessionRewindParams{
 		SessionID: sessRes.SessionID,
 		Turns:     1,
 		Force:     true,
 	}, &rewindRes)
-	if rewindRes.RewoundTurns != 1 || len(rewindRes.RestoredFiles) != 1 || len(rewindRes.DeletedFiles) != 1 {
+	if rewindRes.RewoundTurns != 1 || len(rewindRes.RestoredFiles) != 1 || len(rewindRes.DeletedFiles) != 0 {
 		t.Fatalf("unexpected rewind result: %+v", rewindRes)
 	}
 	restoredBytes, err := os.ReadFile(filepath.Join(wsDir, "existing.txt"))

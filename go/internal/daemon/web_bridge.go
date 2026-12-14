@@ -21,7 +21,7 @@ func (d *Daemon) Status(_ context.Context) web.StatusInfo {
 		LandlockABI:      ipc.ProbeLandlockABI(),
 		DefaultWorkspace: d.defaultWorkspace,
 		Capabilities: ipc.DaemonCapabilities{
-			Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini)},
+			Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini), string(llm.ProviderAnthropic)},
 			MCP:       true,
 			ACP:       false,
 		},

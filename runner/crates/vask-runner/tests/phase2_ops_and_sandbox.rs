@@ -739,6 +739,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: ".".to_string(),
                     depth: None,
                     max_entries: None,
@@ -753,6 +754,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: ".".to_string(),
                     depth: Some(10),
                     max_entries: None,
@@ -767,6 +769,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: ".".to_string(),
                     depth: Some(2),
                     max_entries: Some(1),
@@ -781,6 +784,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: "../outside".to_string(),
                     depth: None,
                     max_entries: None,
@@ -795,6 +799,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: "escape_dir".to_string(),
                     depth: None,
                     max_entries: None,
@@ -809,6 +814,7 @@ fn fs_list_containment_symlink_escape_git_omission_and_depth_bounds() {
             "fs.list",
             Some(
                 serde_json::to_value(FsListParams {
+                    respect_vaskignore: None,
                     path: "top.txt".to_string(),
                     depth: None,
                     max_entries: None,
@@ -1179,4 +1185,58 @@ fn runner_help_and_non_unicode_arguments() {
         .unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("non-UTF-8"));
+}
+
+#[test]
+fn vaskignore_search_and_list_share_rules_and_reject_unsafe_files() {
+    let tw = TempWorkspace::new("ignore");
+    fs::create_dir(tw.ws.join("nested")).unwrap();
+    for path in [
+        "root.txt",
+        "nested/root.txt",
+        "nested/safe.log",
+        "nested/hide.log",
+        "nested/other.rs",
+    ] {
+        fs::write(tw.ws.join(path), "needle").unwrap();
+    }
+    symlink("nested/hide.log", tw.ws.join("alias")).unwrap();
+    let ignore = tw.ws.join(".vaskignore");
+    fs::write(
+        &ignore,
+        "# test\n/root.txt\n**/*.log\n!nested/safe.log\n*.rs\n",
+    )
+    .unwrap();
+    let run = || {
+        run_session(vec![init_frame(1,&tw.ws),
+ Frame::request(RpcId::Int(2),"fs.search",Some(serde_json::json!({"query":"needle","mode":"literal","caseSensitive":true,"maxResults":50,"includeHidden":true}))).unwrap(),
+ Frame::request(RpcId::Int(3),"fs.list",Some(serde_json::json!({"path":".","respectVaskignore":true}))).unwrap()])
+    };
+    let frames = run();
+    let search: FsSearchResult = serde_json::from_value(frames[1].result.clone().unwrap()).unwrap();
+    assert_eq!(
+        search
+            .matches
+            .iter()
+            .map(|m| m.path.as_str())
+            .collect::<Vec<_>>(),
+        ["nested/root.txt", "nested/safe.log"]
+    );
+    let list: FsListResult = serde_json::from_value(frames[2].result.clone().unwrap()).unwrap();
+    assert_eq!(list.entries.len(), 3);
+    assert_eq!(list.ignore_digest.unwrap().len(), 64);
+    fs::write(&ignore, "nested/\n").unwrap();
+    assert_eq!(
+        run()[1].result.as_ref().unwrap()["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(&ignore, vec![b'x'; 65537]).unwrap();
+    assert!(run()[1].error.is_some());
+    fs::remove_file(&ignore).unwrap();
+    symlink(tw.outside.join("file"), ignore).unwrap();
+    let frames = run();
+    assert!(frames[1].error.is_some() && frames[2].error.is_some());
 }

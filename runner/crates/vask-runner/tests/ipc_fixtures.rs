@@ -336,3 +336,37 @@ fn duplicate_initialize_and_relative_workspace_rejected() {
     assert_eq!(k2, FrameKind::ErrorResponse);
     assert_eq!(f2.error.unwrap().code, CODE_INVALID_REQUEST);
 }
+
+#[test]
+fn client_lifecycle_notifications_round_trip() {
+    #[derive(serde::Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Event {
+        session_id: String,
+        seq: u64,
+        ts_unix_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+        #[serde(rename = "type")]
+        kind: String,
+        payload: serde_json::Map<String, Value>,
+    }
+    let raw = fs::read_to_string(testdata_dir().join("client/lifecycle.ndjson")).unwrap();
+    let mut types = std::collections::BTreeSet::new();
+    for line in raw.lines() {
+        let (frame, kind) = decode_frame_bytes(line.as_bytes()).unwrap();
+        assert_eq!(kind, FrameKind::Notification);
+        assert_eq!(frame.method.as_deref(), Some("event.emitted"));
+        let event: Event = serde_json::from_value(frame.params.unwrap()).unwrap();
+        assert!(types.insert(event.kind.clone()));
+        assert!(!event.payload.is_empty() && event.seq > 0);
+        let rebuilt =
+            Frame::notification("event.emitted", Some(serde_json::to_value(event).unwrap()))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(rebuilt).unwrap(),
+            serde_json::from_str::<Value>(line).unwrap()
+        );
+    }
+    assert_eq!(types.len(), 9);
+}

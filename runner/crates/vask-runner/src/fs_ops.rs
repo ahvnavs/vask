@@ -156,10 +156,77 @@ pub fn handle_fs_read(
     })
 }
 
+struct WorkspaceIgnore {
+    rules: ignore::gitignore::Gitignore,
+    digest: String,
+}
+
+impl WorkspaceIgnore {
+    fn load(root: &WorkspaceRoot) -> Result<Self, RpcError> {
+        let invalid = || {
+            RpcError::new(
+                CODE_INVALID_PARAMS,
+                "invalid, unreadable or oversized .vaskignore",
+            )
+        };
+        let dir = root.open_dir_beneath(Path::new("."), ".")?;
+        // SAFETY: dir is live and the fixed filename is NUL-terminated. Never follow
+        // a symlink or block waiting on a workspace-supplied pipe.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c".vaskignore".as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        let mut data = String::new();
+        if fd < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::NotFound {
+                return Err(invalid());
+            }
+        } else {
+            // SAFETY: openat returned a fresh descriptor, transferred once to File.
+            let file = unsafe { File::from_raw_fd(fd) };
+            if !file.metadata().map_err(|_| invalid())?.is_file() {
+                return Err(invalid());
+            }
+            file.take(65537)
+                .read_to_string(&mut data)
+                .map_err(|_| invalid())?;
+            if data.len() > 65536 || data.contains(char::from(0)) {
+                return Err(invalid());
+            }
+        }
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(root.path());
+        for (i, line) in data.lines().enumerate() {
+            if i >= 2048 || line.len() > 4096 {
+                return Err(invalid());
+            }
+            builder.add_line(None, line).map_err(|_| invalid())?;
+        }
+        Ok(Self {
+            rules: builder.build().map_err(|_| invalid())?,
+            digest: sha256_hex(data.as_bytes()),
+        })
+    }
+    fn excludes(&self, path: &Path, is_dir: bool) -> bool {
+        path == Path::new(".vaskignore")
+            || self
+                .rules
+                .matched_path_or_any_parents(path, is_dir)
+                .is_ignore()
+    }
+}
+
 pub fn handle_fs_list(
     root: &WorkspaceRoot,
     params: FsListParams,
 ) -> Result<FsListResult, RpcError> {
+    let ignore = if params.respect_vaskignore.unwrap_or(false) {
+        Some(WorkspaceIgnore::load(root)?)
+    } else {
+        None
+    };
     let max_depth = match params.depth {
         Some(0) => {
             return Err(RpcError::new(
@@ -193,6 +260,7 @@ pub fn handle_fs_list(
 
     if crate::path_guard::is_git_rel_path(&resolved.rel) {
         return Ok(FsListResult {
+            ignore_digest: ignore.map(|i| i.digest),
             path: resolved.rel_display,
             entries: Vec::new(),
             truncated: false,
@@ -231,6 +299,12 @@ pub fn handle_fs_list(
 
             let file_type = sym_st.st_mode & libc::S_IFMT;
             let entry_rel = dir_rel.join(&name);
+            if let Some(rules) = &ignore
+                && (file_type == libc::S_IFLNK
+                    || rules.excludes(&entry_rel, file_type == libc::S_IFDIR))
+            {
+                continue;
+            }
             let entry_rel_slash = path_to_slash(&entry_rel);
 
             let (is_real_dir, kind, size) = if file_type == libc::S_IFLNK {
@@ -272,6 +346,7 @@ pub fn handle_fs_list(
 
             if entries.len() >= max_entries {
                 return Ok(FsListResult {
+                    ignore_digest: ignore.map(|i| i.digest),
                     path: resolved.rel_display,
                     entries,
                     truncated: true,
@@ -296,6 +371,7 @@ pub fn handle_fs_list(
     }
 
     Ok(FsListResult {
+        ignore_digest: ignore.map(|i| i.digest),
         path: resolved.rel_display,
         entries,
         truncated: false,
@@ -423,6 +499,7 @@ pub fn handle_fs_search(
     }
     let max_results = (params.max_results as usize).min(HARD_MAX_SEARCH_RESULTS);
 
+    let ignore = WorkspaceIgnore::load(root)?;
     let matcher = SearchMatcher::new(&params.query, params.mode, params.case_sensitive)?;
     let started = Instant::now();
 
@@ -432,6 +509,7 @@ pub fn handle_fs_search(
         visited_dirs.insert((meta.dev(), meta.ino()));
     }
     collect_workspace_files(
+        &ignore,
         root.path(),
         root.path(),
         params.include_hidden,
@@ -559,6 +637,7 @@ impl SearchMatcher {
 }
 
 fn collect_workspace_files(
+    ignore: &WorkspaceIgnore,
     canon_root: &Path,
     dir: &Path,
     include_hidden: bool,
@@ -608,6 +687,16 @@ fn collect_workspace_files(
             (sym_meta.is_dir(), sym_meta.is_file(), sym_meta, None)
         };
 
+        let Ok(relative) = path.strip_prefix(canon_root) else {
+            continue;
+        };
+        if ignore.excludes(relative, is_dir)
+            || open_rel_opt
+                .as_ref()
+                .is_some_and(|target| ignore.excludes(target, is_dir))
+        {
+            continue;
+        }
         if is_dir {
             if visited_dirs.insert((real_meta.dev(), real_meta.ino())) {
                 let next_dir = open_rel_opt
@@ -615,6 +704,7 @@ fn collect_workspace_files(
                     .map(|rel| canon_root.join(rel))
                     .unwrap_or(path);
                 collect_workspace_files(
+                    ignore,
                     canon_root,
                     &next_dir,
                     include_hidden,

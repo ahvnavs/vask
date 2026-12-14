@@ -73,7 +73,7 @@ type Router struct {
 	profiles         map[string]ProfileConfig
 }
 
-// NewRouter constructs a Router with OpenAI-compatible and native Gemini adapters.
+// NewRouter constructs a Router with OpenAI-compatible, Gemini, and Anthropic adapters.
 func NewRouter(cfg RouterConfig) *Router {
 	red := cfg.Redactor
 	if red == nil && cfg.Vault != nil {
@@ -253,6 +253,24 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 	explicitOpenAI := strings.EqualFold(strings.TrimSpace(profile), "openai")
 	hasDedicatedOpenAIBase := hasProf && prof.Provider == ProviderOpenAICompat && strings.TrimSpace(prof.BaseURL) != ""
 	switch {
+	case strings.HasPrefix(model, "anthropic:"), strings.HasPrefix(model, "claude:"):
+		if localOnly {
+			return ResolvedTarget{}, errors.New("anthropic forbidden in local-only profile")
+		}
+		_, model, _ = strings.Cut(model, ":")
+		if kind != ProviderAnthropic {
+			r.mu.RLock()
+			prof = r.profiles["anthropic"]
+			r.mu.RUnlock()
+			profile = "anthropic"
+			if override, ok := overrides.Profiles["anthropic"]; ok {
+				prof = override
+			}
+			hasProf = true
+		}
+		kind = ProviderAnthropic
+	case kind == ProviderAnthropic:
+	// Native profiles own their endpoint and credential even for custom model IDs.
 	case strings.HasPrefix(model, "gemini:"):
 		if localOnly {
 			return ResolvedTarget{}, &ProviderError{Provider: ProviderGemini, Message: "cloud gemini model forbidden in local-only profile"}
@@ -284,6 +302,15 @@ func (r *Router) ResolveWithOverrides(profile, modelOverride, sessionModel strin
 	var requireAPIKey bool
 	var missingHintProvider string
 	switch kind {
+	case ProviderAnthropic:
+		if prof.LocalOnly {
+			return ResolvedTarget{}, errors.New("anthropic forbidden in local-only profile")
+		}
+		provider = &anthropicProvider{base: effectiveBaseURL, client: r.openAIHTTPClient, redactor: r.redactor}
+		secretKeys = []string{"ANTHROPIC_API_KEY", "anthropic", "claude"}
+		envVar = "ANTHROPIC_API_KEY"
+		requireAPIKey = true
+		missingHintProvider = "anthropic"
 	case ProviderGemini:
 		if effectiveBaseURL == "" {
 			effectiveBaseURL = strings.TrimSpace(overrides.GeminiBaseURL)

@@ -244,12 +244,8 @@ fn query_window_rect(hwnd: HWND) -> Result<Rect, BridgeError> {
         unsafe { GetWindowRect(hwnd, &mut rect) }
             .map_err(|e| BridgeError::PlatformError(format!("GetWindowRect failed: {e}")))?;
     }
-    Ok(Rect {
-        x: rect.left,
-        y: rect.top,
-        width: rect.right.saturating_sub(rect.left),
-        height: rect.bottom.saturating_sub(rect.top),
-    })
+    Rect::from_edges(rect.left, rect.top, rect.right, rect.bottom, 96)
+        .ok_or_else(|| BridgeError::InvalidInput("invalid window bounds".into()))
 }
 
 struct EnumWindowsState {
@@ -523,24 +519,20 @@ fn send_mouse_click(
     // SAFETY: Queries virtual desktop origin Y for multi-monitor absolute coordinates.
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
     // SAFETY: Queries virtual desktop width.
-    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
     // SAFETY: Queries virtual desktop height.
-    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
 
-    let max_x = i64::from(vx) + i64::from(vw);
-    let max_y = i64::from(vy) + i64::from(vh);
-    if i64::from(screen_x) < i64::from(vx)
-        || i64::from(screen_x) >= max_x
-        || i64::from(screen_y) < i64::from(vy)
-        || i64::from(screen_y) >= max_y
-    {
-        return Err(BridgeError::InvalidInput(format!(
-            "click point ({screen_x}, {screen_y}) lies outside virtual desktop bounds"
-        )));
+    let (norm_x, norm_y) = Rect {
+        x: vx,
+        y: vy,
+        width: vw,
+        height: vh,
     }
-
-    let norm_x = (((i64::from(screen_x) - i64::from(vx)) * 65535) / i64::from(vw)) as i32;
-    let norm_y = (((i64::from(screen_y) - i64::from(vy)) * 65535) / i64::from(vh)) as i32;
+    .absolute_point(screen_x, screen_y)
+    .ok_or_else(|| {
+        BridgeError::InvalidInput("click outside representable virtual desktop bounds".into())
+    })?;
 
     let (down_flag, up_flag) = match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),

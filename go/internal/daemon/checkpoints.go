@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -200,6 +203,35 @@ func (d *Daemon) sessionDiff(ctx context.Context, params ipc.SessionDiffParams) 
 	}, nil
 }
 
+func validateRewindPath(root, name string) error {
+	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:\x00\r\n") || strings.TrimSpace(name) != name {
+		return errors.New("expected a clean workspace-relative file path")
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	prefix := ""
+	for _, part := range strings.Split(name, "/") {
+		if strings.EqualFold(part, ".git") {
+			return errors.New("cannot rewind .git")
+		}
+		prefix = filepath.Join(prefix, part)
+		info, err := dir.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (prefix == name && !info.Mode().IsRegular()) {
+			return errors.New("rewind requires a regular file without symlink components")
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) sessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, *ipc.RPCError) {
 	if params.SessionID == "" {
 		return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "sessionId must not be empty")
@@ -269,6 +301,21 @@ func (d *Daemon) sessionRewind(ctx context.Context, params ipc.SessionRewindPara
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
+	if params.File != "" {
+		if err := validateRewindPath(sess.WorkspaceRoot, params.File); err != nil {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, err.Error())
+		}
+		selected := snaps[:0]
+		for _, s := range snaps {
+			if s.Path == params.File {
+				selected = append(selected, s)
+			}
+		}
+		snaps = selected
+		if len(snaps) == 0 {
+			return nil, ipc.NewRPCError(ipc.CodeInvalidParams, "no active snapshot for this file in the selected turns")
+		}
+	}
 	var restoredFiles, deletedFiles []string
 	if len(snaps) > 0 {
 		type fileRange struct {
@@ -410,10 +457,18 @@ func (d *Daemon) sessionRewind(ctx context.Context, params ipc.SessionRewindPara
 	persistCtx, persistCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer persistCancel()
 
-	if err := d.store.MarkTurnFileSnapshotsRewound(persistCtx, params.SessionID, rewoundTurnIDs); err != nil {
+	if err := d.store.MarkSnapshotsRewound(persistCtx, params.SessionID, rewoundTurnIDs, params.File); err != nil {
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 
+	if params.File != "" {
+		// A file restore leaves the conversation and every other snapshot active.
+		ev, err := actor.emitEvent(persistCtx, store.AppendEventInput{SessionID: params.SessionID, Type: "session.file_rewound", Payload: map[string]any{"file": params.File, "turns": turnsToRewind, "deleted": len(deletedFiles) > 0}})
+		if err != nil {
+			return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+		}
+		return &ipc.SessionRewindResult{SessionID: params.SessionID, RewoundToSeq: ev.Seq, RestoredFiles: restoredFiles, DeletedFiles: deletedFiles}, nil
+	}
 	evPayload := sessionRewoundPayload{
 		RewoundTurns:  turnsToRewind,
 		TargetTurnID:  targetTurnID,

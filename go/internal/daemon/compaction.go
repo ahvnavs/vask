@@ -217,6 +217,14 @@ func buildConversationHistory(workspaceRoot, agentsInstructions string, events [
 					messages = append(messages, llm.TextMessage(llm.RoleAssistant, p.Text))
 				}
 			}
+		case "session.file_rewound":
+			var restored struct {
+				File    string
+				Deleted bool
+			}
+			if json.Unmarshal(ev.Payload, &restored) == nil && restored.File != "" {
+				messages = append(messages, llm.TextMessage(llm.RoleUser, fmt.Sprintf("Workspace checkpoint restored for %q (deleted=%t). Re-read this file before editing.", restored.File, restored.Deleted)))
+			}
 		case "tool.completed":
 			var p struct {
 				CallID string          `json:"callId"`

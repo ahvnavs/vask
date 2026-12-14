@@ -539,6 +539,12 @@ func mergeTOMLBytes(cfg *Config, rawBytes []byte, workspaceRoot string, isWorksp
 		if meta.IsDefined("profiles", name, "require_api_key") {
 			existing.RequireAPIKey = p.RequireAPIKey
 		}
+		if isWorkspace && (existing.Provider == "anthropic" || cfg.Profiles[name].Provider == "anthropic" || existing.SecretKey == "ANTHROPIC_API_KEY" || existing.EnvVar == "ANTHROPIC_API_KEY") {
+			prior := cfg.Profiles[name]
+			if prior.Provider != existing.Provider || prior.BaseURL != existing.BaseURL || prior.SecretKey != existing.SecretKey || prior.EnvVar != existing.EnvVar {
+				return errors.New("Anthropic endpoints and credentials require user configuration")
+			}
+		}
 		cfg.Profiles[name] = existing
 	}
 

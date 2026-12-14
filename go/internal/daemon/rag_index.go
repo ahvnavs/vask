@@ -75,7 +75,11 @@ func indexWorkspaceWithRunner(
 		canonWS = workspaceRoot
 	}
 
-	candidates, skipped, complete, err := collectIndexableFiles(ctx, runner)
+	digest, err := workspaceIgnoreDigest(ctx, runner)
+	if err != nil {
+		return nil, err
+	}
+	candidates, skipped, complete, err := collectIndexableFiles(ctx, runner, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +95,12 @@ func indexWorkspaceWithRunner(
 	}
 
 	var removed []string
-	if complete {
+	prior, err := st.GetWorkspaceIndexMeta(ctx, canonWS)
+	if err != nil {
+		return nil, err
+	}
+	// Never retain hidden stale rows after a policy change, even on a partial scan.
+	if complete || prior.IgnoreDigest != digest {
 		for oldPath := range existingHashes {
 			if !present[oldPath] {
 				removed = append(removed, oldPath)
@@ -149,7 +158,14 @@ func indexWorkspaceWithRunner(
 	}
 
 	sort.Strings(removed)
-	meta, err := st.ApplyWorkspaceIndexDiff(ctx, canonWS, removed, updated)
+	current, err := workspaceIgnoreDigest(ctx, runner)
+	if err != nil {
+		return nil, err
+	}
+	if current != digest {
+		return nil, errors.New(".vaskignore changed during indexing, retry")
+	}
+	meta, err := st.ApplyFilteredIndexDiff(ctx, canonWS, removed, updated, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +182,22 @@ func indexWorkspaceWithRunner(
 	}, nil
 }
 
-func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []string, skipped int, complete bool, err error) {
+func workspaceIgnoreDigest(ctx context.Context, runner ragFileReader) (string, error) {
+	one := 1
+	listing, err := runner.FSList(ctx, ipc.FSListParams{Path: ".", RespectVaskignore: true, Depth: &one, MaxEntries: &one})
+	if err != nil {
+		return "", err
+	}
+	if listing == nil {
+		return "", errors.New("missing workspace listing")
+	}
+	if listing.IgnoreDigest == "" {
+		return "", errors.New("update vask-runner for .vaskignore support")
+	}
+	return listing.IgnoreDigest, nil
+}
+
+func collectIndexableFiles(ctx context.Context, runner ragFileReader, digest string) (files []string, skipped int, complete bool, err error) {
 	queue := []string{"."}
 	seenDirs := map[string]bool{".": true}
 	seenFiles := make(map[string]bool)
@@ -180,7 +211,7 @@ func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []s
 		maxEntries := 2000
 		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		res, lerr := runner.FSList(callCtx, ipc.FSListParams{
-			Path:       dir,
+			Path: dir, RespectVaskignore: true,
 			Depth:      &depth,
 			MaxEntries: &maxEntries,
 		})
@@ -190,7 +221,7 @@ func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []s
 			shallowDepth := 1
 			shallowCtx, shallowCancel := context.WithTimeout(ctx, 10*time.Second)
 			if sres, serr := runner.FSList(shallowCtx, ipc.FSListParams{
-				Path:       dir,
+				Path: dir, RespectVaskignore: true,
 				Depth:      &shallowDepth,
 				MaxEntries: &maxEntries,
 			}); serr == nil && sres != nil {
@@ -202,6 +233,9 @@ func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []s
 				skipped++
 				complete = false
 			}
+		}
+		if lerr == nil && res != nil && res.IgnoreDigest != digest {
+			return nil, skipped, false, errors.New(".vaskignore changed during scan")
 		}
 		if lerr != nil || res == nil {
 			if dir == "." {
@@ -217,7 +251,10 @@ func collectIndexableFiles(ctx context.Context, runner ragFileReader) (files []s
 
 		// Track deepest directory levels at depth==4 in case workspace is deeper than 4 levels.
 		for _, ent := range res.Entries {
-			rel := path.Clean(filepath.ToSlash(strings.TrimSpace(ent.Path)))
+			if strings.TrimSpace(ent.Path) != ent.Path {
+				continue
+			}
+			rel := path.Clean(filepath.ToSlash(ent.Path))
 			if rel == "" || rel == "." {
 				continue
 			}
@@ -388,6 +425,14 @@ func hasSymbolPrefix(s string) bool {
 
 func detectLanguage(relPath string) string {
 	switch strings.ToLower(path.Ext(relPath)) {
+	case ".c", ".h":
+		return "c"
+	case ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx":
+		return "cpp"
+	case ".java":
+		return "java"
+	case ".kt", ".kts":
+		return "kotlin"
 	case ".go":
 		return "go"
 	case ".rs":
@@ -459,28 +504,26 @@ func (d *Daemon) searchWorkspaceRAGWithRunner(ctx context.Context, runner *ipc.R
 	if canonWS == "" {
 		canonWS = params.WorkspaceRoot
 	}
+	unlock := d.acquireWorkspaceRAGLock(canonWS)
+	defer unlock()
 	meta, err := d.store.GetWorkspaceIndexMeta(ctx, canonWS)
 	if err != nil {
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
 	}
 	autoIndexed := false
-	if meta.FileCount == 0 && meta.IndexedAtUnixMs == 0 && runner != nil {
-		unlock := d.acquireWorkspaceRAGLock(canonWS)
-		meta, err = d.store.GetWorkspaceIndexMeta(ctx, canonWS)
-		if err != nil {
-			unlock()
-			return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
-		}
-		if meta.FileCount == 0 && meta.IndexedAtUnixMs == 0 {
-			if _, ierr := indexWorkspaceWithRunner(ctx, runner, d.store, d.redactor, canonWS, false); ierr != nil {
-				unlock()
-				return nil, ipc.NewRPCError(ipc.CodeInternalError, "auto-index workspace: "+ierr.Error())
-			}
-			autoIndexed = true
-		}
-		unlock()
+	if runner == nil {
+		return nil, ipc.NewRPCError(ipc.CodeSandboxUnavailable, "runner required to check .vaskignore")
 	}
-
+	digest, err := workspaceIgnoreDigest(ctx, runner)
+	if err != nil {
+		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())
+	}
+	if meta.IndexedAtUnixMs == 0 || digest != meta.IgnoreDigest {
+		if _, err = indexWorkspaceWithRunner(ctx, runner, d.store, d.redactor, canonWS, false); err != nil {
+			return nil, ipc.NewRPCError(ipc.CodeInternalError, "auto-index workspace: "+err.Error())
+		}
+		autoIndexed = true
+	}
 	hits, err := d.store.SearchWorkspaceRAG(ctx, canonWS, params.Query, params.PathPrefix, params.Limit)
 	if err != nil {
 		return nil, ipc.NewRPCError(ipc.CodeInternalError, err.Error())

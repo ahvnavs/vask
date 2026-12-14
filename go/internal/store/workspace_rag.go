@@ -13,6 +13,7 @@ import (
 
 // WorkspaceIndexMeta summarizes the stored FTS5 index for a workspace.
 type WorkspaceIndexMeta struct {
+	IgnoreDigest    string
 	WorkspaceRoot   string
 	FileCount       int
 	ChunkCount      int
@@ -49,11 +50,11 @@ type WorkspaceRAGHit struct {
 // GetWorkspaceIndexMeta returns stored index metadata for workspaceRoot (zero value if unindexed).
 func (s *Store) GetWorkspaceIndexMeta(ctx context.Context, workspaceRoot string) (WorkspaceIndexMeta, error) {
 	row := s.readerDB.QueryRowContext(ctx, `
-		SELECT workspace_root, file_count, chunk_count, indexed_at_unix_ms
+		SELECT workspace_root, file_count, chunk_count, indexed_at_unix_ms, ignore_digest
 		FROM workspace_index_meta
 		WHERE workspace_root = ?`, workspaceRoot)
 	var meta WorkspaceIndexMeta
-	err := row.Scan(&meta.WorkspaceRoot, &meta.FileCount, &meta.ChunkCount, &meta.IndexedAtUnixMs)
+	err := row.Scan(&meta.WorkspaceRoot, &meta.FileCount, &meta.ChunkCount, &meta.IndexedAtUnixMs, &meta.IgnoreDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkspaceIndexMeta{WorkspaceRoot: workspaceRoot}, nil
 	}
@@ -91,6 +92,11 @@ func (s *Store) ApplyWorkspaceIndexDiff(
 	removedPaths []string,
 	updatedFiles []WorkspaceFileChunks,
 ) (WorkspaceIndexMeta, error) {
+	return s.ApplyFilteredIndexDiff(ctx, workspaceRoot, removedPaths, updatedFiles, "")
+}
+
+// ApplyFilteredIndexDiff commits the rule digest and visible files together.
+func (s *Store) ApplyFilteredIndexDiff(ctx context.Context, workspaceRoot string, removedPaths []string, updatedFiles []WorkspaceFileChunks, digest string) (WorkspaceIndexMeta, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return WorkspaceIndexMeta{}, errors.New("workspaceRoot must not be empty")
 	}
@@ -170,13 +176,13 @@ func (s *Store) ApplyWorkspaceIndexDiff(
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO workspace_index_meta (workspace_root, file_count, chunk_count, indexed_at_unix_ms)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO workspace_index_meta (workspace_root, file_count, chunk_count, indexed_at_unix_ms,ignore_digest)
+ VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(workspace_root) DO UPDATE SET
-			file_count = excluded.file_count,
+			ignore_digest=excluded.ignore_digest,file_count = excluded.file_count,
 			chunk_count = excluded.chunk_count,
 			indexed_at_unix_ms = excluded.indexed_at_unix_ms`,
-		workspaceRoot, fileCount, chunkCount, now,
+		workspaceRoot, fileCount, chunkCount, now, digest,
 	); err != nil {
 		return WorkspaceIndexMeta{}, fmt.Errorf("update workspace_index_meta: %w", err)
 	}
@@ -186,7 +192,7 @@ func (s *Store) ApplyWorkspaceIndexDiff(
 	}
 
 	return WorkspaceIndexMeta{
-		WorkspaceRoot:   workspaceRoot,
+		WorkspaceRoot: workspaceRoot, IgnoreDigest: digest,
 		FileCount:       fileCount,
 		ChunkCount:      chunkCount,
 		IndexedAtUnixMs: now,

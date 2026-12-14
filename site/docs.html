@@ -203,13 +203,14 @@ vask attach</code></pre>
               <tr><td><code>vask run &lt;command&gt; [args]</code></td><td>Execute reusable markdown patterns from <code>~/.config/vask/commands/</code> or <code>.vask/commands/</code></td></tr>
               <tr><td><code>vask index [--force] [--search "..."]</code></td><td>Build or query the local SQLite FTS5 workspace index</td></tr>
               <tr><td><code>vask init [--provider ...] [--model ...]</code></td><td>Configure a provider preset, store its key in the vault, and verify health</td></tr>
-              <tr><td><code>vask bench [--provider ...] [--runs N]</code></td><td>Measure TTFT, tool round-trip latency, and tokens/sec</td></tr>
+              <tr><td><code>vask bench [--provider ...] [--runs N] [--json]</code></td><td>Measure TTFT, tool round-trip latency, and tokens/sec</td></tr>
               <tr><td><code>vask sessions</code> / <code>vask attach [id]</code></td><td>List persisted sessions or reattach losslessly via <code>afterSeq</code></td></tr>
-              <tr><td><code>vask diff [id]</code> / <code>vask rewind [id] --turns N</code></td><td>Inspect turn-level workspace diffs or revert edits cleanly</td></tr>
+              <tr><td><code>vask diff [id] [--stat]</code> / <code>vask rewind [id] --turns N [--file path]</code></td><td>Inspect turn-level workspace diffs or revert edits cleanly</td></tr>
               <tr><td><code>vask daemon start|stop|status</code></td><td>Control the background <code>vaskd</code> daemon</td></tr>
               <tr><td><code>vask web</code></td><td>Launch the localhost Web UI (<code>127.0.0.1</code>) and print a one-time login link</td></tr>
               <tr><td><code>vask acp</code></td><td>Run the stdio Agent Client Protocol bridge for compatible editors</td></tr>
               <tr><td><code>vask sessions export &lt;id&gt; --format md|json</code></td><td>Export a session as Markdown or JSON.</td></tr>
+              <tr><td><code>vask pack install docker|terraform</code></td><td>Install offline review commands and disabled inspection templates.</td></tr>
               <tr><td><code>vask pack install db</code></td><td>Install PostgreSQL and SQLite templates.</td></tr>
               <tr><td><code>/copy</code> and <code>/copy code</code></td><td>Copy the latest reply or its last fenced code block. Paste with Ctrl+V. Native terminal selection and scrollback stay available.</td></tr>
               <tr><td><code>vask index</code></td><td>Index code by symbol in Rust, Go, Python, JavaScript, TypeScript, C, C++, Java, and Kotlin.</td></tr>
@@ -252,7 +253,7 @@ vask attach</code></pre>
         <span id="configuration"></span>
         <h2>3. Connect Providers &amp; Tune Latency</h2>
         <p>
-          Choose from 8 cloud presets and 4 local engines, or configure a custom OpenAI-compatible endpoint.
+          Choose from 9 cloud presets and 4 local engines, or configure a custom OpenAI-compatible endpoint.
           Run <code>vask models</code> to discover local engines and <code>vask doctor</code> to check connectivity.
         </p>
 
@@ -268,6 +269,7 @@ vask attach</code></pre>
             </thead>
             <tbody>
               <tr><td><code>groq</code></td><td><code>https://api.groq.com/openai/v1</code></td><td><code>llama-3.3-70b-versatile</code></td><td><code>GROQ_API_KEY</code></td></tr>
+              <tr><td><code>anthropic</code> (alias <code>claude</code>)</td><td><code>https://api.anthropic.com</code></td><td><code>claude-sonnet-5-5</code></td><td><code>ANTHROPIC_API_KEY</code></td></tr>
               <tr><td><code>gemini</code></td><td><code>https://generativelanguage.googleapis.com</code></td><td><code>gemini-3.5-flash-lite</code></td><td><code>GEMINI_API_KEY</code> (Native API)</td></tr>
               <tr><td><code>openrouter</code></td><td><code>https://openrouter.ai/api/v1</code></td><td><code>google/gemini-3.5-flash-lite</code></td><td><code>OPENROUTER_API_KEY</code></td></tr>
               <tr><td><code>openai</code></td><td><code>https://api.openai.com/v1</code></td><td><code>gpt-4.1-mini</code></td><td><code>OPENAI_API_KEY</code></td></tr>

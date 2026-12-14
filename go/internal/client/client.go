@@ -472,7 +472,11 @@ func (c *Client) SessionDiff(ctx context.Context, params ipc.SessionDiffParams) 
 // SessionRewind reverts workspace edits and truncates active LLM context back by N turns.
 func (c *Client) SessionRewind(ctx context.Context, params ipc.SessionRewindParams) (*ipc.SessionRewindResult, error) {
 	var res ipc.SessionRewindResult
-	if err := c.Call(ctx, "session.rewind", params, &res); err != nil {
+	method := "session.rewind"
+	if params.File != "" {
+		method = "session.rewind_file"
+	}
+	if err := c.Call(ctx, method, params, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

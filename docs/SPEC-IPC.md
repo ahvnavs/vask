@@ -188,6 +188,7 @@ Following `session.attach` with `subscribe: true`, `vaskd` emits `event.emitted`
 - `session.list`: Params `{ "limit"?: number, "status"?: string }`. Returns `{ "sessions": [{ "sessionId", "title", "workspaceRoot", "status", "lastSeq", "updatedAt" }] }`.
 - `session.compact`: Params `{ "sessionId": string, "instructions"?: string }`. Summarizes older completed turns using the active LLM provider into a durable `session.compacted` event without splitting tool-call/result pairs or dropping recent `thoughtSignature` metadata. Returns `{ "compacted": boolean, "sessionId": string, "compactedThroughSeq": number, "summary"?: string, "estimatedTokensBefore": number, "estimatedTokensAfter": number }`.
 - `session.diff`: Params `{ "sessionId": string, "maxBytes"?: number }`. Returns a bounded unified diff comparing pre-patch turn snapshots against current workspace files (or read-only `git diff` fallback): `{ "sessionId": string, "source": "snapshots" | "git" | "none", "diff": string, "truncated": boolean, "files": [{ "path", "status", "bytesDelta"? }] }`.
+- `session.rewind_file` takes `{ "sessionId": string, "file": string, "turns"?: number, "force"?: boolean }`. The file must be a clean relative path with an active snapshot in the last N turns (default 1). It uses the same conflict checks as `session.rewind` and returns the same result shape with `rewoundTurns: 0` and `rewoundToSeq` set to the file restoration event sequence. Other snapshots and conversation history remain active. Clients must never fall back to a full rewind if this method is unavailable.
 - `session.rewind`: Params `{ "sessionId": string, "turns"?: number, "force"?: boolean }`. Reverts workspace edits patched after the target turn via `vask-runner` `fs.patch` (failing with `-32022` `ERR_PATCH_CONFLICT` if externally modified unless `force: true`) and appends a durable `session.rewound` event. Returns `{ "sessionId": string, "rewoundTurns": number, "targetTurnId"?: string, "rewoundToSeq": number, "restoredFiles": string[], "deletedFiles": string[], "conflicts"?: [{ "path", "reason" }] }`.
 - `session.export`: Params `{ "sessionId": string }`. Read-only: returns session metadata (`session`, `providerProfile`?, `model`?, `mode`?, `approvalPolicy`?, `createdAt`) plus a redacted copy of the immutable event log (`events`: `[{ "sessionId", "seq", "turnId"?, "opId"?, "type", "payload", "tsUnixMs" }]`, ascending `seq`) so clients can export the transcript, tool calls, and metadata without mutating session state. Fails with `-32004` `ERR_SESSION_NOT_FOUND` for an unknown session.
 
@@ -287,6 +288,9 @@ Every session state transition uses one canonical envelope:
 | `turn.completed` | `{ "durationMs", "finalText" }` | Turn completed cleanly. The session snapshot is idle when this event is published. |
 | `turn.failed` | `{ "code", "message", "retryable": bool }` | Turn failed or was interrupted. The session snapshot is idle when this event is published for the active turn. |
 | `session.compacted` | `{ "compactedThroughSeq", "summary", "estimatedTokensBefore", "estimatedTokensAfter" }` | Older turns compacted into summary while preserving immutable event log |
+| `session.file_rewound` | `{ "file", "turns", "deleted" }` | Restored a scoped checkpoint without truncating the conversation |
+| `schedule.triggered` | `{ "scheduleId", "manual", "triggeredAt" }` | Scheduled session created before submission, time in Unix milliseconds |
+| `schedule.status` | `{ "scheduleId", "status" }` | Status transition of the schedule's latest session |
 | `session.rewound` | `{ "rewoundTurns", "targetTurnId"?, "rewoundToSeq", "restoredFiles"?, "deletedFiles"? }` | Active LLM context and workspace edits rewound to checkpoint |
 | `subagent.started` | `{ "subagentId", "parentTurnId", "childSessionId", "role", "goal" }` | Child subagent session started for parent turn |
 | `subagent.approval_needed` | `{ "subagentId", "childSessionId", "subagentRole"?, "approvalId", "childTurnId"?, "callId", "tool"?, "tier": 1 \| 2, "summary", "command"?, "paths"? }` | Child subagent paused at a Tier 1/2 approval gate; surfaced on parent session stream |
@@ -352,6 +356,8 @@ Params `{}`. Result `{ "ok": true, "uptimeMs": number }`.
 All path parameters are **workspace-relative** (verified against `workspaceRoot` after symlink canonicalization). Any traversal outside `workspaceRoot` or attempt to write `.git/**` without explicit Tier 2 override fails with `-32021` (`ERR_SANDBOX_PATH_DENIED`).
 
 #### `fs.list` (Request: Daemon -> Runner)
+
+With optional `respectVaskignore: true`, listings exclude symlinks, the rule file, and ignored paths. The result includes `ignoreDigest`, the lowercase SHA-256 of the rules (empty input if absent). Indexing requires this field. Ordinary listings are unchanged.
 Depth- and count-bounded workspace directory listing (skips `.git/` by default; never follows symlinks outside `workspaceRoot`).
 - **Params**: `{ "path": string, "depth"?: number, "maxEntries"?: number }` (`path` defaults to `"."`, `depth` default `2` max `4`, `maxEntries` default `200`)
 - **Result**: `{ "path": string, "entries": [{ "path": string, "name": string, "kind": "file" | "dir", "size"?: number }], "truncated": bool }`
@@ -361,6 +367,8 @@ Depth- and count-bounded workspace directory listing (skips `.git/` by default; 
 - **Result**: `{ "path": string, "sha256": string, "content": string, "truncated": bool, "totalLines": number }`
 
 #### `fs.search` (Request: Daemon -> Runner)
+
+Search always applies workspace-root `.vaskignore` before opening candidates. The runner rejects unsafe or invalid rules with invalid params. Limits are 64 KiB, 2,048 lines and 4,096 bytes per line.
 Fast parallel code search (ripgrep-class matcher + `.gitignore` awareness).
 - **Params**: `{ "query": string, "mode": "regex" | "literal", "glob"?: string, "caseSensitive": bool, "maxResults": number, "includeHidden": bool }`
 - **Result**: `{ "matches": [{ "path": string, "line": number, "column": number, "lineText": string }], "truncated": bool, "durationMs": number }`

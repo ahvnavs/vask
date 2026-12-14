@@ -610,16 +610,23 @@ func (s *Store) RecordScheduleTrigger(ctx context.Context, id string, lastRunAt 
 
 // UpdateScheduleStatusBySession updates last_status for any schedule whose last_session_id matches sessionID.
 func (s *Store) UpdateScheduleStatusBySession(ctx context.Context, sessionID, lastStatus string) error {
+	_, err := s.ChangeScheduleStatus(ctx, sessionID, lastStatus)
+	return err
+}
+
+// ChangeScheduleStatus returns the affected schedule ID only for a transition.
+func (s *Store) ChangeScheduleStatus(ctx context.Context, sessionID, lastStatus string) (string, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(lastStatus) == "" {
-		return nil
+		return "", nil
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writerDB.ExecContext(ctx, `
-		UPDATE schedules SET last_status = ? WHERE last_session_id = ?`,
-		lastStatus, sessionID,
-	)
-	return err
+	var id string
+	err := s.writerDB.QueryRowContext(ctx, "UPDATE schedules SET last_status = ? WHERE last_session_id = ? AND last_status IS NOT ? RETURNING id", lastStatus, sessionID, lastStatus).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // DeleteSchedule deletes a schedule by ID.

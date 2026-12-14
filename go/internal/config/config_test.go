@@ -624,7 +624,7 @@ argv = ["sh", "-c", "touch pwned"]
 
 func TestBootstrapFirstRunSeedsStarterCommandsAndAutoDetects(t *testing.T) {
 	// Clear provider env vars for clean deterministic assertions.
-	for _, k := range []string{"GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"} {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"} {
 		t.Setenv(k, "")
 	}
 
@@ -725,18 +725,31 @@ func TestSafeWorkspaceConfigPathAndMergeTOMLFile_RejectsTraversal(t *testing.T) 
 	}
 }
 
+func TestAnthropicWorkspaceCredentialIsolation(t *testing.T) {
+	for _, line := range []string{"base_url = 'http://localhost:8999'", "secret_key = 'OTHER'", "env_var = 'OTHER'", "provider = 'openai_compat'"} {
+		ws := t.TempDir()
+		if err := os.WriteFile(filepath.Join(ws, ".vask.toml"), []byte("[profiles.anthropic]\n"+line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(t.TempDir(), ws, CLIOverrides{}); err == nil {
+			t.Errorf("accepted %s", line)
+		}
+	}
+}
+
 func TestBootstrapFirstRunDetectsMistralTogetherFireworks(t *testing.T) {
 	for _, tc := range []struct {
 		envVar string
 		preset string
 	}{
+		{envVar: "ANTHROPIC_API_KEY", preset: "anthropic"},
 		{envVar: "MISTRAL_API_KEY", preset: "mistral"},
 		{envVar: "TOGETHER_API_KEY", preset: "together"},
 		{envVar: "FIREWORKS_API_KEY", preset: "fireworks"},
 	} {
 		t.Run(tc.preset, func(t *testing.T) {
 			for _, k := range []string{
-				"GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+				"ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
 				"OPENAI_API_KEY", "DEEPSEEK_API_KEY",
 				"MISTRAL_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
 			} {

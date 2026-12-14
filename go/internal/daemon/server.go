@@ -723,7 +723,7 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			VaultMode:       st.Mode,
 			RunnerReady:     cc.daemon.runnerReady(),
 			Capabilities: ipc.DaemonCapabilities{
-				Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini)},
+				Providers: []string{string(llm.ProviderOpenAICompat), string(llm.ProviderGemini), string(llm.ProviderAnthropic)},
 				MCP:       true,
 				ACP:       false,
 			},
@@ -994,10 +994,10 @@ func (cc *clientConn) dispatchRequest(req *ipc.Frame) {
 			sendErr(ipc.CodeInternalError, "daemon shutting down")
 		}
 
-	case "session.rewind":
+	case "session.rewind", "session.rewind_file":
 		var params ipc.SessionRewindParams
-		if err := unmarshalParams(req.Params, &params); err != nil {
-			sendErr(ipc.CodeInvalidParams, err.Error())
+		if err := unmarshalParams(req.Params, &params); err != nil || (req.Method == "session.rewind_file") != (params.File != "") {
+			sendErr(ipc.CodeInvalidParams, "file must be supplied only for session.rewind_file")
 			return
 		}
 		if !cc.daemon.tryGo(func() {
@@ -1797,7 +1797,10 @@ func (d *Daemon) listModels(ctx context.Context, params ipc.ModelsListParams) (*
 		p := cfg.Profiles[name]
 		baseURL := p.BaseURL
 		if baseURL == "" {
-			if p.Provider == string(llm.ProviderGemini) {
+			if p.Provider == string(llm.ProviderAnthropic) {
+				preset, _ := llm.LookupPreset("anthropic")
+				baseURL = preset.BaseURL
+			} else if p.Provider == string(llm.ProviderGemini) {
 				baseURL = cfg.GeminiBaseURL
 			} else {
 				baseURL = cfg.EffectiveOpenAIBaseURL()

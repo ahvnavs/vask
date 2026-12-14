@@ -483,6 +483,11 @@ func TestChunkFileContentSymbolBoundaries(t *testing.T) {
 }
 
 func TestChunkFileContentGoCCppJavaKotlin(t *testing.T) {
+	for filename, want := range map[string]string{"a.c": "c", "a.cpp": "cpp", "a.hpp": "cpp", "A.java": "java", "A.kt": "kotlin", "a.go": "go"} {
+		if got := detectLanguage(filename); got != want {
+			t.Errorf("%s: %s, want %s", filename, got, want)
+		}
+	}
 	for _, tc := range []struct{ name, declaration string }{
 		{"Go function", "func (s *Server) Serve() {"},
 		{"Go type", "type Server struct {"},

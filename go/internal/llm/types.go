@@ -11,6 +11,7 @@ type ProviderKind string
 
 const (
 	ProviderOpenAICompat ProviderKind = "openai_compat"
+	ProviderAnthropic    ProviderKind = "anthropic"
 	ProviderGemini       ProviderKind = "gemini"
 )
 

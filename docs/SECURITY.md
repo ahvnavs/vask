@@ -94,7 +94,11 @@ Reply-only benchmark turns expose no tools and fail if a provider returns a tool
 
 ---
 
+File rewind rejects absolute paths, traversal, `.git` and symlink components, including with `--force`. Only captured paths are eligible. Ignore rules filter discovery and indexing. They are not access controls for explicit reads. The runner opens the root rule file without following links and rejects non-regular or oversized inputs. Schedule lifecycle events carry IDs, status, trigger source and timing only.
+
 ## 5. Keyring-Free Vault & Log Redaction
+
+Anthropic credentials stay with the daemon's provider adapter. Workspace settings cannot redirect the native endpoint or rebind its credential. The adapter refuses redirects and cleartext remote endpoints. The Docker and Terraform MCP templates default to disabled, reference secrets by vault name, allow only inspection tools and require approval. Use a read-only service account or socket proxy when enabling them.
 
 1. **Zero D-Bus / Keyring Dependency**: Credentials live in `$XDG_CONFIG_HOME/vask/secrets.vault` (`0600`), encrypted with AEAD (**XChaCha20-Poly1305**):
    - **Default Keyfile Mode**: Uses an auto-generated 256-bit keyfile (`$XDG_CONFIG_HOME/vask/vault.key`, mode `0600`) for frictionless headless startup.

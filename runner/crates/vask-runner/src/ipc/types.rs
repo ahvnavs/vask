@@ -122,6 +122,8 @@ pub enum FsEntryKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub respect_vaskignore: Option<bool>,
     #[serde(default)]
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +145,8 @@ pub struct FsListEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsListResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_digest: Option<String>,
     pub path: String,
     pub entries: Vec<FsListEntry>,
     pub truncated: bool,

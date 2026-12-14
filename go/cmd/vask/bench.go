@@ -22,7 +22,7 @@ type benchCheckResult struct {
 	OK           bool     `json:"ok"`
 	TTFTMs       int64    `json:"ttftMs"`
 	TotalMs      int64    `json:"totalMs"`
-	ToolExecMs   int64    `json:"toolExecMs,omitempty"`
+	ToolExecMs   int64    `json:"toolExecMs"`
 	Steps        int      `json:"steps"`
 	ToolCalls    []string `json:"toolCalls,omitempty"`
 	InputTokens  int64    `json:"inputTokens"`
@@ -33,10 +33,11 @@ type benchCheckResult struct {
 }
 
 type benchReport struct {
-	Profile string             `json:"profile"`
-	Model   string             `json:"model"`
-	Runs    int                `json:"runs"`
-	Checks  []benchCheckResult `json:"checks"`
+	SchemaVersion int                `json:"schemaVersion"`
+	Profile       string             `json:"profile"`
+	Model         string             `json:"model"`
+	Runs          int                `json:"runs"`
+	Checks        []benchCheckResult `json:"checks"`
 }
 
 func runBenchCmd(opts commonOpts, args []string) int {
@@ -61,8 +62,8 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	fs.Visit(func(f *flag.Flag) {
 		opts.setFlags[f.Name] = true
 	})
-	if *runs < 1 {
-		fmt.Fprintln(os.Stderr, "--runs must be at least 1")
+	if *runs < 1 || *runs > 10000 {
+		fmt.Fprintln(os.Stderr, "--runs must be between 1 and 10000")
 		return 2
 	}
 
@@ -130,9 +131,10 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	}
 
 	report := benchReport{
-		Profile: resolvedProfile,
-		Model:   resolvedModel,
-		Runs:    *runs,
+		SchemaVersion: 1,
+		Profile:       resolvedProfile,
+		Model:         resolvedModel,
+		Runs:          *runs,
 	}
 
 	allOK := true
@@ -157,7 +159,10 @@ func runBenchCmd(opts commonOpts, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(report)
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintln(os.Stderr, "write benchmark:", err)
+			return 1
+		}
 		if !allOK {
 			return 1
 		}
@@ -276,7 +281,7 @@ func runBenchTurn(ctx context.Context, c *client.Client, sessionID string, run i
 					res.TokensPerSec = float64(res.OutputTokens) / total.Seconds()
 				}
 				return res
-			case "turn.failed":
+			case "turn.failed", "turn.cancelled":
 				var p struct {
 					Message string `json:"message"`
 				}

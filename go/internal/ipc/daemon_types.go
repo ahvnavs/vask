@@ -348,6 +348,7 @@ func (r SessionDiffResult) MarshalJSON() ([]byte, error) {
 
 // SessionRewindParams is the params payload for `session.rewind`.
 type SessionRewindParams struct {
+	File      string `json:"file,omitempty"`
 	SessionID string `json:"sessionId"`
 	Turns     int    `json:"turns,omitempty"`
 	Force     bool   `json:"force,omitempty"`

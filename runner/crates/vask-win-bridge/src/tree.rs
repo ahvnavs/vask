@@ -268,3 +268,81 @@ mod truncation_tests {
         assert_eq!(truncate_utf8("éé", 1), "");
     }
 }
+
+impl Rect {
+    /// Build physical bounds relative to the monitor origin. DWM already returns
+    /// physical pixels (96 here), so the virtual desktop origin is never rescaled.
+    pub fn from_edges(left: i32, top: i32, right: i32, bottom: i32, dpi: u32) -> Option<Self> {
+        if dpi == 0 {
+            return None;
+        }
+        let extent = |a: i32, b: i32| {
+            let logical = (i64::from(b) - i64::from(a)).max(0);
+            let pixels = (logical.saturating_mul(i64::from(dpi)).saturating_add(48)) / 96;
+            pixels.min(i64::from(i32::MAX)) as i32
+        };
+        Some(Self {
+            x: left,
+            y: top,
+            width: extent(left, right),
+            height: extent(top, bottom),
+        })
+    }
+
+    /// Choose the center of the target pixel in SendInput's 16-bit space.
+    /// Off-screen points and unrepresentable desktops must never be clamped to a click.
+    pub fn absolute_point(self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let axis = |point: i32, start: i32, size: i32| {
+            let offset = i64::from(point) - i64::from(start);
+            if !(1..=65536).contains(&size) || !(0..i64::from(size)).contains(&offset) {
+                return None;
+            }
+            Some((((2 * offset + 1) * 32768) / i64::from(size)) as i32)
+        };
+        Some((axis(x, self.x, self.width)?, axis(y, self.y, self.height)?))
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::Rect;
+    #[test]
+    fn mixed_dpi_preserves_origin_and_clamps_extents() {
+        for (dpi, width) in [(96, 800), (120, 1000), (144, 1200), (192, 1600)] {
+            let rect = Rect::from_edges(-1920, -200, -1120, 400, dpi).unwrap();
+            assert_eq!(
+                (rect.x, rect.y, rect.width, rect.height),
+                (-1920, -200, width, width * 3 / 4)
+            );
+        }
+        assert!(Rect::from_edges(0, 0, 1, 1, 0).is_none());
+        assert_eq!(Rect::from_edges(0, 0, 1, 1, 144).unwrap().width, 2);
+        let extreme = Rect::from_edges(i32::MIN, 10, i32::MAX, -10, u32::MAX).unwrap();
+        assert_eq!((extreme.width, extreme.height), (i32::MAX, 0));
+    }
+    #[test]
+    fn virtual_desktop_round_trips_every_pixel_and_rejects_outside() {
+        let desktop = Rect {
+            x: -1920,
+            y: -200,
+            width: 4480,
+            height: 1640,
+        };
+        for x in -1920..2560 {
+            let (nx, ny) = desktop.absolute_point(x, 1439).unwrap();
+            assert_eq!(nx * 4480 / 65536 - 1920, x);
+            assert_eq!(ny * 1640 / 65536 - 200, 1439);
+        }
+        for (x, y) in [(-1921, 0), (2560, 0), (0, -201), (0, 1440)] {
+            assert!(desktop.absolute_point(x, y).is_none())
+        }
+        assert!(
+            Rect {
+                width: 65537,
+                ..desktop
+            }
+            .absolute_point(0, 0)
+            .is_none()
+        );
+    }
+}

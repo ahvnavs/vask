@@ -91,9 +91,9 @@ func (r ragAuditReader) FSList(_ context.Context, p ipc.FSListParams) (*ipc.FSLi
 		return nil, errors.New("temporarily unreadable directory")
 	}
 	if r.partial {
-		return &ipc.FSListResult{Entries: []ipc.FSListEntry{{Path: "note.go", Kind: "file"}}, Truncated: true}, nil
+		return &ipc.FSListResult{IgnoreDigest: "test", Entries: []ipc.FSListEntry{{Path: "note.go", Kind: "file"}}, Truncated: true}, nil
 	}
-	return &ipc.FSListResult{Entries: []ipc.FSListEntry{{Path: "note.go", Kind: "file"}}}, nil
+	return &ipc.FSListResult{IgnoreDigest: "test", Entries: []ipc.FSListEntry{{Path: "note.go", Kind: "file"}}}, nil
 }
 
 func (r ragAuditReader) FSRead(context.Context, ipc.FSReadParams) (*ipc.FSReadResult, error) {
@@ -112,7 +112,7 @@ func TestRAGReindexRemovesEmptyContentAndPreservesUnscannedPaths(t *testing.T) {
 		{Path: "note.go", SHA256: "old", Chunks: []store.WorkspaceChunkInput{{StartLine: 1, EndLine: 1, Content: "vanishedcontent"}}},
 		{Path: "other.go", SHA256: "old", Chunks: []store.WorkspaceChunkInput{{StartLine: 1, EndLine: 1, Content: "retainedcontent"}}},
 	}
-	if _, err := st.ApplyWorkspaceIndexDiff(ctx, ws, nil, known); err != nil {
+	if _, err := st.ApplyFilteredIndexDiff(ctx, ws, nil, known, "test"); err != nil {
 		t.Fatal(err)
 	}
 	result, err := indexWorkspaceWithRunner(ctx, ragAuditReader{partial: true, content: "  \n"}, st, nil, ws, false)
@@ -128,5 +128,20 @@ func TestRAGReindexRemovesEmptyContentAndPreservesUnscannedPaths(t *testing.T) {
 	result, err = indexWorkspaceWithRunner(ctx, ragAuditReader{content: "freshcontent"}, st, nil, ws, false)
 	if err != nil || result.FilesRemoved != 1 || result.FilesIndexed != 1 {
 		t.Fatalf("complete index result = %+v, %v", result, err)
+	}
+}
+
+func TestScopedRewindRejectsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../file", "/file", ".git/config", "alias", "alias/file", "a/../file", "a\\file"} {
+		if validateRewindPath(root, name) == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	if err := validateRewindPath(root, "src/deleted.go"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -449,19 +449,27 @@ func (d *Daemon) triggerSchedule(ctx context.Context, sched store.Schedule, nowM
 		return "", "", ipc.NewRPCError(ipc.CodeInternalError, "record schedule trigger: "+err.Error())
 	}
 
+	_, err = d.store.AppendEvent(ctx, store.AppendEventInput{SessionID: sess.SessionID, Type: "schedule.triggered", Payload: map[string]any{"scheduleId": sched.ID, "manual": recordRunTime, "triggeredAt": nowMs}})
+	if err != nil {
+		_ = d.store.RecordScheduleTrigger(context.Background(), sched.ID, 0, sess.SessionID, "failed")
+		return "", "", ipc.NewRPCError(ipc.CodeInternalError, "record schedule event")
+	}
 	subRes, rpcErr := d.submitTurn(ctx, ipc.TurnSubmitParams{
 		SessionID: sess.SessionID,
 		Prompt:    sched.Prompt,
 	})
 	if rpcErr != nil {
-		_ = d.store.RecordScheduleTrigger(context.Background(), sched.ID, 0, sess.SessionID, "failed")
+		d.notifyScheduleSessionStatus(context.Background(), sess.SessionID, "failed")
 		return "", "", rpcErr
 	}
 	return sess.SessionID, subRes.TurnID, nil
 }
 
 func (d *Daemon) notifyScheduleSessionStatus(ctx context.Context, sessionID, status string) {
-	_ = d.store.UpdateScheduleStatusBySession(ctx, sessionID, status)
+	id, err := d.store.ChangeScheduleStatus(ctx, sessionID, status)
+	if err == nil && id != "" {
+		_, _ = d.store.AppendEvent(ctx, store.AppendEventInput{SessionID: sessionID, Type: "schedule.status", Payload: map[string]string{"scheduleId": id, "status": status}})
+	}
 }
 
 func (d *Daemon) createScheduleRPC(ctx context.Context, params ipc.ScheduleCreateParams) (*ipc.ScheduleCreateResult, *ipc.RPCError) {

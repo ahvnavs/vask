@@ -39,7 +39,7 @@ curl -fsSL https://ahvnavs.github.io/vask/install.sh | sh
 
 Use the inline terminal, local Web UI, or an ACP editor. The daemon keeps sessions in SQLite and continues running tasks when you disconnect.
 
-Choose from 8 cloud presets (Groq, Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Together AI, Fireworks), 4 local engines (Ollama, LM Studio, llama.cpp, vLLM), or a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`.
+Choose from 9 cloud presets (Groq, Anthropic, Gemini, OpenRouter, OpenAI, DeepSeek, Mistral, Together AI, Fireworks), 4 local engines (Ollama, LM Studio, llama.cpp, vLLM), or a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`.
 
 ## Install
 
@@ -121,14 +121,20 @@ vask run fix "TestRouter fails with nil config"
 vask run test "go/internal/config"
 
 # Inspect session diffs, rewind edits, or reattach without losing state
-vask diff
-vask rewind --turns 1
+vask diff --stat
+vask rewind --turns 1 --file src/main.go  # Keep the conversation and other files
+vask rewind --turns 1                     # Rewind the whole turn
 vask attach
 ```
 
 ### Local Code Search, Web UI, ACP, Packs, MCP & Schedules
 
-### Everyday commands in v0.8.3
+### Everyday commands
+
+- Run `vask init --provider anthropic` (alias `claude`) or `vask auth set anthropic`. The daemon can also read `ANTHROPIC_API_KEY` when environment fallback is enabled.
+- Use `vask bench --json` for a versioned report. Each check includes `ttftMs`, `totalMs`, `toolExecMs`, token counts, and `tokensPerSec`.
+- Add gitignore-style patterns to a workspace-root `.vaskignore`. Search and indexing honor these rules, including `!` exceptions. An ignored directory must be re-included before its children can be matched. Changes refresh the index on the next search.
+- Fish and Zsh complete session IDs from an already running daemon. Pack names, configured providers, and models remain available offline.
 
 - Switch sessions with `/sessions`. Copy the latest reply with `/copy` or its code with `/copy code`.
 - Save a transcript with `vask sessions export <id> --format md|json`.
@@ -150,7 +156,9 @@ vask acp
 vask mcp list
 vask mcp inspect chrome-devtools
 vask mcp trust <workspace-server>
-vask pack list                       # browser, k8s, mlops, rag, media, inference, git-dev
+vask pack list
+vask pack install docker              # /dockerfile-review
+vask pack install terraform           # /tf-plan-review
 vask pack install k8s
 
 # Manage encrypted credentials, subagents, and persistent cron schedules

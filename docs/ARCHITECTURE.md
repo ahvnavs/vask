@@ -97,14 +97,18 @@ Migrations live as sequential `NNNN_<name>.sql` files embedded via `//go:embed` 
 | :--- | :--- |
 | **Normalized Request** | Canonical message list (`system`, `user`, `assistant`, `tool_result`), normalized JSON Schema tool definitions, temperature/max_tokens, and optional reasoning effort hint. |
 | **Normalized Stream Events** | `stream.text_delta`, `stream.reasoning_delta`, `stream.tool_call_delta`, `stream.tool_call_ready`, `stream.usage`, `stream.done`, `stream.error`. |
-| **Provider adapters** | **(1) OpenAI-compatible `/v1/chat/completions`** (covering Ollama, vLLM, LM Studio, and OpenAI-compatible gateways) and **(2) Native Google Gemini API** (`generateContent` / `streamGenerateContent`). |
-| **Provider presets** | 8 cloud presets and 4 local engines, plus a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`. |
+| **Provider adapters** | Native Anthropic Messages (`/v1/messages`) with streamed tool calls and grouped tool results,  **(1) OpenAI-compatible `/v1/chat/completions`** (covering Ollama, vLLM, LM Studio, and OpenAI-compatible gateways) and **(2) Native Google Gemini API** (`generateContent` / `streamGenerateContent`). |
+| **Provider presets** | 9 cloud presets and 4 local engines, plus a custom OpenAI-compatible endpoint. Gemini defaults to `gemini-3.5-flash-lite`. |
 | **Routing & Failover** | Profile-based selection (`fast`, `coding`, `reasoning`, `local-only`). Supports per-provider rate-limit backoff, context-window validation, and optional fallback chain (disabled in strict `local-only` privacy mode). |
 | **Token & Cost Accounting** | Extracts provider-reported input/output/cached tokens into `turn.usage` events stored in SQLite. |
 
 ---
 
 The `vask bench` `simple_reply` check uses a reply-only turn. The daemon resolves the configured provider and model and streams the single submitted prompt through the usual event lifecycle. The provider receives no conversation history, workspace context, or tool schemas.
+
+The runner evaluates `.vaskignore` for both search and filtered directory listings. The daemon serializes indexing per workspace, checks the digest before and after scanning, and commits it with the file and FTS5 updates in migration 0005. A digest mismatch triggers a refresh before a RAG query.
+
+`session.rewind_file` uses the session maintenance lock and runner patch preconditions. It marks only the selected snapshots as rewound and emits `session.file_rewound`. The active timeline still includes the turn. Scheduled sessions record `schedule.triggered` before submission and `schedule.status` when the latest run changes state.
 
 ## 6. MCP & ACP Boundaries
 

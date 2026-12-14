@@ -489,12 +489,12 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 			var r SessionDiffResult
 			mustUnmarshalStrict(t, frame.Result, &r)
 			rebuilt, err = NewResponse(frame.ID, r)
-		case 31:
+		case 31, 59:
 			assertKind(t, kind, FrameRequest)
 			var p SessionRewindParams
 			mustUnmarshalStrict(t, frame.Params, &p)
 			rebuilt, err = NewRequest(frame.ID, frame.Method, p)
-		case 32:
+		case 32, 60:
 			assertKind(t, kind, FrameResponse)
 			var r SessionRewindResult
 			mustUnmarshalStrict(t, frame.Result, &r)
@@ -644,8 +644,8 @@ func TestClientDaemonGoldenNDJSON(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("scan client/frames.ndjson: %v", err)
 	}
-	if lineCount != 58 {
-		t.Fatalf("expected 58 lines in client/frames.ndjson, got %d", lineCount)
+	if lineCount != 60 {
+		t.Fatalf("expected 60 lines in client/frames.ndjson, got %d", lineCount)
 	}
 }
 
@@ -698,5 +698,44 @@ func mustUnmarshalStrict(t *testing.T, raw json.RawMessage, dst any) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		t.Fatalf("strict decode into %T failed: %v\nraw=%s", dst, err, string(raw))
+	}
+}
+
+func TestLifecycleGolden(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(testdataDir(t), "client", "lifecycle.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"subagent.started", "subagent.approval_needed", "subagent.approval_resolved", "subagent.completed", "subagent.failed", "subagent.cancelled", "schedule.triggered", "schedule.status", "session.file_rewound"}
+	lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
+	if len(lines) != len(want) {
+		t.Fatal("missing lifecycle fixtures")
+	}
+	for i, line := range lines {
+		frame, kind, err := UnmarshalFrame(line)
+		if err != nil || kind != FrameNotification || frame.Method != "event.emitted" {
+			t.Fatalf("bad notification %d: %v", i, err)
+		}
+		var ev EventEmittedParams
+		mustUnmarshalStrict(t, frame.Params, &ev)
+		var fields map[string]any
+		if json.Unmarshal(ev.Payload, &fields) != nil || ev.Type != want[i] || ev.SessionID == "" || ev.Seq <= 0 {
+			t.Fatalf("invalid event %+v", ev)
+		}
+		if strings.HasPrefix(ev.Type, "subagent.") && (fields["subagentId"] == nil || fields["childSessionId"] == nil) {
+			t.Fatal(ev.Type)
+		}
+		if strings.HasPrefix(ev.Type, "schedule.") && fields["scheduleId"] == nil {
+			t.Fatal(ev.Type)
+		}
+		rebuilt, err := NewNotification(frame.Method, ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := MarshalNDJSON(rebuilt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSemanticJSONEqual(t, data, line, ev.Type)
 	}
 }

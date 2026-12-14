@@ -98,9 +98,10 @@ type FSReadResult struct {
 }
 
 type FSListParams struct {
-	Path       string `json:"path"`
-	Depth      *int   `json:"depth,omitempty"`
-	MaxEntries *int   `json:"maxEntries,omitempty"`
+	RespectVaskignore bool   `json:"respectVaskignore,omitempty"`
+	Path              string `json:"path"`
+	Depth             *int   `json:"depth,omitempty"`
+	MaxEntries        *int   `json:"maxEntries,omitempty"`
 }
 
 type FSListEntry struct {
@@ -111,9 +112,10 @@ type FSListEntry struct {
 }
 
 type FSListResult struct {
-	Path      string        `json:"path"`
-	Entries   []FSListEntry `json:"entries"`
-	Truncated bool          `json:"truncated"`
+	IgnoreDigest string        `json:"ignoreDigest,omitempty"`
+	Path         string        `json:"path"`
+	Entries      []FSListEntry `json:"entries"`
+	Truncated    bool          `json:"truncated"`
 }
 
 // MarshalJSON ensures nil Entries serializes as `[]` rather than `null`.

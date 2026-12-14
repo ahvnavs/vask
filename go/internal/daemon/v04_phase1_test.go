@@ -551,6 +551,19 @@ func TestV04Phase1SchedulerCronIntervalAndApprovalSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession(scheduled): %v", err)
 	}
+	events, err := d.store.ReplayEvents(t.Context(), sessObj.SessionID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggered := false
+	for _, ev := range events {
+		if ev.Type == "schedule.triggered" {
+			triggered = true
+		}
+	}
+	if !triggered {
+		t.Fatal("missing durable trigger event")
+	}
 	if !sessObj.UserConfigOnly || sessObj.ApprovalPolicy != "ask" {
 		t.Fatalf("expected UserConfigOnly=true and ApprovalPolicy=ask, got %+v", sessObj)
 	}

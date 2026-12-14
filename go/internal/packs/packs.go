@@ -1,6 +1,7 @@
 package packs
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/vask-ai/vask/internal/config"
 )
@@ -49,6 +51,7 @@ type Pack struct {
 
 // MCPTemplate describes an MCP server template bundled in a pack.
 type MCPTemplate struct {
+	PreserveExisting   bool                   `json:"-"`
 	Server             config.MCPServerConfig `json:"-"`
 	Name               string                 `json:"name"`
 	Transport          string                 `json:"transport"`
@@ -134,6 +137,42 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 		return nil, fmt.Errorf("unknown pack %q (run `vask pack list` to see available packs)", packName)
 	}
 
+	// Serialize read/modify/write of the shared TOML across pack installers.
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(configDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	if info, e := os.Lstat(filepath.Join(configDir, "vask.toml")); e == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("pack config must be a regular file")
+	} else if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return nil, e
+	}
+	root, err := os.OpenRoot(configDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if len(pack.Commands) > 0 {
+		if err := root.MkdirAll("commands", 0700); err != nil {
+			return nil, err
+		}
+		for _, cmd := range pack.Commands {
+			info, e := root.Lstat(filepath.Join("commands", cmd.Name+".md"))
+			if e != nil && !errors.Is(e, os.ErrNotExist) {
+				return nil, e
+			}
+			if e == nil && info.IsDir() {
+				return nil, errors.New("command path is a directory")
+			}
+		}
+	}
 	prereqs := CheckPrerequisites(pack.Prerequisites)
 	prereqFound := make(map[string]bool, len(prereqs))
 	for _, pr := range prereqs {
@@ -151,6 +190,17 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 		enabled := true
 		var disableReasons []string
 
+		if tmpl.PreserveExisting {
+			cfg, err := config.Load(configDir, "", config.CLIOverrides{})
+			if err != nil {
+				return nil, err
+			}
+			if prev, ok := cfg.MCPServers[srv.Name]; ok {
+				res.TOMLPath = filepath.Join(configDir, "vask.toml")
+				res.MCPServers = append(res.MCPServers, InstalledServerStatus{Name: srv.Name, Enabled: prev.Enabled, Reason: "preserved existing configuration"})
+				continue
+			}
+		}
 		if !opts.EnableAllMCP {
 			if tmpl.RequiredBinary != "" && !prereqFound[tmpl.RequiredBinary] {
 				enabled = false
@@ -167,6 +217,17 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 		}
 		srv.Enabled = enabled
 
+		// New inspection packs have a single MCP entry and command. Publish
+		// their validated config last, rolling back new command files on failure.
+		if tmpl.PreserveExisting {
+			res.TOMLPath = filepath.Join(configDir, "vask.toml")
+			if err := installInspection(root, configDir, srv, pack.Commands[0], opts.OverwriteCommands, res); err != nil {
+				return nil, err
+			}
+			pack.Commands = nil
+			res.MCPServers = append(res.MCPServers, InstalledServerStatus{Name: srv.Name, Enabled: enabled, Reason: strings.Join(disableReasons, "; ")})
+			continue
+		}
 		tomlPath, err := config.UpsertUserMCPServer(configDir, srv)
 		if err != nil {
 			return nil, fmt.Errorf("install MCP server %q: %w", srv.Name, err)
@@ -179,30 +240,17 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 		})
 	}
 
-	if len(pack.Commands) > 0 {
-		if err := os.MkdirAll(configDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create pack config directory: %w", err)
-		}
-		root, err := os.OpenRoot(configDir)
+	for _, cmd := range pack.Commands {
+		dst := filepath.Join("commands", cmd.Name+".md")
+		status, err := installCommandTemplate(root, dst, cmd.Content, opts.OverwriteCommands)
 		if err != nil {
-			return nil, fmt.Errorf("open pack config directory: %w", err)
+			return nil, fmt.Errorf("write command %s: %w", dst, err)
 		}
-		defer root.Close()
-		if err := root.MkdirAll("commands", 0o700); err != nil {
-			return nil, fmt.Errorf("create pack commands directory: %w", err)
-		}
-		for _, cmd := range pack.Commands {
-			dst := filepath.Join("commands", cmd.Name+".md")
-			status, err := installCommandTemplate(root, dst, cmd.Content, opts.OverwriteCommands)
-			if err != nil {
-				return nil, fmt.Errorf("write command %s: %w", dst, err)
-			}
-			res.Commands = append(res.Commands, InstalledCommandStatus{
-				Name:   cmd.Name,
-				Path:   filepath.Join(configDir, dst),
-				Status: status,
-			})
-		}
+		res.Commands = append(res.Commands, InstalledCommandStatus{
+			Name:   cmd.Name,
+			Path:   filepath.Join(configDir, dst),
+			Status: status,
+		})
 	}
 
 	for _, pr := range prereqs {
@@ -221,6 +269,62 @@ func Install(configDir, packName string, opts InstallOptions) (*InstallResult, e
 	}
 
 	return res, nil
+}
+
+func installInspection(root *os.Root, dir string, server config.MCPServerConfig, cmd CommandTemplate, overwrite bool, res *InstallResult) error {
+	// Keep staging on the same filesystem. No command is visible until
+	// the complete merged TOML has passed the normal configuration parser.
+	stage, err := os.MkdirTemp(dir, ".pack-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	original, err := root.ReadFile("vask.toml")
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if exists {
+		if err = os.WriteFile(filepath.Join(stage, "vask.toml"), original, 0600); err != nil {
+			return err
+		}
+	}
+	if _, err = config.UpsertUserMCPServer(stage, server); err != nil {
+		return err
+	}
+	dst := filepath.Join("commands", cmd.Name+".md")
+	backup := filepath.Join(filepath.Base(stage), "original")
+	if overwrite {
+		if err = root.Link(dst, backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	status, err := installCommandTemplate(root, dst, cmd.Content, overwrite)
+	if err != nil {
+		return err
+	}
+	staged := filepath.Join(filepath.Base(stage), "vask.toml")
+	if exists {
+		current, readErr := root.ReadFile("vask.toml")
+		if readErr != nil || !bytes.Equal(current, original) {
+			err = errors.New("configuration changed during pack install")
+		} else {
+			err = root.Rename(staged, "vask.toml")
+		}
+	} else {
+		err = root.Link(staged, "vask.toml")
+	}
+	if err != nil {
+		switch status {
+		case "installed":
+			err = errors.Join(err, root.Remove(dst))
+		case "updated":
+			err = errors.Join(err, root.Rename(backup, dst))
+		}
+		return err
+	}
+	res.Commands = append(res.Commands, InstalledCommandStatus{Name: cmd.Name, Path: filepath.Join(dir, dst), Status: status})
+	return nil
 }
 
 func installCommandTemplate(root *os.Root, dst, content string, overwrite bool) (string, error) {
@@ -258,7 +362,34 @@ func installCommandTemplate(root *os.Root, dst, content string, overwrite bool) 
 	return "installed", nil
 }
 
+func inspectionPack(name, title, server, key, command, review string, args, tools []string) Pack {
+	template := MCPTemplate{
+		Name: name, Transport: config.MCPTransportStdio,
+		RequiredBinary: server, RequiredVaultKey: key,
+		PreserveExisting: true, RequiresCustomEdit: true,
+		Server: config.MCPServerConfig{
+			Name: name, Transport: config.MCPTransportStdio,
+			Command: server, Args: args,
+			Env:             map[string]string{key: "vault:" + key},
+			RequireApproval: "always", ToolAllowlist: tools,
+		},
+	}
+	prompt := "---\ndescription: " + review + "\nmode: plan\n---\n" + review + ". Use only supplied material and read-only workspace context. Do not run commands, reveal secrets, or change infrastructure. Cite evidence and suggest the smallest safe fixes.\n\n{{input}}"
+	return Pack{
+		Name: name, Title: title, Category: "infrastructure", Description: review,
+		Prerequisites: []Prerequisite{
+			{Binary: name, Description: title + " CLI", InstallHint: "Install the " + title + " CLI for local inspection."},
+			{Binary: server, Required: true, Description: "Local MCP server", InstallHint: "Install and verify " + server + " before enabling MCP."},
+		},
+		MCPServers: []MCPTemplate{template},
+		Commands:   []CommandTemplate{{Name: command, Description: review, Content: prompt}},
+		SetupNotes: []string{"Use an inspection-only endpoint or read-only credentials. Review the server and tool allowlist before enabling it."},
+	}
+}
+
 var builtinCatalog = []Pack{
+	inspectionPack("docker", "Docker", "mcp-server-docker", "DOCKER_HOST", "dockerfile-review", "Review the Dockerfile for image provenance, exposed secrets, permissions and layer caching", nil, []string{"list_containers", "list_images"}),
+	inspectionPack("terraform", "Terraform", "terraform-mcp-server", "TFE_TOKEN", "tf-plan-review", "Review the Terraform plan for replacements, deletions, permission changes and sensitive output", []string{"stdio"}, []string{"search_providers", "get_provider_details", "search_modules", "get_module_details"}),
 	{
 		Name:        "browser",
 		Title:       "Browser Automation & DevTools",

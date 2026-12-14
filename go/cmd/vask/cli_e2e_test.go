@@ -263,6 +263,9 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		t.Fatalf("parse sessions json failed: %v raw=%q", err, jsonOut)
 	}
 	sessID := listRes.Sessions[0].SessionID
+	if candidates, stderr, err := runVask("", "--socket", sockPath, "completion", "--values", "sessions"); err != nil || !strings.Contains(candidates, sessID) || stderr != "" {
+		t.Fatalf("session candidates %q %q %v", candidates, stderr, err)
+	}
 
 	// 5. Headless `-p` mode with `--output-format ndjson` on existing session.
 	mu.Lock()
@@ -353,6 +356,11 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		t.Fatalf("expected cli_note.txt diff output, got:\n%s", diffOut)
 	}
 
+	statOut, stderr, err := runVask("", "diff", sessID, "--stat", "--json", "--socket", sockPath, "--no-autostart")
+	var stats diffStat
+	if err != nil || json.Unmarshal([]byte(statOut), &stats) != nil || stats.Insertions == 0 || stats.Files[0].Path != "cli_note.txt" {
+		t.Fatalf("diff --stat: %s %s %v", statOut, stderr, err)
+	}
 	// 7a. Verify `vask sessions export <id> --format json|md`.
 	exportJSON, errOut, err := runVask("", "sessions", "export", sessID, "--format", "json", "--socket", sockPath, "--no-autostart")
 	if err != nil {
@@ -412,7 +420,12 @@ func TestVaskCLIEndToEndHeadlessSessionsAndAuth(t *testing.T) {
 		t.Fatalf("expected vask sessions export to fail without a session id")
 	}
 
-	rewindOut, errOut, err := runVask("", "rewind", sessID, "--turns", "2", "--socket", sockPath, "--no-autostart")
+	for _, file := range []string{"", "../cli_note.txt", "/tmp/outside", ".git/config"} {
+		if _, _, err := runVask("", "rewind", sessID, "--file", file, "--turns", "2", "--socket", sockPath, "--no-autostart"); err == nil {
+			t.Fatalf("accepted file %q", file)
+		}
+	}
+	rewindOut, errOut, err := runVask("", "rewind", sessID, "--file", "cli_note.txt", "--turns", "2", "--socket", sockPath, "--no-autostart")
 	if err != nil {
 		t.Fatalf("vask rewind failed: %v\nstdout: %s\nstderr: %s", err, rewindOut, errOut)
 	}
@@ -1306,6 +1319,21 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vask bench failed: %v\nstdout: %s\nstderr: %s", err, benchOut, benchErr)
 	}
+	var schema struct {
+		SchemaVersion int
+		Checks        []map[string]json.RawMessage
+	}
+	if strings.Contains(benchOut, "\x1b") || json.Unmarshal([]byte(benchOut), &schema) != nil || schema.SchemaVersion != 1 || len(schema.Checks) != 4 {
+		t.Fatal("benchmark JSON schema or styling changed")
+	}
+	for _, check := range schema.Checks {
+		for _, field := range []string{"ttftMs", "totalMs", "tokensPerSec", "steps", "inputTokens", "outputTokens", "cachedTokens"} {
+			var v float64
+			if json.Unmarshal(check[field], &v) != nil || v < 0 {
+				t.Fatalf("invalid metric %s", field)
+			}
+		}
+	}
 	var rep benchReport
 	if err := json.Unmarshal([]byte(benchOut), &rep); err != nil {
 		t.Fatalf("decode bench json: %v\n%s", err, benchOut)
@@ -1327,11 +1355,55 @@ func TestVaskInitAndBenchEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected fs_list_roundtrip bench check: %+v", rep.Checks[1])
 	}
 
+	// Exercise CLI vault storage, alias resolution and a full native tool round trip.
+	const anthropicKey = "unit-test-anthropic-secret"
+	mockClaude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != anthropicKey {
+			t.Error("missing native Anthropic credentials or endpoint")
+			w.WriteHeader(400)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if bytes.Contains(raw, []byte(anthropicKey)) {
+			t.Error("secret in messages")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		write := func(s string) { fmt.Fprintf(w, "data: %s\n\n", s) }
+		write(`{"type":"message_start","message":{"usage":{"input_tokens":8}}}`)
+		if bytes.Contains(raw, []byte("native list")) && !bytes.Contains(raw, []byte("tool_result")) {
+			write(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"fs_list","id":"toolu_test","input":{"path":"."}}}`)
+			write(`{"type":"content_block_stop","index":0}`)
+			write(`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}`)
+		} else {
+			if bytes.Contains(raw, []byte("native list")) && !bytes.Contains(raw, []byte(`"tool_use_id":"toolu_test"`)) {
+				t.Error("tool result lost call ID")
+			}
+			write(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+			write(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}`)
+			write(`{"type":"content_block_stop","index":0}`)
+			write(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`)
+		}
+		write(`{"type":"message_stop"}`)
+	}))
+	defer mockClaude.Close()
+	if o, e, err := runVask(anthropicKey+"\n", "auth", "set", "anthropic", "--socket", sockPath); err != nil || strings.Contains(o+e, anthropicKey) {
+		t.Fatal("native auth failed or leaked")
+	}
+	o, e, err := runVask("", "init", "--provider", "claude", "--base-url", mockClaude.URL, "--config-dir", cfgDir, "--socket", sockPath, "--json")
+	if err != nil || strings.Contains(o+e, anthropicKey) || !strings.Contains(o, "anthropic") {
+		t.Fatalf("native init: %v", err)
+	}
+	o, e, err = runVask("", "--config-dir", cfgDir, "--socket", sockPath, "--provider", "anthropic", "-p", "native list", "--quiet")
+	if err != nil || !strings.Contains(o, "OK") || strings.Contains(o+e, anthropicKey) {
+		t.Fatalf("native turn: %v", err)
+	}
+
 	// 3. Verify `vask init --skip-check` works across additional presets (openrouter, gemini, openai, lmstudio, vllm).
 	for _, tc := range []struct {
 		provider string
 		model    string
 	}{
+		{"anthropic", "claude-sonnet-5-5"},
 		{"openrouter", "google/gemini-3.5-flash-lite"},
 		{"gemini", "gemini-3.5-flash-lite"},
 		{"openai", "gpt-4.1-mini"},
@@ -1531,6 +1603,21 @@ func TestVaskCLIV07PipeRunIndexInspectAndPacks(t *testing.T) {
 		t.Fatalf("expected router.go in vask index --search output:\n%s", searchOut)
 	}
 
+	for _, rule := range []string{"router.go\n", "!router.go\n"} {
+		if err := os.WriteFile(filepath.Join(wsDir, ".vaskignore"), []byte(rule), 0600); err != nil {
+			t.Fatal(err)
+		}
+		output, stderr, err := runVask("", "index", "--search", "HandleUnixPipe", "--socket", sockPath, "--no-autostart", "--workspace", wsDir, "--json")
+		if err != nil || strings.Contains(output, "router.go") != strings.HasPrefix(rule, "!") {
+			t.Fatalf("ignore rule %q: %s %s %v", rule, output, stderr, err)
+		}
+	}
+	for _, name := range []string{"docker", "terraform"} {
+		output, stderr, err := runVask("", "pack", "install", name, "--config-dir", cfgDir, "--socket", sockPath)
+		if err != nil || !strings.Contains(output, name) {
+			t.Fatalf("%s: %s %s %v", name, output, stderr, err)
+		}
+	}
 	// 5. `vask mcp inspect calc` and `--call sum_pair --args '{"a":19,"b":23}'`.
 	inspOut, inspErr, err := runVask("", "mcp", "inspect", "calc", "--socket", sockPath, "--config-dir", cfgDir, "--no-autostart", "--workspace", wsDir)
 	if err != nil {
@@ -1626,5 +1713,40 @@ func TestCLIDoctorFixSafeRemediation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfgDir, "commands", "review.md")); err != nil {
 		t.Fatalf("expected starter commands to be seeded: %v", err)
+	}
+}
+
+func TestCompletionFallbackAndDiffStat(t *testing.T) {
+	dir := t.TempDir()
+	opts := commonOpts{SocketPath: filepath.Join(dir, "stopped.sock"), ConfigDir: dir}
+	if err := os.WriteFile(filepath.Join(dir, "vask.toml"), []byte("[profiles.custom]\nmodel = 'local/custom:9b'\n[profiles.untrusted]\nmodel = '$(id)'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(completionValues(opts, "sessions")) != 0 {
+		t.Fatal("sessions returned while stopped")
+	}
+	models := strings.Join(completionValues(opts, "models"), " ")
+	if !strings.Contains(models, "local/custom:9b") || strings.Contains(models, "$(id)") {
+		t.Fatalf("models %q", models)
+	}
+	for _, script := range []string{fishCompletionScript(), zshCompletionScript()} {
+		for _, s := range []string{"--values", "sessions", "models", "packs", "providers"} {
+			if !strings.Contains(script, s) {
+				t.Error(s)
+			}
+		}
+	}
+	if canonicalSecretKey("claude") != "ANTHROPIC_API_KEY" {
+		t.Fatal("missing alias")
+	}
+	for _, name := range []string{"a b", "café"} {
+		header := fmt.Sprintf("diff --git %q %q\n--- %q\t\n+++ %q\t\n@@ -0,0 +1 @@\n+first\n", "a/"+name, "b/"+name, "a/"+name, "b/"+name)
+		if got := summarizeDiff(header); len(got.Files) != 1 || got.Files[0].Path != name || got.Insertions != 1 {
+			t.Fatalf("quoted header: %+v", got)
+		}
+	}
+	stats := summarizeDiff("--- a/example\n+++ b/example\n@@ -1 +1 @@\n--- old\n+++ new\n--- a/more\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n")
+	if len(stats.Files) != 2 || stats.Insertions != 1 || stats.Deletions != 3 {
+		t.Fatalf("stats: %+v", stats)
 	}
 }

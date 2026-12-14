@@ -65,3 +65,9 @@ This document records the locked foundational architecture decisions for **vask*
 - **Decision:** Implement two provider adapters in v0.1: (a) OpenAI-compatible `/v1/chat/completions` (covering Ollama, vLLM, LM Studio, and OpenAI-compatible gateways) and (b) native Google Gemini API (`generateContent` / `streamGenerateContent`). Defer native Anthropic Messages and OpenAI Responses APIs to v0.2.
 - **Context:** Covering local/self-hosted inference (`Ollama`/`vLLM`) plus one native cloud API (`Gemini`) exercises all core normalization surfaces (streaming deltas, tool calls, usage accounting, and `local-only` vs cloud routing) with minimal v0.1 scope.
 - **Consequences:** The normalized `providers` interface in `vaskd` is proven against two genuinely different wire formats in v0.1, making v0.2 adapter additions straightforward.
+
+## ADR-009: Shared ignore rules and scoped checkpoint restores
+
+- **Decision:** Apply workspace ignore rules in the Rust runner and store the rule digest in SQLite. Use a separate `session.rewind_file` method for a single-file restore.
+- **Rationale:** A single matcher keeps search and indexing consistent. An older daemon must reject an unknown scoped request instead of interpreting it as a full rewind.
+- **Consequences:** Indexing requires a runner supporting filtered listings. Scoped restores keep all other active snapshots and conversation events.

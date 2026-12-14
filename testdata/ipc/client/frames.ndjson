@@ -56,3 +56,5 @@
 {"jsonrpc":"2.0","id":27,"result":{"accepted":true,"opId":"op_2","turnId":"trn_2","queuedDepth":1}}
 {"jsonrpc":"2.0","id":28,"method":"session.export","params":{"sessionId":"ses_1"}}
 {"jsonrpc":"2.0","id":28,"result":{"session":{"sessionId":"ses_1","title":"Export","workspaceRoot":"/workspace","status":"idle","lastSeq":1,"updatedAt":1000},"createdAt":1000,"events":[{"sessionId":"ses_1","seq":1,"type":"op.accepted","payload":{"prompt":"Bearer [REDACTED]"},"tsUnixMs":1000}]}}
+{"jsonrpc":"2.0","id":31,"method":"session.rewind_file","params":{"sessionId":"ses_1","file":"src/main.go","turns":1}}
+{"jsonrpc":"2.0","id":31,"result":{"sessionId":"ses_1","rewoundTurns":0,"rewoundToSeq":10,"restoredFiles":["src/main.go"],"deletedFiles":[]}}

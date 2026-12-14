@@ -648,8 +648,8 @@ Usage:
   vask models [flags]                  List configured profiles and discovered local engines
   vask mcp <list|reload|test|inspect|trust>  Manage, inspect, and trust MCP servers
   vask pack <list|info|install>        Browse and install curated MCP + command packs
-  vask diff [session-id] [flags]       Show unified diff of session workspace edits
-  vask rewind [session-id] [flags]     Undo workspace edits from recent turns
+  vask diff [session-id] [--stat] [flags]       Show unified diff of session workspace edits
+  vask rewind [session-id] [--file <path>] [flags]     Undo workspace edits from recent turns
   vask daemon <start|stop|status>      Manage the background vaskd daemon
   vask agents [--session <id>]         List durable background subagents
   vask schedule <add|list|enable|disable|delete|run>  Manage persistent SQLite cron jobs

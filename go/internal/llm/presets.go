@@ -56,6 +56,18 @@ var builtinPresets = []ProviderPreset{
 		Description:   "OpenAI API",
 	},
 	{
+		Name:          "anthropic",
+		DisplayName:   "Anthropic Claude",
+		Aliases:       []string{"claude"},
+		Kind:          ProviderAnthropic,
+		BaseURL:       "https://api.anthropic.com",
+		DefaultModel:  "claude-sonnet-5-5",
+		SecretKey:     "ANTHROPIC_API_KEY",
+		EnvVar:        "ANTHROPIC_API_KEY",
+		RequireAPIKey: true,
+		Description:   "Claude via the native Messages API",
+	},
+	{
 		Name:          "gemini",
 		DisplayName:   "Google Gemini",
 		Aliases:       []string{"google"},

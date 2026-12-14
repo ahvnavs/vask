@@ -5,6 +5,7 @@
   "params": {
     "path": ".",
     "depth": 2,
-    "maxEntries": 200
+    "maxEntries": 200,
+    "respectVaskignore": true
   }
 }

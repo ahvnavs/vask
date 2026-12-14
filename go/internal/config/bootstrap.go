@@ -154,6 +154,7 @@ var envDetectionOrder = []struct {
 	Preset string
 }{
 	{EnvVar: "GEMINI_API_KEY", Preset: "gemini"},
+	{EnvVar: "ANTHROPIC_API_KEY", Preset: "anthropic"},
 	{EnvVar: "GROQ_API_KEY", Preset: "groq"},
 	{EnvVar: "OPENROUTER_API_KEY", Preset: "openrouter"},
 	{EnvVar: "OPENAI_API_KEY", Preset: "openai"},

@@ -458,6 +458,8 @@ func canonicalSecretKey(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "openai", "openai_compat", "openai-compat":
 		return "OPENAI_API_KEY"
+	case "anthropic", "claude":
+		return "ANTHROPIC_API_KEY"
 	case "gemini", "google":
 		return "GEMINI_API_KEY"
 	case "groq":
@@ -655,6 +657,7 @@ func runDiffCmd(opts commonOpts, args []string) int {
 	fs := flag.NewFlagSet("vask diff", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bindCommonFlags(fs, &opts)
+	stat := fs.Bool("stat", false, "Show file and line counts")
 	maxBytes := fs.Int("max-bytes", 65536, "Maximum diff bytes to return")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 
@@ -675,7 +678,7 @@ func runDiffCmd(opts commonOpts, args []string) int {
 
 	pos := fs.Args()
 	if len(pos) > 1 {
-		fmt.Fprintln(os.Stderr, "usage: vask diff [session-id] [--max-bytes N] [--json]")
+		fmt.Fprintln(os.Stderr, "usage: vask diff [session-id] [--stat] [--max-bytes N] [--json]")
 		return 2
 	}
 
@@ -695,7 +698,7 @@ func runDiffCmd(opts commonOpts, args []string) int {
 	} else {
 		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "%v (usage: vask diff <session-id> [--max-bytes N] [--json])\n", rerr)
+			fmt.Fprintf(os.Stderr, "%v (usage: vask diff <session-id> [--stat] [--max-bytes N] [--json])\n", rerr)
 			return 1
 		}
 		sessID = resolvedID
@@ -710,13 +713,15 @@ func runDiffCmd(opts commonOpts, args []string) int {
 		return 1
 	}
 
+	if *stat {
+		return printDiffStat(res, *asJSON)
+	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(res)
 		return 0
 	}
-
 	if strings.TrimSpace(res.Diff) == "" {
 		fmt.Println("No workspace changes recorded for this session.")
 		return 0
@@ -735,13 +740,14 @@ func runRewindCmd(opts commonOpts, args []string) int {
 	fs := flag.NewFlagSet("vask rewind", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	bindCommonFlags(fs, &opts)
+	file := fs.String("file", "", "Restore only this workspace-relative file")
 	turns := fs.Int("turns", 1, "Number of turns to rewind")
 	force := fs.Bool("force", false, "Overwrite externally modified files")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
 
 	reordered, err := reorderFlagsBeforePositional(args, map[string]bool{
 		"socket": true, "data-dir": true, "config-dir": true, "runner-bin": true,
-		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true, "turns": true,
+		"ollama-base-url": true, "openai-base-url": true, "gemini-base-url": true, "turns": true, "file": true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -754,9 +760,15 @@ func runRewindCmd(opts commonOpts, args []string) int {
 		return 2
 	}
 
+	invalid := *turns < 1
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "file" && strings.TrimSpace(*file) == "" {
+			invalid = true
+		}
+	})
 	pos := fs.Args()
-	if len(pos) > 1 {
-		fmt.Fprintln(os.Stderr, "usage: vask rewind [session-id] [--turns N] [--force] [--json]")
+	if invalid || len(pos) > 1 {
+		fmt.Fprintln(os.Stderr, "usage: vask rewind [session-id] [--file <path>] [--turns N] [--force] [--json]")
 		return 2
 	}
 
@@ -776,13 +788,13 @@ func runRewindCmd(opts commonOpts, args []string) int {
 	} else {
 		resolvedID, rerr := resolveLatestSessionIDWithClient(ctx, c, resolveWorkspaceFlag(""))
 		if rerr != nil {
-			fmt.Fprintf(os.Stderr, "%v (usage: vask rewind <session-id> [--turns N] [--force] [--json])\n", rerr)
+			fmt.Fprintf(os.Stderr, "%v (usage: vask rewind <session-id> [--file <path>] [--turns N] [--force] [--json])\n", rerr)
 			return 1
 		}
 		sessID = resolvedID
 	}
 
-	res, err := c.SessionRewind(ctx, ipc.SessionRewindParams{
+	res, err := c.SessionRewind(ctx, ipc.SessionRewindParams{File: *file,
 		SessionID: sessID,
 		Turns:     *turns,
 		Force:     *force,
@@ -799,6 +811,10 @@ func runRewindCmd(opts commonOpts, args []string) int {
 		return 0
 	}
 
+	if *file != "" {
+		fmt.Printf("Restored checkpoint for %q\n", *file)
+		return 0
+	}
 	fmt.Printf("Rewound %d turn(s) to seq %d (restored=%d, deleted=%d)\n",
 		res.RewoundTurns, res.RewoundToSeq, len(res.RestoredFiles), len(res.DeletedFiles))
 	return 0
